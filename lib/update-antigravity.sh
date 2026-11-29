@@ -57,7 +57,7 @@ _aicoding_antigravity_probe() {
   local release=$1 probe_home=$2 actual
   [ -f "$release/agy" ] && [ ! -L "$release/agy" ] && [ -x "$release/agy" ] || return 1
   mkdir -p "$probe_home" || return 1
-  actual=$(HOME="$probe_home" AGY_CLI_DISABLE_AUTO_UPDATE=1 \
+  actual=$(HOME="$probe_home" AGY_CLI_DISABLE_AUTO_UPDATE=true \
     _aicoding_version_from_command "$release/agy") || return 1
   [ "$actual" = "$3" ]
 }

@@ -205,7 +205,8 @@ _aicoding_runtime_write_wrapper() {
         'export OPENCODE_DISABLE_AUTOUPDATE=1'
     fi
     if [ "$relative" = agy ] && [ "${current##*/}" = antigravity ]; then
-      # agy's background updater would rewrite an immutable release.
+      # agy's background updater would rewrite an immutable release. It honors
+      # only "true" here; 1.5.20 ignores "1" (measured 2026-11-29).
       printf '%s\n' \
         'case "${1:-}" in' \
         '  update)' \
@@ -219,7 +220,7 @@ _aicoding_runtime_write_wrapper() {
         '    exec "$updater" --once' \
         '    ;;' \
         'esac' \
-        'export AGY_CLI_DISABLE_AUTO_UPDATE=1'
+        'export AGY_CLI_DISABLE_AUTO_UPDATE=true'
     fi
     # `command` keeps a failed open from ending the launcher, even in POSIX mode.
     printf '%s\n' \

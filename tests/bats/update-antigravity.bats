@@ -41,7 +41,7 @@ reason_is() { jq -e --arg r "$1" '.components.antigravity.reason == $r' "$AICODI
   run aicoding_update_component antigravity
   [ "$status" -eq 0 ]
   [ "$("$HOME/.local/bin/agy" --version)" = 1.5.20 ]
-  [ "$("$HOME/.local/bin/agy" -p hi)" = "disable=1 args=-p hi" ]
+  [ "$("$HOME/.local/bin/agy" -p hi)" = "disable=true args=-p hi" ]
   jq -e '.components.antigravity.state == "updated"' "$AICODING_RESULTS_FILE"
 }
 
