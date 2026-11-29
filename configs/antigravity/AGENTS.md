@@ -142,19 +142,18 @@ best-effort layer, so do not treat a block as proof nothing else works.
 ## Shared development workflows
 
 - Local estate skills are shared through `~/.agents/skills`. For an independent
-  PR review, use `review-by-harness` with an explicit `--harness`, `--model`,
-  and supported `--effort`. Choose Claude for a different-vendor review unless
-  the user chose otherwise. Default to
-  the Opus family for Claude and the Sol family for Codex at `high` effort;
-  resolve the exact id with
-  `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer` (today
-  the `opus` alias and `gpt-6.2-sol`). Fable and Astra require an explicit
+  PR review, use `review-by-harness` with an explicit `--harness`, `--model`
+  and `--effort`. Choose Codex at `high` effort unless the user chose
+  otherwise, and resolve the id with
+  `bash ~/.claude/skills/dev-process-lite/routes.sh claude reviewer`.
+  Antigravity is not a `routes.sh` entry. Fable and Astra require an explicit
   user override. Verify findings against code.
 - `housekeep` archives completed docs and prunes dated completed TODO entries.
 - `wrapup` runs the end-of-session check. Use it only when the owner invokes `$wrapup`.
-- To start a project, copy `templates/project/` from the aiCodingBaseSetup
-  checkout (`/tmp/aicoding` in containers), substitute `{{PROJECT_NAME}}` and
-  `{{PURPOSE}}`, strip `.tpl` suffixes, and turn every `dot-` prefix into `.`
+- To start a project, copy `templates/project/` from
+  `${AICODING_DATA_DIR:-$HOME/.local/share/aicoding}/current/aicoding`,
+  substitute `{{PROJECT_NAME}}` and `{{PURPOSE}}`, strip `.tpl` suffixes, and
+  turn every `dot-` prefix into `.`
   (`dot-claude/`, `dot-github/`, `dot-dev-process/`, `dot-gitignore`), keeping
   the hook scripts executable.
   The retired scaffold command is not needed.
@@ -167,11 +166,9 @@ best-effort layer, so do not treat a block as proof nothing else works.
 ## Dev process
 
 A repo with `docs/DEV_PROCESS.md` follows that document and its own skills.
-Any other repo follows the shared `dev-process-lite` skill when a session
-coordinates more than one task: an overseer log per run, the finish-in-the-run
-ticket rules, the short list of reasons to interrupt the owner, and a routes
-table for harness, model and effort per role. Assess a finished run from a
-fresh session with `assess-run`. A single-ticket session needs none of this.
+Antigravity cannot start a `dev-process-lite` run: start runs that coordinate
+more than one task from Claude, Codex or Cursor. A single-ticket session needs
+none of this.
 
 ## Worktree isolation and session coordination
 

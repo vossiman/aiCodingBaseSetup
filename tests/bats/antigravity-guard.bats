@@ -41,6 +41,36 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
   guard future_tool "{\"nested\":[{\"TargetFile\":\"file://$HOME/.ssh/work\"}]}"; denied
 }
 
+@test "guard sees through dot and double-slash path spellings" {
+  guard view_file "{\"AbsolutePath\":\"$HOME/.gemini/config/./mcp_config.json\"}"; denied
+  guard view_file "{\"AbsolutePath\":\"$HOME/.gemini//config/mcp_config.json\"}"; denied
+  guard view_file "{\"AbsolutePath\":\"$HOME/.config/./gh/hosts.yml\"}"; denied
+}
+
+@test "every native deny list covers agy's MCP config and login token" {
+  local c="$BLUEPRINT_ROOT/configs"
+  jq -e '.permissions.deny | contains(["Read(**/.gemini/config/mcp_config.json)", "Read(**/jetski-standalone-oauth-token*)"])' "$c/cursor/cli-config.json"
+  jq -e '.permission.read["**/.gemini/config/mcp_config.json"] == "deny" and .permission.read["**/jetski-standalone-oauth-token*"] == "deny"' "$c/opencode/opencode.json"
+}
+
+@test "sync keeps the user's own hooks and restores an edited guard" {
+  export AICODING_BLUEPRINT_CLONE="$BLUEPRINT_ROOT" AICODING_STATE_DIR="$TMP/state"
+  . "$BLUEPRINT_ROOT/lib/blueprint-deploy.sh"
+  local dest="$HOME/.gemini/config/hooks.json"
+  echo '{"mine":{"Stop":[{"command":"true"}]},"aicoding-guard":{"enabled":false}}' > "$dest"
+  _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out"
+  jq -e '.mine.Stop[0].command == "true"' "$TMP/out"
+  jq -e --arg h "$HOME" '."aicoding-guard" | (has("enabled") | not) and (.PreToolUse[0].hooks[0].command | contains($h))' "$TMP/out"
+}
+
+@test "agy Stop sweeps again after the quiet period" {
+  printf '#!/bin/sh\necho "$*" >> "$TMP/calls"\n' > "$TMP/redact"; chmod +x "$TMP/redact"
+  echo "{\"hookEventName\":\"Stop\",\"transcriptPath\":\"$HOME/.gemini/antigravity-cli/brain/x/transcript.jsonl\"}" > "$TMP/in"
+  REDACT_SESSIONS_BIN="$TMP/redact" REDACT_SESSIONS_SYNC=1 REDACT_SESSIONS_FOLLOWUP_SECONDS=0 \
+    bash "$BLUEPRINT_ROOT/configs/claude/hooks/redact-sessions-hook.sh" < "$TMP/in"
+  [ "$(grep -c -- --sweep "$TMP/calls")" -eq 2 ]
+}
+
 @test "guard resolves relative paths against the call's working directory" {
   guard run_command "{\"CommandLine\":\"cat work\",\"Cwd\":\"$HOME/.ssh\"}"; denied
   guard read_file "{\"Path\":\"work\",\"Cwd\":\"$HOME/.ssh\"}"; denied
@@ -49,6 +79,13 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
 @test "guard fails closed on unreadable input and on a broken deny hook" {
   run bash -c 'echo nonsense | bash "$HOME/hooks/antigravity-guard.sh"'
   [ "$status" -eq 2 ]
+  local payload
+  for payload in '{}' '{"toolCall":null}' '{"toolCall":{"args":{}}}' '{"toolCall":{"name":"read_file","args":"x"}}' \
+      '{"toolCall":{"name":"run_command","args":{}}}'; do
+    printf '%s' "$payload" > "$TMP/in"
+    run bash -c 'bash "$HOME/hooks/antigravity-guard.sh" < "$TMP/in"'
+    [ "$status" -eq 2 ]
+  done
   printf 'exit 3\n' > "$HOME/hooks/bw-deny-files.sh"
   guard run_command '{"CommandLine":"ls"}'
   [ "$status" -eq 2 ]
@@ -62,7 +99,7 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
       if (.key == "PreToolUse" or .key == "PostToolUse")
       then all(.value[]; (.matcher | type == "string") and all(.hooks[]; .command | type == "string"))
       else all(.value[]; (has("hooks") | not) and (.command | type == "string")) end))' "$f"
-  grep -qF '$HOME/.gemini/config/hooks.json|owned|configs/antigravity/hooks.json' "$BLUEPRINT_ROOT/lib/blueprint-deploy.sh"
+  jq -e --slurpfile s "$f" '.mixed[".gemini/config/hooks.json"].owned | sort == ($s[0] | keys)' "$BLUEPRINT_ROOT/configs/managed-config.json"
   [ -x "$BLUEPRINT_ROOT/configs/claude/hooks/antigravity-guard.sh" ]
 }
 

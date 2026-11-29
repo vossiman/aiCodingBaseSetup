@@ -340,7 +340,6 @@ $HOME/.codex/AGENTS.md|owned|configs/codex/AGENTS.md
 $HOME/.cursor/skills/aicoding-estate/SKILL.md|owned|configs/cursor/skills/aicoding-estate/SKILL.md
 $HOME/.cursor/hooks.json|owned|configs/cursor/hooks.json
 $HOME/.gemini/AGENTS.md|owned|configs/antigravity/AGENTS.md
-$HOME/.gemini/config/hooks.json|owned|configs/antigravity/hooks.json
 $HOME/.config/opencode/plugins/kanban-work.js|owned|configs/opencode/plugins/kanban-work.js
 $HOME/.config/opencode/plugins/bw-deny-files.js|owned|configs/opencode/plugins/bw-deny-files.js
 EOF

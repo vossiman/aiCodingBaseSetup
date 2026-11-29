@@ -282,9 +282,11 @@ is_codex_sync_state_path() {
 # is_denied_path <path> — pattern check only; does not care whether the file
 # exists. Used for tool arguments and redirection targets.
 is_denied_path() {
-  local filepath base pattern
+  local filepath base pattern lexical
   filepath="$(expand_path "$1")"
   base="$(basename -- "$filepath")"
+  # `a/./b` and `a//b` open the same file as `a/b`.
+  lexical="$(realpath -ms -- "$filepath" 2>/dev/null)" || lexical="$filepath"
 
   # State paths have no allow-name exception, including normalized aliases.
   is_codex_sync_state_path "$filepath" && return 0
@@ -295,11 +297,12 @@ is_denied_path() {
 
   for pattern in "${DENY_PATHS[@]}"; do
     glob_match "$filepath" "$pattern" && return 0
+    glob_match "$lexical" "$pattern" && return 0
   done
 
   local dir_hit=false
   for pattern in "${SENSITIVE_DIRS[@]}"; do
-    if glob_match "$filepath" "$pattern"; then dir_hit=true; break; fi
+    if glob_match "$filepath" "$pattern" || glob_match "$lexical" "$pattern"; then dir_hit=true; break; fi
   done
   if [[ "$dir_hit" == true ]]; then
     for pattern in "${DIR_ALLOW[@]}"; do

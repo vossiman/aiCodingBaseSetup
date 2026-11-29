@@ -15,7 +15,12 @@ HOOK="$(dirname -- "${BASH_SOURCE[0]}")/bw-deny-files.sh"
 fail() { echo "antigravity-guard: $1" >&2; exit 2; }
 
 input=$(cat)
-jq -e 'type == "object"' >/dev/null 2>&1 <<<"$input" || fail "unreadable hook input"
+# A call this shim cannot read would otherwise pass unchecked.
+jq -e 'type == "object" and (.toolCall | type == "object")
+  and (.toolCall.name | type == "string" and . != "")
+  and (.toolCall.args | type == "object" or type == "null")
+  and (.toolCall.name != "run_command" or (.toolCall.args.CommandLine | type == "string"))' \
+  >/dev/null 2>&1 <<<"$input" || fail "unreadable hook input"
 # Relative names in shell text resolve against the hook's own directory.
 cwd=$(jq -r '[.toolCall.args.Cwd?, .cwd?] | map(select(type == "string" and . != "")) | first // empty' <<<"$input")
 [[ -z "$cwd" ]] || cd -- "$cwd" 2>/dev/null || :

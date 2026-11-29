@@ -52,6 +52,34 @@ reason_is() { jq -e --arg r "$1" '.components.antigravity.reason == $r' "$AICODI
   run "$HOME/.local/bin/agy" update
   [ "$status" -eq 0 ]
   [[ "$output" == *"auto-update --once"* ]]
+  run "$HOME/.local/bin/agy" update --help
+  [ "$status" -eq 0 ]
+  [ "$output" = "disable=true args=update --help" ]
+  run "$HOME/.local/bin/agy" update 1.2.3
+  [ "$status" -eq 2 ]
+  if [[ "$output" == *"auto-update --once "* ]]; then false; fi
+}
+
+@test "Antigravity is selected before install only in a proven container" {
+  . "$BLUEPRINT_ROOT/lib/sync.sh"
+  _sync_explicit_profile() { echo "$TEST_PROFILE"; }
+  TEST_PROFILE='' AICODING_CONTAINER_RUNTIME=0 run aicoding_installed_components
+  if grep -qx antigravity <<<"$output"; then false; fi
+  TEST_PROFILE=host AICODING_CONTAINER_RUNTIME=1 run aicoding_installed_components
+  if grep -qx antigravity <<<"$output"; then false; fi
+  TEST_PROFILE='' AICODING_CONTAINER_RUNTIME=1 run aicoding_installed_components
+  grep -qx antigravity <<<"$output"
+  TEST_PROFILE=container AICODING_CONTAINER_RUNTIME=0 run aicoding_installed_components
+  grep -qx antigravity <<<"$output"
+}
+
+@test "MCP packages registered only in Antigravity are selected" {
+  mkdir -p "$HOME/.gemini/config"
+  run _aicoding_mcp_selected context7
+  [ "$status" -ne 0 ]
+  echo '{"mcpServers":{"context7":{},"playwright":{}}}' > "$HOME/.gemini/config/mcp_config.json"
+  _aicoding_mcp_selected context7
+  _aicoding_mcp_selected playwright
 }
 
 @test "Antigravity refuses a checksum mismatch" {

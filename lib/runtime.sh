@@ -210,14 +210,23 @@ _aicoding_runtime_write_wrapper() {
       printf '%s\n' \
         'case "${1:-}" in' \
         '  update)' \
-        '    updater="$HOME/.local/bin/aicoding-auto-update"' \
-        '    [ -x "$updater" ] || updater=$(command -v aicoding-auto-update 2>/dev/null) || updater=' \
-        '    if [ -z "$updater" ]; then' \
-        "      echo 'agy: updates are managed by aicoding, but aicoding-auto-update is not installed' >&2" \
-        '      exit 1' \
-        '    fi' \
-        "    echo 'agy: updates are managed by aicoding; running aicoding-auto-update --once' >&2" \
-        '    exec "$updater" --once' \
+        '    case "$#:${2:-}" in' \
+        '      1:)' \
+        '        updater="$HOME/.local/bin/aicoding-auto-update"' \
+        '        [ -x "$updater" ] || updater=$(command -v aicoding-auto-update 2>/dev/null) || updater=' \
+        '        if [ -z "$updater" ]; then' \
+        "          echo 'agy: updates are managed by aicoding, but aicoding-auto-update is not installed' >&2" \
+        '          exit 1' \
+        '        fi' \
+        "        echo 'agy: updates are managed by aicoding; running aicoding-auto-update --once' >&2" \
+        '        exec "$updater" --once' \
+        '        ;;' \
+        '      2:--help|2:-h) ;;' \
+        '      *)' \
+        "        echo \"agy: updates are managed by aicoding, so 'agy update' takes no arguments; run it alone or 'aicoding-auto-update --once'\" >&2" \
+        '        exit 2' \
+        '        ;;' \
+        '    esac' \
         '    ;;' \
         'esac' \
         'export AGY_CLI_DISABLE_AUTO_UPDATE=true'

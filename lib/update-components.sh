@@ -36,9 +36,10 @@ aicoding_installed_components() {
   _aicoding_command_is_linux codex && printf 'codex\n'
   _aicoding_command_is_linux opencode && printf 'opencode\n'
   if _aicoding_command_is_linux agent || _aicoding_command_is_linux cursor-agent; then printf 'cursor\n'; fi
-  # Wanted in every container, so it is selected there before it exists.
+  # Wanted in every container, so it is selected there before it exists. A
+  # host with no recorded profile also reads as container: demand proof.
   if _aicoding_command_is_linux agy \
-      || { declare -F _sync_profile >/dev/null 2>&1 && [ "$(_sync_profile)" = container ]; }; then
+      || { declare -F _sync_system_provision_allowed >/dev/null 2>&1 && _sync_system_provision_allowed; }; then
     printf 'antigravity\n'
   fi
   _aicoding_command_is_linux pi && printf 'pi\n'
@@ -82,12 +83,14 @@ _aicoding_mcp_selected() {
       grep -Eq '^\[mcp_servers\.context7\][[:space:]]*$' "$HOME/.codex/config.toml" 2>/dev/null && return 0
       jq -e '.mcp.context7 // .mcpServers.context7' "$HOME/.config/opencode/opencode.json" >/dev/null 2>&1 && return 0
       jq -e '.mcpServers.context7' "$HOME/.cursor/mcp.json" >/dev/null 2>&1 && return 0
+      jq -e '.mcpServers.context7' "$HOME/.gemini/config/mcp_config.json" >/dev/null 2>&1 && return 0
       jq -e '.enabledPlugins["context7@claude-plugins-official"] == true' "$HOME/.claude/settings.json" >/dev/null 2>&1 && return 0
       ;;
     playwright)
       grep -Eq '^\[mcp_servers\.playwright\][[:space:]]*$' "$HOME/.codex/config.toml" 2>/dev/null && return 0
       jq -e '.mcp.playwright // .mcpServers.playwright' "$HOME/.config/opencode/opencode.json" >/dev/null 2>&1 && return 0
       jq -e '.mcpServers.playwright' "$HOME/.cursor/mcp.json" >/dev/null 2>&1 && return 0
+      jq -e '.mcpServers.playwright' "$HOME/.gemini/config/mcp_config.json" >/dev/null 2>&1 && return 0
       jq -e '.enabledPlugins["playwright@claude-plugins-official"] == true' "$HOME/.claude/settings.json" >/dev/null 2>&1 && return 0
       ;;
   esac
