@@ -21,8 +21,8 @@ fi
 
 input=""
 if [ ! -t 0 ]; then input="$(timeout 2 cat 2>/dev/null || true)"; fi
-event="$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null)"
-transcript="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
+event="$(printf '%s' "$input" | jq -r '.hook_event_name // .hookEventName // empty' 2>/dev/null)"
+transcript="$(printf '%s' "$input" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)"
 
 # Claude Code says SessionEnd, cursor says sessionEnd; both mean "done writing".
 # A codex rollout is also scrubbed on Stop: codex holds it open with O_APPEND
@@ -31,6 +31,10 @@ transcript="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/nu
 now=0
 case "$event" in SessionEnd|sessionEnd) now=1 ;; esac
 case "$event:$transcript" in Stop:*/.codex/sessions/*) now=1 ;; esac
+# agy has no session-end event, and a sweep at Stop skips the file it has just
+# written, so it sweeps once more after the quiet period.
+follow=""
+case "$event:$transcript" in Stop:*/.gemini/*) follow="${REDACT_SESSIONS_FOLLOWUP_SECONDS:-135}" ;; esac
 [ "$now" = 1 ] && [ -n "$transcript" ] && [ -f "$transcript" ] || transcript=""
 
 # Everything runs detached (own session, so the harness exiting does not
@@ -39,11 +43,13 @@ case "$event:$transcript" in Stop:*/.codex/sessions/*) now=1 ;; esac
 work() {
   [ -n "$transcript" ] && { timeout 60 "$bin" --now "$transcript" >/dev/null 2>&1 || true; }
   timeout 300 "$bin" --sweep >/dev/null 2>&1 || true
+  [ -n "$follow" ] && { sleep "$follow"; timeout 300 "$bin" --sweep >/dev/null 2>&1 || true; }
+  return 0
 }
 if [ "${REDACT_SESSIONS_SYNC:-}" = "1" ]; then
   work
 else
-  setsid -f bash -c "$(declare -f work); bin=$(printf '%q' "$bin"); transcript=$(printf '%q' "$transcript"); work" >/dev/null 2>&1 < /dev/null \
-    || { nohup bash -c "$(declare -f work); bin=$(printf '%q' "$bin"); transcript=$(printf '%q' "$transcript"); work" >/dev/null 2>&1 < /dev/null & }
+  setsid -f bash -c "$(declare -f work); bin=$(printf '%q' "$bin"); transcript=$(printf '%q' "$transcript"); follow=$(printf '%q' "$follow"); work" >/dev/null 2>&1 < /dev/null \
+    || { nohup bash -c "$(declare -f work); bin=$(printf '%q' "$bin"); transcript=$(printf '%q' "$transcript"); follow=$(printf '%q' "$follow"); work" >/dev/null 2>&1 < /dev/null & }
 fi
 exit 0

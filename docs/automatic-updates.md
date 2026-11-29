@@ -273,6 +273,7 @@ installer as data to select an exact Linux x64/arm64 archive. It validates
 archive paths and types, probes the version under a temporary HOME, and only
 then activates the managed launchers. HTTPS authenticates the vendor download;
 the locally recorded digest detects later changes, not publisher authenticity.
+Antigravity uses the same steps with the SHA-512 from the vendor manifest.
 Unavailable platforms or failed verification preserve the existing installation.
 `ai-usage` (private `vossiman/ai-usage`) follows the newest `main` commit whose
 `ci` push run passed, like bw-AICode. Its unit tests run on the fetched source

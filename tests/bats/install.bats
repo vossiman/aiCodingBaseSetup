@@ -21,7 +21,7 @@ setup() {
   #    version calls) when present on PATH.
   # NOT stubbed here: codex / agent / cursor-agent — dedicated ensure_codex /
   # ensure_cursor_agent tests set up their own present/absent scenarios for those.
-  for cmd in apt-get sudo curl npm npx bash-build-tmux opencode; do
+  for cmd in apt-get sudo curl npm npx bash-build-tmux opencode agy; do
     cat > "$TMPDIR/stubs/$cmd" <<'STUB'
 #!/bin/sh
 exit 0

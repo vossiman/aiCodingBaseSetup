@@ -15,6 +15,21 @@
       "owned": ["permissions.deny[]", "statusLine"],
       "seeded": ["approvalMode", "autoAcceptWebSearch"]
     },
+    ".gemini/config/mcp_config.json": {
+      "source": "configs/antigravity/mcp_config.json",
+      "owned": ["mcpServers.*"],
+      "seeded": []
+    },
+    ".gemini/config/hooks.json": {
+      "source": "configs/antigravity/hooks.json",
+      "owned": ["aicoding-guard", "aicoding-redact"],
+      "seeded": []
+    },
+    ".gemini/antigravity-cli/settings.json": {
+      "source": "configs/antigravity/settings.json",
+      "owned": ["permissions.deny[]"],
+      "seeded": []
+    },
     ".config/opencode/opencode.json": {
       "source": "configs/opencode/opencode.json",
       "owned": ["$schema", "autoupdate", "mcp.*", "command.*", "permission"],

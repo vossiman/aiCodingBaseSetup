@@ -136,12 +136,13 @@ its work handle; they renew activity and release unfinished claims when a turn
 stops. Agents use only the `kanban` MCP for board work, and people use the
 website.
 
-All four CLIs enforce the secret-file restrictions above at the tool layer:
+All five CLIs enforce the secret-file restrictions above at the tool layer:
 Claude Code and Codex run the
 same PreToolUse deny hook (Codex's is installed as a *managed* hook in
 `/etc/codex/requirements.toml`, so it is trusted by policy and cannot be
 switched off). Cursor runs it before every shell command and OpenCode through
-a plugin, each backed by glob deny rules. Casual reads are blocked; this is a
+a plugin, each backed by glob deny rules. Antigravity runs it before every
+tool call. Casual reads are blocked; this is a
 best-effort layer, not an airlock — determined bypasses (a redirected
 `env`, an interpreter fed by heredoc) are exactly what the hook hardening
 keeps chasing, so do not treat a block as proof nothing else works.

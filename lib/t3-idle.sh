@@ -1,6 +1,6 @@
 # Idle checks (spec: Automatic update). Any doubt means busy.
 
-T3_PROVIDERS=" claude codex cursor-agent agent opencode "
+T3_PROVIDERS=" claude codex cursor-agent agent opencode agy "
 T3_SHELLS=" bash sh zsh dash fish "
 
 t3_idle_db() {

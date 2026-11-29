@@ -13,12 +13,12 @@ setup() {
   AUTO="$AICODING_STATE_DIR/auto-update"
   mkdir -p "$HOME" "$AUTO" "$TMP/stubs"
   export STATUS_COMMAND_LOG="$TMP/commands"
-  for name in claude codex opencode agent cursor-agent pi dvw bw claude-bw ai-usage firecrawl-mcp brave-search-mcp-server context7-mcp playwright-mcp aicoding-auto-update git curl npm; do
+  for name in claude codex opencode agent cursor-agent agy pi dvw bw claude-bw ai-usage firecrawl-mcp brave-search-mcp-server context7-mcp playwright-mcp aicoding-auto-update git curl npm; do
     cat > "$TMP/stubs/$name" <<'STUB'
 #!/usr/bin/env bash
 printf '%s %s\n' "${0##*/}" "$*" >> "$STATUS_COMMAND_LOG"
 case "${0##*/}" in
-  claude|codex|opencode|agent|cursor-agent|pi|dvw)
+  claude|codex|opencode|agent|cursor-agent|agy|pi|dvw)
     [ "$*" = --version ] || exit 90
     echo '1.2.3';;
   *) exit 91;;

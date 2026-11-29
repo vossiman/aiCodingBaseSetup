@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "deny": [
+      "read_file({{HOME}}/.aicodingsetup)",
+      "read_file({{HOME}}/.claude.json)",
+      "read_file({{HOME}}/.codex/.aicoding-sync)",
+      "read_file({{HOME}}/.codex/config.toml)",
+      "read_file({{HOME}}/.config/gh)",
+      "read_file({{HOME}}/.config/opencode/opencode.json)",
+      "read_file({{HOME}}/.cursor/mcp.json)",
+      "read_file({{HOME}}/.gemini/config/mcp_config.json)",
+      "read_file({{HOME}}/.netrc)",
+      "read_file({{HOME}}/.pgpass)",
+      "read_file({{HOME}}/.ssh)",
+      "write_file({{HOME}}/.aicodingsetup)",
+      "write_file({{HOME}}/.config/gh)"
+    ]
+  }
+}

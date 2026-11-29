@@ -15,7 +15,7 @@ setup() {
   # Stub apt/curl/etc.
   export PATH="$TMPDIR/stubs:$PATH"
   mkdir -p "$TMPDIR/stubs"
-  for cmd in apt-get sudo curl npm npx bash-build-tmux opencode codex cursor-agent; do
+  for cmd in apt-get sudo curl npm npx bash-build-tmux opencode codex cursor-agent agy; do
     cat > "$TMPDIR/stubs/$cmd" <<'STUB'
 #!/bin/sh
 exit 0

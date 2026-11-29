@@ -42,7 +42,8 @@ per-user `/hooks` trust step. The memory wrapper tags retrieval as
 
 ## Kanban work lifecycle
 
-All four clients use the board's hosted MCP at
+Antigravity has the MCP but no lifecycle adapter yet, so it can read the board
+and cannot claim. The other four clients use the board's hosted MCP at
 `https://kanban.dataprospectors.at/mcp` with a bearer header rendered from
 `KANBAN_TOKEN`. Its `initialize` result carries the canonical workflow; Codex,
 Cursor and OpenCode receive the same text from `GET /api/mcp/instructions`
@@ -149,6 +150,12 @@ Codex or Cursor; OpenCode is not an entry harness. Tiers as resolved on
 - Claude's additional plugins (frontend-design, code-simplifier, code-review,
   claude-code-setup) are not wholesale copied. Estate design guidance and
   review workflows are shared; setup advice must target the actual CLI.
+- Antigravity shares skills (through `~/.agents/skills`), MCP servers, global
+  instructions (`~/.gemini/AGENTS.md`) and the deny rules. It has no kanban
+  lifecycle hooks, memory hints, phone notification or review adapter. Its hook
+  contract (measured on 1.5.20): empty output is neutral, `{}` denies, a
+  non-zero exit or timeout denies, and one malformed entry in `hooks.json`
+  silently disables the whole file.
 - Permission events and interactive questions differ by harness. Shared skills
   describe the task rather than requiring a Claude-only tool name.
 - Client-specific features beyond the managed lifecycle adapters remain outside

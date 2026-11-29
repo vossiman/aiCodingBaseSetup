@@ -81,6 +81,9 @@ ROOTS=(
   "$HOME/.cursor/chats|meta.json|rename"
   "$HOME/.cursor/chats|store.db|sqlite"
   "$HOME/.cursor/acp-sessions|store.db|sqlite"
+  "$HOME/.gemini/antigravity-cli/brain|*.jsonl|rename"
+  "$HOME/.gemini/antigravity-cli/brain|output.txt|rename"
+  "$HOME/.gemini/antigravity-cli/history.jsonl||inplace"
   "$HOME/.local/share/opencode/opencode.db||sqlite"
 )
 

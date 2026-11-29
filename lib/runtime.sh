@@ -204,6 +204,33 @@ _aicoding_runtime_write_wrapper() {
         'esac' \
         'export OPENCODE_DISABLE_AUTOUPDATE=1'
     fi
+    if [ "$relative" = agy ] && [ "${current##*/}" = antigravity ]; then
+      # agy's background updater would rewrite an immutable release. It honors
+      # only "true" here; 1.5.20 ignores "1" (measured 2026-11-29).
+      printf '%s\n' \
+        'case "${1:-}" in' \
+        '  update)' \
+        '    case "$#:${2:-}" in' \
+        '      1:)' \
+        '        updater="$HOME/.local/bin/aicoding-auto-update"' \
+        '        [ -x "$updater" ] || updater=$(command -v aicoding-auto-update 2>/dev/null) || updater=' \
+        '        if [ -z "$updater" ]; then' \
+        "          echo 'agy: updates are managed by aicoding, but aicoding-auto-update is not installed' >&2" \
+        '          exit 1' \
+        '        fi' \
+        "        echo 'agy: updates are managed by aicoding; running aicoding-auto-update --once' >&2" \
+        '        exec "$updater" --once' \
+        '        ;;' \
+        '      2:--help|2:-h) ;;' \
+        '      *)' \
+        "        echo \"agy: updates are managed by aicoding, so 'agy update' takes no arguments; run it alone or 'aicoding-auto-update --once'\" >&2" \
+        '        exit 2' \
+        '        ;;' \
+        '    esac' \
+        '    ;;' \
+        'esac' \
+        'export AGY_CLI_DISABLE_AUTO_UPDATE=true'
+    fi
     # `command` keeps a failed open from ending the launcher, even in POSIX mode.
     printf '%s\n' \
       'release=$(readlink -f -- "$current") || exit 1' \

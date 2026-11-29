@@ -36,6 +36,12 @@ aicoding_installed_components() {
   _aicoding_command_is_linux codex && printf 'codex\n'
   _aicoding_command_is_linux opencode && printf 'opencode\n'
   if _aicoding_command_is_linux agent || _aicoding_command_is_linux cursor-agent; then printf 'cursor\n'; fi
+  # Wanted in every container, so it is selected there before it exists. A
+  # host with no recorded profile also reads as container: demand proof.
+  if _aicoding_command_is_linux agy \
+      || { declare -F _sync_system_provision_allowed >/dev/null 2>&1 && _sync_system_provision_allowed; }; then
+    printf 'antigravity\n'
+  fi
   _aicoding_command_is_linux pi && printf 'pi\n'
   _aicoding_command_is_linux dvw && printf 'dvw\n'
   _aicoding_command_is_linux firecrawl-mcp && printf 'mcp-firecrawl\n'
@@ -77,12 +83,14 @@ _aicoding_mcp_selected() {
       grep -Eq '^\[mcp_servers\.context7\][[:space:]]*$' "$HOME/.codex/config.toml" 2>/dev/null && return 0
       jq -e '.mcp.context7 // .mcpServers.context7' "$HOME/.config/opencode/opencode.json" >/dev/null 2>&1 && return 0
       jq -e '.mcpServers.context7' "$HOME/.cursor/mcp.json" >/dev/null 2>&1 && return 0
+      jq -e '.mcpServers.context7' "$HOME/.gemini/config/mcp_config.json" >/dev/null 2>&1 && return 0
       jq -e '.enabledPlugins["context7@claude-plugins-official"] == true' "$HOME/.claude/settings.json" >/dev/null 2>&1 && return 0
       ;;
     playwright)
       grep -Eq '^\[mcp_servers\.playwright\][[:space:]]*$' "$HOME/.codex/config.toml" 2>/dev/null && return 0
       jq -e '.mcp.playwright // .mcpServers.playwright' "$HOME/.config/opencode/opencode.json" >/dev/null 2>&1 && return 0
       jq -e '.mcpServers.playwright' "$HOME/.cursor/mcp.json" >/dev/null 2>&1 && return 0
+      jq -e '.mcpServers.playwright' "$HOME/.gemini/config/mcp_config.json" >/dev/null 2>&1 && return 0
       jq -e '.enabledPlugins["playwright@claude-plugins-official"] == true' "$HOME/.claude/settings.json" >/dev/null 2>&1 && return 0
       ;;
   esac
@@ -172,6 +180,16 @@ aicoding_config_is_compatible() {
       timeout "${AICODING_PROBE_TIMEOUT:-15}" "$command_name" --version </dev/null >/dev/null 2>&1 \
         || { echo cursor_config_probe_failed; return 1; }
       ;;
+    "$HOME/.gemini/"*)
+      _aicoding_command_is_linux agy || { echo antigravity_not_installed; return 1; }
+      _aicoding_update_receipt_allows antigravity || { echo antigravity_update_not_verified; return 1; }
+      if [ "$dest" = "$HOME/.gemini/config/mcp_config.json" ]; then
+        _aicoding_exact_mcp_config_allows "$dest" \
+          || { echo mcp_exact_version_staging_unavailable; return 1; }
+      fi
+      timeout "${AICODING_PROBE_TIMEOUT:-15}" agy --version </dev/null >/dev/null 2>&1 \
+        || { echo antigravity_config_probe_failed; return 1; }
+      ;;
     "$HOME/.pi/agent/extensions/"*)
       _aicoding_command_is_linux pi || { echo pi_not_installed; return 1; }
       _aicoding_update_receipt_allows pi || { echo pi_update_not_verified; return 1; }
@@ -246,6 +264,7 @@ aicoding_config_shared_root() {
     "$HOME/.claude"|"$HOME/.claude/"*) candidate="$HOME/.claude" ;;
     "$HOME/.codex"|"$HOME/.codex/"*) candidate="$HOME/.codex" ;;
     "$HOME/.cursor"|"$HOME/.cursor/"*) candidate="$HOME/.cursor" ;;
+    "$HOME/.gemini"|"$HOME/.gemini/"*) candidate="$HOME/.gemini" ;;
     "$HOME/.config/opencode"|"$HOME/.config/opencode/"*)
       candidate="$HOME/.config/opencode" ;;
     "$HOME/.local/share/opencode"|"$HOME/.local/share/opencode/"*)
@@ -290,6 +309,7 @@ _aicoding_config_component() {
     "$HOME/.codex/"*) echo config-codex ;;
     "$HOME/.config/opencode/"*|"$HOME/.local/share/opencode/"*) echo config-opencode ;;
     "$HOME/.cursor/"*) echo config-cursor ;;
+    "$HOME/.gemini/"*) echo config-antigravity ;;
     "$HOME/.pi/"*) echo config-pi ;;
     "$HOME/.claude/"*) echo config-claude ;;
     *) echo config ;;
@@ -1265,6 +1285,10 @@ _aicoding_update_component_impl() {
     cursor)
       . "${BASH_SOURCE[0]%/*}/update-cursor.sh"
       aicoding_update_cursor
+      ;;
+    antigravity)
+      . "${BASH_SOURCE[0]%/*}/update-antigravity.sh"
+      aicoding_update_antigravity
       ;;
     dvw) aicoding_update_dvw ;;
     bw-AICode) aicoding_update_bw ;;

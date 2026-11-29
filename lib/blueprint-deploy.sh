@@ -111,6 +111,7 @@ aicoding_shared_locks_acquire() {
       "$HOME/.claude"/*) logical="$HOME/.claude" ;;
       "$HOME/.codex"/*) logical="$HOME/.codex" ;;
       "$HOME/.cursor"/*) logical="$HOME/.cursor" ;;
+      "$HOME/.gemini"/*) logical="$HOME/.gemini" ;;
       "$HOME/.config/opencode"/*) logical="$HOME/.config/opencode" ;;
       "$HOME/.local/share/opencode"/*) logical="$HOME/.local/share/opencode" ;;
       *) continue ;;
@@ -137,6 +138,7 @@ aicoding_shared_locks_acquire_managed_roots() {
     "$HOME/.claude/.aicoding-managed" \
     "$HOME/.codex/.aicoding-managed" \
     "$HOME/.cursor/.aicoding-managed" \
+    "$HOME/.gemini/.aicoding-managed" \
     "$HOME/.config/opencode/.aicoding-managed" \
     "$HOME/.local/share/opencode/.aicoding-managed"
 }
@@ -261,7 +263,7 @@ _strip_absent_secret_servers() {
   (( ${#servers[@]} )) || return 0
   local filter tmp names
   case "$src" in
-    */configs/cursor/mcp.json) filter=cursor ;;
+    */configs/cursor/mcp.json|*/configs/antigravity/mcp_config.json) filter=cursor ;;
     */configs/opencode/opencode.json) filter=opencode ;;
     */configs/codex/config.toml) filter=codex ;;
     *) return 0 ;;
@@ -313,6 +315,7 @@ $HOME/.claude/hooks/custom-statusline.js|owned|configs/claude/hooks/custom-statu
 $HOME/.claude/hooks/bw-deny-files.sh|owned|configs/claude/hooks/bw-deny-files.sh
 $HOME/.claude/hooks/kanban-work-hook.sh|owned|configs/claude/hooks/kanban-work-hook.sh
 $HOME/.claude/hooks/cursor-shell-guard.sh|owned|configs/claude/hooks/cursor-shell-guard.sh
+$HOME/.claude/hooks/antigravity-guard.sh|owned|configs/claude/hooks/antigravity-guard.sh
 $HOME/.pi/agent/extensions/bw-deny-files.ts|owned|configs/pi/extensions/bw-deny-files.ts
 $HOME/.claude/hooks/check-archived-docs.sh|owned|configs/claude/hooks/check-archived-docs.sh
 $HOME/.claude/hooks/llmwiki-distill.sh|owned|configs/claude/hooks/llmwiki-distill.sh
@@ -336,6 +339,7 @@ $HOME/.local/bin/secrets-check|owned|configs/secrets/secrets-check
 $HOME/.codex/AGENTS.md|owned|configs/codex/AGENTS.md
 $HOME/.cursor/skills/aicoding-estate/SKILL.md|owned|configs/cursor/skills/aicoding-estate/SKILL.md
 $HOME/.cursor/hooks.json|owned|configs/cursor/hooks.json
+$HOME/.gemini/AGENTS.md|owned|configs/antigravity/AGENTS.md
 $HOME/.config/opencode/plugins/kanban-work.js|owned|configs/opencode/plugins/kanban-work.js
 $HOME/.config/opencode/plugins/bw-deny-files.js|owned|configs/opencode/plugins/bw-deny-files.js
 EOF
@@ -663,7 +667,7 @@ _managed_release_marker() { printf '%s\n' "$HOME/.claude/.aicoding-release"; }
 
 _managed_is_shared() {
   case "$1" in
-    "$HOME"/.claude/*|"$HOME"/.codex/*|"$HOME"/.cursor/*) return 0 ;;
+    "$HOME"/.claude/*|"$HOME"/.codex/*|"$HOME"/.cursor/*|"$HOME"/.gemini/*) return 0 ;;
   esac
   return 1
 }

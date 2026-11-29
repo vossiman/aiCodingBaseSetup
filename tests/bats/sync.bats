@@ -21,7 +21,7 @@ setup() {
   mkdir -p "$TMP/.local/bin"
   # Neutralise install.sh's prereq installers so install.sh no-ops them and
   # leaves our logging stubs (claude/opencode/agent) on PATH untouched.
-  for cmd in apt-get sudo curl npm npx bwrap bash-build-tmux cursor-agent nohup; do
+  for cmd in apt-get sudo curl npm npx bwrap bash-build-tmux cursor-agent agy nohup; do
     printf '#!/bin/sh\nexit 0\n' > "$TMP/stubs/$cmd"
     chmod +x "$TMP/stubs/$cmd"
   done
@@ -335,7 +335,7 @@ EOF
   # prior update so boot-time capability gates do not obscure that behavior.
   . "$BLUEPRINT_ROOT/lib/update-results.sh"
   local component
-  for component in claude codex opencode cursor pi mcp-context7 mcp-playwright \
+  for component in claude codex opencode cursor antigravity pi mcp-context7 mcp-playwright \
       mcp-registration-claude-context7 mcp-registration-claude-playwright; do
     aicoding_result_record "$component" current 2.1.0 installed 2.1.0
   done

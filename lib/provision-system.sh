@@ -348,6 +348,18 @@ ensure_cursor_agent() {
   [[ -L "$cc_link" ]] || ln -s "$cc_target" "$cc_link"
 }
 
+ensure_antigravity() {
+  command -v agy &>/dev/null && return 0
+  [[ "${AICODINGSETUP_SKIP_NETWORK:-0}" == 1 ]] && return 0
+  if ! declare -F _provision_ensure_update_components >/dev/null || ! _provision_ensure_update_components; then
+    warn "aicoding updater unavailable; skipping Antigravity install"
+    return 0
+  fi
+  info "Installing Antigravity CLI"
+  aicoding_update_component antigravity || warn "Antigravity install failed; see aicoding-status"
+  export PATH="$HOME/.local/bin:$PATH"
+}
+
 ensure_go() {
   command -v go &>/dev/null && return 0
   command -v curl &>/dev/null || { warn "curl not available — skipping Go install"; return 0; }
@@ -734,6 +746,7 @@ auto_install_prereqs() {
   ensure_opencode
   ensure_codex
   ensure_cursor_agent
+  ensure_antigravity
   ensure_go
   ensure_uv
   ensure_locales
