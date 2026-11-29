@@ -15,6 +15,7 @@
       "Read(**/.config/opencode/opencode.json)",
       "Read(**/.cursor/mcp.json)",
       "Read(**/.env.secrets)",
+      "Read(**/.gemini/config/mcp_config.json)",
       "Read(**/.netrc)",
       "Read(**/.pgpass)",
       "Read(**/.secrets.env)",

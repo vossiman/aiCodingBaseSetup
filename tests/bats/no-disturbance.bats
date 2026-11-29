@@ -59,7 +59,7 @@ EOF
 [ "${1:-}" != -n ] || shift
 exec "$@"
 EOF
-  for c in apt-get npm npx bwrap cursor-agent nohup opencode agent codex; do
+  for c in apt-get npm npx bwrap cursor-agent nohup opencode agent codex agy; do
     printf '#!/bin/sh\nexit 0\n' > "$TMP/stubs/$c"
   done
   printf '#!/bin/sh\ncase "$*" in --version) echo 2.1.0;; esac\nexit 0\n' > "$TMP/stubs/claude"

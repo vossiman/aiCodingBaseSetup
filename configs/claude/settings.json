@@ -32,6 +32,7 @@
       "Read(~/.config/gh/**)",
       "Read(~/.config/opencode/opencode.json)",
       "Read(~/.cursor/mcp.json)",
+      "Read(~/.gemini/config/mcp_config.json)",
       "Read(~/.ssh/id_*)"
     ]
   },

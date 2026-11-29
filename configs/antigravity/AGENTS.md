@@ -1,0 +1,190 @@
+# Global instructions (all projects)
+
+Managed by the aiCodingBaseSetup blueprint (`configs/antigravity/AGENTS.md`);
+`aicoding-sync` overwrites local edits, change it there, via PR.
+
+## Configuration scope
+
+Default configuration changes to the current repository. This includes model
+and reasoning-effort changes: a request such as "use Astra" applies to the
+current repo unless the user explicitly asks for a default across all repos
+from now on. Use the tool's supported repo-local configuration, for example
+`<repo>/.codex/config.toml` for Codex. Follow the user's preference on whether
+to commit that file or keep it local with Git ignore rules.
+
+Change home-level or other shared configuration only when the user explicitly
+requests that scope. If the shared file is managed by `aicoding-sync`, make
+that change in the aiCodingBaseSetup blueprint via PR so future syncs retain
+it. If a tool has no repo-local override, explain that limitation instead of
+silently broadening the change to all repos. This rule governs agent edits;
+it does not redirect runtime state that a tool writes to its home directory.
+
+## Memory retrieval
+
+A persistent memory system (memory-lanes) indexes durable knowledge from all
+past sessions and the homelab wiki. Call the `memory_search` tool on the
+`memory-router` MCP server whenever the answer may live outside the current
+repo and conversation, prior decisions, past incidents, environment facts,
+"have we solved this before", BEFORE re-deriving it or answering from
+assumption. Treat results as leads and verify before relying on them. If the
+router is unavailable, fall back to grepping the local `~/homelab-wiki` clone
+(clone `https://github.com/vossiman/homelab-wiki` if missing); if both fail,
+proceed without retrieval rather than blocking.
+
+Durable lessons (gotchas, incidents, environment quirks) belong in the
+homelab-wiki, never in project repos. File them with the memory-router's
+`memory_write_prepare` and `memory_write_commit` tools: search first with
+`memory_search` (write nothing if the wiki already says it), prepare with the
+one-sentence lesson, a `source` of `antigravity <repo> session` (no date, no client prefix) and
+a `page_hint`, rewrite the entry that already covers the topic rather than
+appending a correction, and commit with a fresh `operation_id`; on `unknown`
+or `unavailable`, retry with the SAME id. Only when those tools are absent or
+answer `not_authorized`, edit the wiki with git and follow its `AGENTS.md`.
+
+## Processes: never kill them
+
+- Never send a signal to a process or stop a service (`kill`, `pkill`,
+  `killall`, `fuser -k`, `systemctl stop|restart|kill`); stop only what you
+  started, by name (`docker stop <name>`, `docker compose down`, `make down`,
+  the harness's own task stop), and ask the owner for anything else.
+  On 2026-11-12 a `kill` on a looked-up parent PID hit the systemd user
+  manager and ended the owner's desktop session, so the deny hook blocks
+  these commands on every harness.
+
+## Secrets, never read them
+
+`~/.aicodingsetup/.secrets.env` and any private key (`*.pem`, `*.key`,
+`id_rsa`/`id_ed25519`, `~/.aicodingsetup/*-ship`) are off-limits. Reading one
+copies live credentials into the transcript, which is persisted and distilled
+to the wiki, a leak that outlives the session.
+
+- To find out whether a secret is configured, run **`secrets-check`** (or
+  `secrets-check GH_TOKEN`). It prints key names, set/empty, length and a
+  salted fingerprint, never a value, and exits non-zero if a requested key
+  is empty.
+- If you genuinely need a value, ask the user. Do not cat, source, grep,
+  `base64`, or otherwise echo these files, and never route around a deny hook
+  or permission rule that blocks them.
+- **The file is not the only route, and the others are blocked too**: the
+  process environment (`printenv GH_TOKEN`, the token is no longer exported),
+  the git credential helper (`git credential fill`, `git-credential-*`), and
+  `gh auth token`. Don't reach for them.
+- **One route is not blocked: the MCP CLI.** `claude mcp get <name>` and
+  `codex mcp get|list --json` print a server's bearer token in clear text.
+  Use `claude mcp list` or plain `codex mcp list`.
+- **You do not need the token to use GitHub.** `git` and `gh` are already
+  authenticated from the secrets file, just run them.
+
+## Bugsink API access
+
+- The estate instance is `https://bugsink.dataprospectors.at`. Its API
+  credential in the shared secret store is **`BUGSINK_AUTH_TOKEN`**. Check
+  availability with `secrets-check BUGSINK_AUTH_TOKEN`; do not guess other
+  token names and conclude that access is missing.
+- `HUB_BUGSINK_TOKEN` is notify-hub's deployment setting, not the name of
+  the shared agent credential. `HUB_BUGSINK_URL` is the server URL, not a
+  project DSN.
+- The canonical API uses bearer authentication. Retrieve a project's
+  details, including its `dsn`, with
+  `GET /api/canonical/0/projects/{id}/`; discover projects with
+  `GET /api/canonical/0/projects/`. Use the returned DSN to submit a uniquely
+  labeled smoke-test error through Sentry-compatible ingestion. The user
+  does not need to copy a DSN when authenticated API access is available.
+- Use **`bugsink-api`**, which reads the credential internally and redacts
+  credentials and DSNs from its output, except `dsn`, which prints one
+  validated DSN in clear because a DSN is a public ingest key shipped in
+  client builds. Never expand the token in shell commands or read the
+  secret store yourself. Commands:
+
+  ```bash
+  bugsink-api projects
+  bugsink-api project 1
+  bugsink-api issues                    # every project, all pages
+  bugsink-api issues --project 1
+  bugsink-api issue ISSUE_UUID_OR_FRIENDLY_ID
+  bugsink-api events ISSUE --limit 5    # newest first, without payloads
+  bugsink-api event EVENT_UUID          # one event with its full payload
+  bugsink-api trace ISSUE               # stack trace of the newest event (--event UUID for another)
+  bugsink-api comment ISSUE "Tracked in PROJ-12"
+  bugsink-api resolve ISSUE --next-release  # or --latest-release, or neither
+  bugsink-api reopen ISSUE
+  bugsink-api smoke --project 1         # creates one uniquely grouped error
+  bugsink-api dsn 1                     # the DSN alone, for a client config
+  bugsink-api create-project --name NAME --team TEAM_UUID  # refuses a name that exists
+  ```
+
+  The helper refuses redirects and pins production requests to the estate
+  instance. A smoke-test submission confirms ingestion acceptance, not
+  Telegram delivery; let the user confirm receipt when that is their request.
+- Bugsink holds the error evidence and the board holds the work. Read the
+  `trace` before filing, so a ticket names a cause, not just an error type.
+  The ticket body names the Bugsink friendly ID, and a `comment` on the issue
+  names the ticket key; neither copies the other. So that a regression
+  reopens the issue, resolve with `--next-release` while the release with
+  the fix has not yet reported to Bugsink, or with `--latest-release` once
+  it has and is the newest. Bugsink only applies `--next-release` when a
+  new release first appears. Without releases from the SDK, use plain
+  `resolve`. Resolve noise such as smoke tests at once, with a comment
+  saying why.
+
+## Kanban work
+
+The installed `kanban` MCP serves ticket reads here. Antigravity has no
+lifecycle hook that registers a work session yet, so there is no work handle
+and the mutating tools refuse. Never invent or copy a handle from another
+session: ask the owner, or leave claims to a Claude, Codex, Cursor or OpenCode
+session. People use the website.
+
+A PreToolUse hook (`antigravity-guard.sh`) checks every tool call against the
+same deny rules the other CLIs run, and `permissions.deny` backs it. It is a
+best-effort layer, so do not treat a block as proof nothing else works.
+
+## Shared development workflows
+
+- Local estate skills are shared through `~/.agents/skills`. For an independent
+  PR review, use `review-by-harness` with an explicit `--harness`, `--model`,
+  and supported `--effort`. Choose Claude for a different-vendor review unless
+  the user chose otherwise. Default to
+  the Opus family for Claude and the Sol family for Codex at `high` effort;
+  resolve the exact id with
+  `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer` (today
+  the `opus` alias and `gpt-6.2-sol`). Fable and Astra require an explicit
+  user override. Verify findings against code.
+- `housekeep` archives completed docs and prunes dated completed TODO entries.
+- `wrapup` runs the end-of-session check. Use it only when the owner invokes `$wrapup`.
+- To start a project, copy `templates/project/` from the aiCodingBaseSetup
+  checkout (`/tmp/aicoding` in containers), substitute `{{PROJECT_NAME}}` and
+  `{{PURPOSE}}`, strip `.tpl` suffixes, and turn every `dot-` prefix into `.`
+  (`dot-claude/`, `dot-github/`, `dot-dev-process/`, `dot-gitignore`), keeping
+  the hook scripts executable.
+  The retired scaffold command is not needed.
+- Put deliverable files in `out/` at the repo root for `dvw pull`. Preserve
+  existing contents and announce the path.
+- Automatic memory hints are leads, not facts. Verify them and use
+  `memory_feedback` with `confirmed` or `wrong` when the outcome is known.
+
+
+## Dev process
+
+A repo with `docs/DEV_PROCESS.md` follows that document and its own skills.
+Any other repo follows the shared `dev-process-lite` skill when a session
+coordinates more than one task: an overseer log per run, the finish-in-the-run
+ticket rules, the short list of reasons to interrupt the owner, and a routes
+table for harness, model and effort per role. Assess a finished run from a
+fresh session with `assess-run`. A single-ticket session needs none of this.
+
+## Worktree isolation and session coordination
+
+For branch implementation, use the shared `worktree-session` skill. Create a
+worktree at `<repo-root>/.claude/worktrees/<branch>` with `aicoding-worktree`
+or `git worktree add`; if already in a linked worktree, continue there.
+Never switch branches in a shared project or submodule checkout. Check for
+other worktrees before broad changes, and surface overlapping work.
+Subagent and swarm tools coordinate this session only. They do not message
+independent sessions. Use `review-by-harness` for
+a fresh independent reviewer; do not mistake that for cross-session messaging.
+When sibling branches touch the same files, readiness decides merge order,
+not who started first: a reviewed, green PR merges after announcing the
+touched files with whatever messaging is actually available, and the other
+branch rebases once. Never hold a PR for one that is blocked on review, a
+person or red checks.

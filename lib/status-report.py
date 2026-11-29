@@ -296,6 +296,7 @@ TOOLS = [
     ("codex", "Codex", ("codex",), None),
     ("opencode", "OpenCode", ("opencode",), None),
     ("cursor", "Cursor CLI", ("agent", "cursor-agent"), None),
+    ("antigravity", "Antigravity CLI", ("agy",), None),
     ("pi", "Pi", ("pi",), None),
     ("dvw", "dvw", ("dvw",), None),
     ("bw-AICode", "bw-AICode", ("bw", "claude-bw"), None),

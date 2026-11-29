@@ -23,7 +23,7 @@ import sys
 import time
 
 SCHEMA = 1
-AGENT_CLIS = ("claude", "codex", "cursor-agent", "opencode")
+AGENT_CLIS = ("claude", "codex", "cursor-agent", "opencode", "agy")
 WRAPPERS = ("node", "python", "python3", "bun")
 CAPABILITY_COMPONENTS = ("claude", "codex", "cursor", "mcp-context7", "mcp-playwright")
 MAX_RECEIPTS = 1024 * 1024

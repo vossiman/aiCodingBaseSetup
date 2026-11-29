@@ -36,6 +36,8 @@ DENY_BASENAMES=(
   '*.pfx'
   '.netrc'
   '.pgpass'
+  # agy's Google login where no keyring exists (every container).
+  'jetski-standalone-oauth-token*'
 )
 
 # Whole directories whose contents are sensitive. Matched against the full
@@ -75,6 +77,7 @@ DENY_PATHS=(
   '*/.codex/.aicoding-sync/*'
   '*/.config/opencode/opencode.json'
   '*/.cursor/mcp.json'
+  '*/.gemini/config/mcp_config.json'
   '*/.claude.json'
 )
 

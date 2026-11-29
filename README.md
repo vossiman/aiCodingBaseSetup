@@ -1,6 +1,6 @@
 # AI Coding Base Setup
 
-Cross-platform installer/updater for **Claude Code, opencode, OpenAI Codex, and Cursor Agent** configurations. Syncs the same set of MCPs across all four CLIs, plus shared Claude/Codex skills and workflow hooks, native plugins, and CLI-specific status UI. Runs on Mint Linux, WSL, Windows, and devcontainers (DevPod / Codespaces / Dev Containers).
+Cross-platform installer/updater for **Claude Code, opencode, OpenAI Codex, Cursor Agent, and Antigravity** configurations. Syncs the same set of MCPs across all five CLIs, plus shared Claude/Codex skills and workflow hooks, native plugins, and CLI-specific status UI. Runs on Mint Linux, WSL, Windows, and devcontainers (DevPod / Codespaces / Dev Containers).
 
 ## Quick Start
 
@@ -16,7 +16,7 @@ On first run, you'll be prompted for API keys. Press Enter to skip any you don't
 
 ### CLIs
 
-The installer ensures four AI coding CLIs are present and configured:
+The installer ensures five AI coding CLIs are present and configured:
 
 | CLI | Binary | Login | Auth file persisted at |
 |-----|--------|-------|------------------------|
@@ -24,12 +24,13 @@ The installer ensures four AI coding CLIs are present and configured:
 | opencode | `opencode` | `opencode auth login <provider>` | `~/.local/share/opencode/auth.json` |
 | OpenAI Codex | `codex` | `codex` (first run — ChatGPT sign-in or `OPENAI_API_KEY`) | `~/.codex/auth.json` |
 | Cursor Agent | `agent` (or `cursor-agent` on older releases) | `agent login` (or `CURSOR_API_KEY`) | `~/.config/cursor/auth.json` — `install.sh` symlinks `~/.config/cursor` into the bind-mounted `~/.aicodingsetup/cursor-config` so login is once-ever across pods (the mounted `~/.cursor` holds only MCP config, not credentials) |
+| Antigravity | `agy` | `agy` (Google sign-in), or `agy acp --login` to print a link and paste the code back | desktop: OS keyring. Container: a token file under the bind-mounted `~/.gemini` |
 
-All four read the same managed MCP servers; auth state persists across containers via bind-mounted home directories (DevPod setup — see "Devcontainers" below).
+All five read the same managed MCP servers; auth state persists across containers via bind-mounted home directories (DevPod setup — see "Devcontainers" below).
 
 ### MCP Servers
 
-Configured for **all four CLIs**: `claude mcp add` for Claude Code, `~/.config/opencode/opencode.json` `mcp` field for opencode, `~/.codex/config.toml` `[mcp_servers.*]` tables for Codex, and `~/.cursor/mcp.json` `mcpServers` object for Cursor Agent. `install.sh` deploys each format from `configs/`.
+Configured for **all five CLIs**: `claude mcp add` for Claude Code, `~/.config/opencode/opencode.json` `mcp` field for opencode, `~/.codex/config.toml` `[mcp_servers.*]` tables for Codex, and `~/.cursor/mcp.json` `mcpServers` object for Cursor Agent, and `~/.gemini/config/mcp_config.json` `mcpServers` object for Antigravity. `install.sh` deploys each format from `configs/`.
 
 | MCP | Purpose | Auth |
 |-----|---------|------|
@@ -155,9 +156,10 @@ transcript that is persisted and distilled to the wiki. Four layers enforce this
 | `bw-deny-files.sh` PreToolUse hook | Claude Code | hard — blocks Bash too |
 | `permissions.deny` in `settings.json` | Claude Code | hard — file tools |
 | `permissions.deny` in `cli-config.json` | Cursor | hard — file tools |
+| `antigravity-guard.sh` PreToolUse hook (`bw-deny-files.sh` rules) plus `permissions.deny` in `settings.json` | Antigravity | hard, fails closed: shell and file tools |
 | `permission.read` / `permission.bash` maps | OpenCode | hard — file tools + shell patterns |
 | `bw-deny-files.sh` as a codex **managed** hook | Codex | hard — blocks Bash and apply_patch |
-| `AGENTS.md` / `CLAUDE.md` prohibition | all four | soft — backstop |
+| `AGENTS.md` / `CLAUDE.md` prohibition | all five | soft — backstop |
 
 Those layers are a denylist of **locations**, and a value moves: `docker compose
 config` interpolates it, a build-failure notification carries it base64-encoded,
@@ -184,7 +186,8 @@ the transcript roots are shared across containers with separate PID namespaces,
 so no process list is trustworthy. Claude Code appends by path and never holds
 the file open, so its files are replaced by rename; codex keeps its rollout
 open with `O_APPEND` for the whole run, so its files are rewritten in place
-(both measured 2026-09-07). Cursor's `store.db` files and OpenCode's
+(both measured 2026-09-07). Antigravity's `brain` JSONL and `output.txt` files are swept too; its
+`conversations/*.db` (protobuf blobs) are not yet. Cursor's `store.db` files and OpenCode's
 `opencode.db` go through `lib/redact-sqlite.py`: one transaction under
 `secure_delete`, then a WAL checkpoint. Cursor's store is content-addressed
 (every blob id is the sha256 of its data), so the helper rehashes changed
@@ -450,6 +453,7 @@ state directory. Different CLIs have different update paths:
 | Claude Code | exact requested version through the official installer in isolated staging, then validated immutable activation | ✅ |
 | opencode | newest v2 GitHub release (`anomalyco/opencode`, plain `v2.x.y`, no drafts or prereleases), archive checked against the release `SHA256SUMS`, safely extracted and version-probed before immutable activation. The managed launcher always sets `OPENCODE_DISABLE_AUTOUPDATE=1`, sends a bare `opencode update`/`upgrade` to `aicoding-auto-update --once`, passes `--help` through and refuses a version or other flags; the blueprint also owns `"autoupdate": false` as a fallback for launches that bypass it. The devbox image seeds v2 from the same checksum-verified archive | ✅ |
 | Cursor Agent | exact Linux x64/arm64 archive selected from the official installer, safely extracted and version-probed before immutable activation | ✅ |
+| Antigravity | version, URL and SHA-512 from the official installer's platform manifest, archive checked, safely extracted and version-probed before immutable activation. The managed launcher sets `AGY_CLI_DISABLE_AUTO_UPDATE=1` and sends `agy update` to `aicoding-auto-update --once`. Every container gets it on its next pass; a host updates it only once `agy` is on `PATH` | ✅ |
 | OpenAI Codex | exact npm version plus matching `codex-code-mode-host`, validated before immutable activation | ✅ |
 
 Firecrawl, Brave, Context7 and Playwright MCP servers use the same exact npm
@@ -500,10 +504,11 @@ resolve.
 A destination whose tool is not installed or not yet verified is left alone
 and recorded as blocked until the tool is ready.
 
-Containers on one host share `~/.claude`, `~/.codex` and `~/.cursor`. Each
+Containers on one host share `~/.claude`, `~/.codex`, `~/.cursor` and
+`~/.gemini`. Each
 pass records its release's position on `main` (the number of commits
 behind it) in `~/.claude/.aicoding-release`; a
-container on an older release leaves files under those three directories to
+container on an older release leaves files under those four directories to
 the newer one and only updates its own container-local files. A local
 `--blueprint` run always writes and never moves that marker. A release
 without a known position (a fresh bootstrap, a shallow checkout) yields to
@@ -561,7 +566,7 @@ warns without failing startup; the hook never fetches executable raw `main` code
 
 `remoteUser` must match the image's hardcoded user — `codespace` for `universal:6`, `vscode` for most others (`python`, `base`, etc.). Mismatch → mounts land at the wrong path and nothing works.
 
-The template ships with `"mounts": [...]` wired for a DevPod-style backend (e.g. `vossisrv` hosting all containers): bind-mounting six dirs gives all four CLIs, plus uv, persistent state across every container the user spins up:
+The template ships with `"mounts": [...]` wired for a DevPod-style backend (e.g. `vossisrv` hosting all containers): bind-mounting seven dirs gives all five CLIs, plus uv, persistent state across every container the user spins up:
 
 | Host source | Container target | What persists |
 |---|---|---|
@@ -571,6 +576,7 @@ The template ships with `"mounts": [...]` wired for a DevPod-style backend (e.g.
 | `…/opencode/` | `~/.local/share/opencode/` | opencode `auth.json` (per-provider tokens) |
 | `…/codex/` | `~/.codex/` | codex `auth.json`, `config.toml`, and private smart-merge receipt state |
 | `…/cursor/` | `~/.cursor/` | cursor-agent credentials + `mcp.json` |
+| `…/gemini/` | `~/.gemini/` | Antigravity login, conversations and config. Create `~/devpod/gemini` on the host before the first rebuild with this mount: a missing bind source stops the container from starting |
 | `…/uv/` | `~/.local/share/uv/` | uv-managed Python interpreters and tool venvs, so a persisted project `.venv` survives an image bump (`on-start.sh` re-syncs a `.venv` whose interpreter is gone anyway) |
 
 `install.sh` reconciles `~/.codex/config.toml` and `~/.cursor/mcp.json` on every rebuild. Codex safe changes apply automatically while personal settings and unresolved conflicts remain local; auth files persist untouched.
@@ -583,7 +589,7 @@ Claude Code reads OAuth tokens from `~/.claude/.credentials.json` *and* checks `
 
 ### Agent logins (one-time interactive)
 
-All four CLIs use the same pattern: log in once in any DevPod workspace, and the credential file lands in the bind-mounted home directory — every future workspace inherits the auth automatically.
+All five CLIs use the same pattern: log in once in any DevPod workspace, and the credential file lands in the bind-mounted home directory — every future workspace inherits the auth automatically.
 
 | CLI | Login command | Where the token lands |
 |-----|---------------|------------------------|
@@ -591,6 +597,7 @@ All four CLIs use the same pattern: log in once in any DevPod workspace, and the
 | opencode | `opencode auth login <provider>` | `~/.local/share/opencode/auth.json` |
 | OpenAI Codex | `codex` on first run → ChatGPT sign-in (or `OPENAI_API_KEY` env var) | `~/.codex/auth.json` |
 | Cursor Agent | `agent login` (or `cursor-agent login`) — or `CURSOR_API_KEY` env var | inside `~/.cursor/` |
+| Antigravity | `agy` or `agy acp --login` | desktop: OS keyring; container: inside `~/.gemini/` |
 
 HTTP-based MCPs that need their own OAuth (logfire, claude.ai Google Drive, etc.) still require a browser flow per-MCP via `claude` → `/mcp` → select the MCP → follow the link. State persists in the bind-mounted `~/.claude/`, so every future workspace inherits it.
 
@@ -613,7 +620,7 @@ install.sh
 
 File deployment is centralised in `lib/blueprint-deploy.sh` (`managed_config_apply`), with the Codex TOML merge in `lib/managed_toml.py`.
 
-The same persist-once-share-everywhere property applies to all four CLIs once their bind mounts are wired: `claude`, `opencode`, `codex`, and `agent` each persist their auth into their respective bind-mounted home directories, so a single login in any container is reusable from every other.
+The same persist-once-share-everywhere property applies to all five CLIs once their bind mounts are wired: `claude`, `opencode`, `codex`, `agent`, and `agy` each persist their auth into their respective bind-mounted home directories, so a single login in any container is reusable from every other.
 
 ## Repo Structure
 

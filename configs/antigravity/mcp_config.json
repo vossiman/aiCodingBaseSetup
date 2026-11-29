@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "firecrawl": {
+      "command": "firecrawl-mcp",
+      "env": { "FIRECRAWL_API_KEY": "{{FIRECRAWL_API_KEY}}" }
+    },
+    "brave-search": {
+      "command": "brave-search-mcp-server",
+      "env": { "BRAVE_API_KEY": "{{BRAVE_API_KEY}}" }
+    },
+    "context7": {
+      "command": "context7-mcp"
+    },
+    "playwright": {
+      "command": "playwright-mcp",
+      "args": ["--browser", "chromium"]
+    },
+    "kanban": {
+      "url": "https://kanban.dataprospectors.at/mcp",
+      "headers": { "Authorization": "Bearer {{KANBAN_TOKEN}}" }
+    },
+    "memory-router": {
+      "url": "http://10.0.0.249:8091/mcp",
+      "headers": { "Authorization": "Bearer {{MEMORY_WRITE_TOKEN}}" }
+    }
+  }
+}

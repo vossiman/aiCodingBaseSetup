@@ -268,7 +268,7 @@ aicoding_prepare_installed_config_tools() {
   _provision_ensure_update_components || return 1
   local component component_rc rc=0
   while IFS= read -r component; do
-    case "$component" in claude|codex|opencode|pi|cursor)
+    case "$component" in claude|codex|opencode|pi|cursor|antigravity)
       component_rc=0
       AICODING_COMPONENT_ATTEMPT_DISPOSITION=
       AICODING_COMPONENT_LAST_RESULT=

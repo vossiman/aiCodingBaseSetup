@@ -34,7 +34,7 @@ esac
 exit 0
 EOF
   chmod +x "$TMPDIR/stubs/claude"
-  for c in opencode agent cursor-agent npx npm; do
+  for c in opencode agent cursor-agent agy npx npm; do
     printf '#!/bin/sh\nexit 0\n' > "$TMPDIR/stubs/$c"
     chmod +x "$TMPDIR/stubs/$c"
   done
@@ -75,7 +75,7 @@ EOF
   # Use the real receipt writer so the fixture follows the persisted schema.
   source "$AICODING_BLUEPRINT_CLONE/lib/update-results.sh"
   local component
-  for component in codex opencode cursor pi claude mcp-context7 mcp-playwright \
+  for component in codex opencode cursor antigravity pi claude mcp-context7 mcp-playwright \
       mcp-registration-claude-context7 mcp-registration-claude-playwright \
       mcp-registration-claude-kanban; do
     aicoding_result_record "$component" current 1.0.0 verified 1.0.0
@@ -92,7 +92,7 @@ commit_blueprint_fixture() {
 
 @test "aicoding-sync: a dry run needs no prior state and runs no maintenance" {
   local maintenance_log="$TMPDIR/maintenance.log" command
-  for command in claude opencode agent cursor-agent npx npm; do
+  for command in claude opencode agent cursor-agent agy npx npm; do
     printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$command" "$maintenance_log" \
       > "$TMPDIR/stubs/$command"
     chmod +x "$TMPDIR/stubs/$command"
