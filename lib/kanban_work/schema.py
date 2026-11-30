@@ -38,7 +38,7 @@ def validate_local_handle(value) -> str:
     return value.lower()
 
 
-LIFECYCLE_CLIENTS = frozenset({"claude", "codex", "cursor", "opencode"})
+LIFECYCLE_CLIENTS = frozenset({"claude", "codex", "cursor", "opencode", "antigravity"})
 
 
 def qualified_client_version(harness: str, version: str) -> bool:

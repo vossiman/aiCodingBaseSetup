@@ -105,6 +105,7 @@
       "**/.config/opencode/opencode.json": "deny",
       "**/.cursor/mcp.json": "deny",
       "**/.gemini/config/mcp_config.json": "deny",
+      "**/antigravity-oauth-token*": "deny",
       "**/jetski-standalone-oauth-token*": "deny",
       "**/*.p12": "deny",
       "**/*.pfx": "deny"

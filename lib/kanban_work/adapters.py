@@ -1,4 +1,4 @@
-"""Claude Code, Codex, Cursor, and OpenCode native Kanban lifecycle adapters."""
+"""Claude Code, Codex, Cursor, OpenCode, and Antigravity native Kanban lifecycle adapters."""
 
 from __future__ import annotations
 
@@ -33,6 +33,9 @@ CURSOR_EVENTS = frozenset({
     "postToolUseFailure", "stop", "sessionEnd", "subagentStart",
     "subagentStop", "preCompact",
 })
+ANTIGRAVITY_EVENTS = frozenset({
+    "SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop",
+})
 START_SOURCES = {
     "claude": frozenset({"startup", "resume", "clear", "compact", "fork"}),
     "codex": frozenset({"startup", "resume", "clear", "compact"}),
@@ -44,10 +47,11 @@ MCP_PREFIX = "mcp__kanban__"
 VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?\b")
 CURSOR_CLAIM_TOOL = f"MCP:{CLAIM_TOOL}"
 OPENCODE_CLAIM_TOOL = f"kanban_{CLAIM_TOOL}"
+ANTIGRAVITY_MCP_TOOLS = frozenset({"call_mcp_tool", "mcp_tool"})
 UNSETTLED_STOP = "the board has not confirmed the previous turn's stop; retry the claim"
 # Claude surfaces the MCP initialize instructions itself; the others get the
 # same central text through the start hook.
-HOOK_INSTRUCTION_HARNESSES = frozenset({"codex", "cursor", "opencode"})
+HOOK_INSTRUCTION_HARNESSES = frozenset({"codex", "cursor", "opencode", "antigravity"})
 
 
 def _hook_instructions(harness: str) -> str | None:
@@ -63,7 +67,7 @@ def _context(instructions: str | None, handle: str) -> str:
 
 @dataclass(frozen=True)
 class AdapterResult:
-    output: dict
+    output: dict | None  # None prints nothing
     lifecycle: dict | None = None
 
 
@@ -1143,5 +1147,161 @@ def adapt_opencode(event_name: str, payload: dict) -> AdapterResult:
 
         ingress = EventIngestor(store, start_supervisor=start_supervisor)
         return OpenCodeAdapter(store, ingress).adapt(event_name, payload)
+    finally:
+        store.close()
+
+
+class AntigravityAdapter(ClaudeCodexAdapter):
+    """Translate agy's camelCase hook contract into shared lifecycle events.
+
+    agy has no prompt, session-end or subagent event. A resumed conversation
+    fires no SessionStart, so the first PreInvocation can also start one. A
+    subagent is its own conversation and names no parent, so it gets its own
+    top-level handle."""
+
+    @staticmethod
+    def _deny(message: str) -> dict:
+        return {"decision": "deny", "reason": message}
+
+    @staticmethod
+    def _validate_event(harness: str, event_name: str, payload: dict):
+        if harness != "antigravity":
+            raise BridgeError(422, f"unsupported lifecycle harness {harness!r}")
+        if event_name not in ANTIGRAVITY_EVENTS:
+            raise BridgeError(422, f"unsupported antigravity hook event {event_name!r}")
+        if not isinstance(payload, dict):
+            raise BridgeError(422, "native hook payload must be an object")
+        if payload.get("hookEventName") != event_name:
+            raise BridgeError(422, "hookEventName does not match invoked event")
+
+    @staticmethod
+    def _native(payload: dict) -> tuple[str, str | None]:
+        return _bounded(payload.get("conversationId"), "conversationId"), None
+
+    @staticmethod
+    def _tool_call(payload: dict) -> dict:
+        call = payload.get("toolCall")
+        if not isinstance(call, dict):
+            raise BridgeError(422, "toolCall must be an object")
+        _bounded(call.get("name"), "toolCall.name")
+        _bounded(call.get("id"), "toolCall.id")
+        return call
+
+    @staticmethod
+    def _is_claim_call(call: dict) -> bool:
+        args = call.get("args")
+        return (call["name"] in ANTIGRAVITY_MCP_TOOLS and isinstance(args, dict)
+                and args.get("ServerName") == "kanban" and args.get("ToolName") == CLAIM_TOOL)
+
+    def _start(self, payload: dict) -> AdapterResult:
+        session_id, _ = self._native(payload)
+        checkout = payload.get("cwd")
+        if not isinstance(checkout, str) or not os.path.isabs(checkout):
+            raise BridgeError(422, "cwd must be an absolute path")
+        lifecycle = self.ingress.ingest_event("antigravity", "start", {
+            "native_event_id": _event_id("session-start", "antigravity", session_id),
+            "native_session_id": session_id,
+            "subagent_id": None,
+            "checkout": checkout,
+            "lifecycle_capable": qualified_client_version("antigravity", None),
+        })
+        context = _context(self.instructions_provider("antigravity"), lifecycle["handle"])
+        # A plain string here is silently ignored; the nested object is required.
+        return AdapterResult({"injectSteps": [
+            {"systemMessage": {"systemMessage": context}},
+        ]}, lifecycle)
+
+    def _invocation(self, payload: dict) -> AdapterResult:
+        session_id, _ = self._native(payload)
+        execution = self.store.current_execution("antigravity", session_id, None)
+        started = None
+        if execution is None:
+            started = self._start(payload)
+            execution = self._current("antigravity", session_id, None)
+        lifecycle = self._record(
+            "antigravity", "activity", execution,
+            _event_id("invocation", "antigravity", session_id,
+                      str(payload.get("initialNumSteps")), str(payload.get("invocationNum"))),
+        )
+        # Only the first invocation of a turn can follow a Stop.
+        if not payload.get("invocationNum"):
+            self.ingress.settle_turn(execution.handle)
+        return AdapterResult(started.output if started else {}, lifecycle)
+
+    def _pre_tool(self, payload: dict) -> AdapterResult:
+        # None is neutral. Any object without a decision would deny the call.
+        try:
+            session_id, _ = self._native(payload)
+            call = self._tool_call(payload)
+            execution = self._current("antigravity", session_id, None)
+        except BridgeError:
+            return AdapterResult(None)
+        if self._is_claim_call(call) and not self.ingress.settle_turn(execution.handle):
+            return AdapterResult(self._deny(UNSETTLED_STOP))
+        try:
+            lifecycle = self._record(
+                "antigravity", "tool_start", execution,
+                _event_id("tool-start", "antigravity", session_id, None, call["id"]),
+                native_call_id=call["id"],
+            )
+        except BridgeError:
+            return AdapterResult(None)
+        return AdapterResult(None, lifecycle)
+
+    def _post_tool(self, payload: dict) -> AdapterResult:
+        call = self._tool_call(payload)
+        outcome = "PostToolUseFailure" if payload.get("error") else "PostToolUse"
+        return self._tool_finish("antigravity", outcome, {
+            "conversationId": payload.get("conversationId"),
+            "tool_use_id": call["id"], "tool_name": call["name"],
+        })
+
+    def _turn_stop(self, payload: dict) -> AdapterResult:
+        session_id, _ = self._native(payload)
+        execution = self._current("antigravity", session_id, None)
+        # fullyIdle covers background commands and subagents. Local tool state
+        # cannot: a call another hook denied never gets a PostToolUse.
+        if payload.get("fullyIdle") is not True:
+            return AdapterResult({}, {
+                "status": "deferred_active_work", "handle": execution.handle,
+                "run_generation": execution.run_generation,
+            })
+        # The Stop payload carries no turn identity, so the time stands in.
+        lifecycle = self._record(
+            "antigravity", "stop", execution,
+            _event_id("stop", "antigravity", execution.handle, self.now().isoformat()),
+        )
+        return AdapterResult({}, lifecycle)
+
+    def adapt(self, event_name: str, payload: dict) -> AdapterResult:
+        self._validate_event("antigravity", event_name, payload)
+        if event_name == "SessionStart":
+            return self._start(payload)
+        if event_name == "PreInvocation":
+            return self._invocation(payload)
+        if event_name == "PreToolUse":
+            return self._pre_tool(payload)
+        if event_name == "PostToolUse":
+            return self._post_tool(payload)
+        return self._turn_stop(payload)
+
+
+def adapt_antigravity(event_name: str, payload: dict) -> AdapterResult:
+    store = Store()
+    try:
+        executable = Path(__file__).resolve().parents[2] / "bin" / "kanban-work"
+
+        def start_supervisor(handle: str, native_call_id: str):
+            try:
+                subprocess.Popen(
+                    [sys.executable, str(executable), "supervise", handle, native_call_id],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True,
+                )
+            except OSError:
+                return
+
+        ingress = EventIngestor(store, start_supervisor=start_supervisor)
+        return AntigravityAdapter(store, ingress).adapt(event_name, payload)
     finally:
         store.close()

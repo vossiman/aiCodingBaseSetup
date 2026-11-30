@@ -129,11 +129,13 @@ to the wiki, a leak that outlives the session.
 
 ## Kanban work
 
-The installed `kanban` MCP serves ticket reads here. Antigravity has no
-lifecycle hook that registers a work session yet, so there is no work handle
-and the mutating tools refuse. Never invent or copy a handle from another
-session: ask the owner, or leave claims to a Claude, Codex, Cursor or OpenCode
-session. People use the website.
+Use the installed `kanban` MCP for ticket reads, claims, checkpoints, release,
+completion, comments, links, and follow-up filing. Its server instructions are
+the canonical workflow. Lifecycle hooks register the session, put its work
+handle in your context, renew activity and release unfinished claims when a
+turn stops and nothing runs in the background. A subagent is its own
+conversation with its own handle: never use one session's handle in another.
+Agents use only the `kanban` MCP for board work, and people use the website.
 
 A PreToolUse hook (`antigravity-guard.sh`) checks every tool call against the
 same deny rules the other CLIs run, and `permissions.deny` backs it. It is a

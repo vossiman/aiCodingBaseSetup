@@ -42,11 +42,10 @@ per-user `/hooks` trust step. The memory wrapper tags retrieval as
 
 ## Kanban work lifecycle
 
-Antigravity has the MCP but no lifecycle adapter yet, so it can read the board
-and cannot claim. The other four clients use the board's hosted MCP at
+All five clients use the board's hosted MCP at
 `https://kanban.dataprospectors.at/mcp` with a bearer header rendered from
 `KANBAN_TOKEN`. Its `initialize` result carries the canonical workflow; Codex,
-Cursor and OpenCode receive the same text from `GET /api/mcp/instructions`
+Cursor, OpenCode and Antigravity receive the same text from `GET /api/mcp/instructions`
 through `kanban-work --json instructions` at session start. Setup guidance only
 points clients to that source.
 
@@ -56,6 +55,22 @@ points clients to that source.
 | Codex | Managed SessionStart, PreToolUse, PostToolUse, Stop, SessionEnd hooks | Native thread and turn generation, successful tool activity, bounded failed-call reconciliation gate, final reconciliation | None: every supported client is trusted |
 | Cursor Agent | SessionStart, preToolUse, postToolUse, postToolUseFailure, stop, subagentStop, sessionEnd hooks | Native conversation and generation identity, tool activity, child-stop correlation, final reconciliation | None: every supported client is trusted |
 | OpenCode | One local plugin for both majors: v1 event and tool hooks; v2 event stream, tool hooks and session context hook | Native session and plugin-instance generation, tool activity, parent/child tracking, turn-end and deletion reconciliation | None: every supported client is trusted |
+| Antigravity | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop hooks | Native conversation identity, tool activity, Stop only when agy reports `fullyIdle` | None: every supported client is trusted |
+
+Antigravity 1.5.20 has no session-end, prompt or subagent event (measured
+2026-11-30):
+
+- A resumed conversation fires no SessionStart, so the first PreInvocation of
+  an unknown conversation also mints and injects the handle.
+- A subagent is a separate conversation whose hooks name no parent. It gets its
+  own top-level handle.
+- A Stop with `fullyIdle: false` is deferred. A parent whose last Stop comes
+  while a subagent is still finishing gets no later one, so its claim then
+  expires on the board instead of being released at once.
+- A call the guard denies fires no PostToolUse, so an idle Stop ignores open
+  local tool operations. Hook groups run in name order and stop at the first
+  deny.
+- The bridge fails open on PreToolUse. Any failure there would deny the tool.
 
 Every supported client can bind, claim and complete, whatever its version.
 The clients ship several releases a day, so a per-version allowlist could never
@@ -151,8 +166,8 @@ Codex or Cursor; OpenCode is not an entry harness. Tiers as resolved on
   claude-code-setup) are not wholesale copied. Estate design guidance and
   review workflows are shared; setup advice must target the actual CLI.
 - Antigravity shares skills (through `~/.agents/skills`), MCP servers, global
-  instructions (`~/.gemini/AGENTS.md`) and the deny rules. It has no kanban
-  lifecycle hooks, memory hints, phone notification or review adapter. Its hook
+  instructions (`~/.gemini/AGENTS.md`) and the deny rules. It has no
+  memory hints, phone notification or review adapter. Its hook
   contract (measured on 1.5.20): empty output is neutral, `{}` denies, a
   non-zero exit or timeout denies, and one malformed entry in `hooks.json`
   silently disables the whole file.

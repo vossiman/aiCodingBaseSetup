@@ -6,6 +6,7 @@ setup() {
   export HOME="$TMP/home"
   mkdir -p "$HOME/hooks" "$HOME/.ssh" "$HOME/.gemini/config" "$TMP/ws"
   touch "$HOME/.ssh/work" "$HOME/.gemini/config/mcp_config.json" "$TMP/ws/a.txt" "$HOME/.gemini/jetski-standalone-oauth-token"
+  mkdir -p "$HOME/.gemini/antigravity-cli"; touch "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
   cp "$BLUEPRINT_ROOT/configs/claude/hooks/bw-deny-files.sh" \
      "$BLUEPRINT_ROOT/configs/claude/hooks/antigravity-guard.sh" "$HOME/hooks/"
 }
@@ -37,6 +38,8 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
   guard read_file "{\"Path\":\"$HOME/.ssh/work\"}"; denied
   guard view_file "{\"AbsolutePath\":\"$HOME/.gemini/config/mcp_config.json\"}"; denied
   guard read_file "{\"Path\":\"$HOME/.gemini/jetski-standalone-oauth-token\"}"; denied
+  guard read_file "{\"Path\":\"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\"}"; denied
+  guard run_command "{\"CommandLine\":\"cat $HOME/.gemini/antigravity-cli/antigravity-oauth-token\"}"; denied
   guard grep_search "{\"SearchPath\":\"$HOME/.ssh\",\"Query\":\"x\"}"; denied
   guard future_tool "{\"nested\":[{\"TargetFile\":\"file://$HOME/.ssh/work\"}]}"; denied
 }
@@ -49,8 +52,10 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
 
 @test "every native deny list covers agy's MCP config and login token" {
   local c="$BLUEPRINT_ROOT/configs"
-  jq -e '.permissions.deny | contains(["Read(**/.gemini/config/mcp_config.json)", "Read(**/jetski-standalone-oauth-token*)"])' "$c/cursor/cli-config.json"
-  jq -e '.permission.read["**/.gemini/config/mcp_config.json"] == "deny" and .permission.read["**/jetski-standalone-oauth-token*"] == "deny"' "$c/opencode/opencode.json"
+  jq -e '.permissions.deny | contains(["Read(**/.gemini/config/mcp_config.json)", "Read(**/jetski-standalone-oauth-token*)", "Read(**/antigravity-oauth-token*)"])' "$c/cursor/cli-config.json"
+  jq -e '.permission.read["**/.gemini/config/mcp_config.json"] == "deny" and .permission.read["**/jetski-standalone-oauth-token*"] == "deny" and .permission.read["**/antigravity-oauth-token*"] == "deny"' "$c/opencode/opencode.json"
+  jq -e '.permissions.deny | index("Read(**/antigravity-oauth-token*)") != null' "$c/claude/settings.json"
+  jq -e '.permissions.deny | index("read_file({{HOME}}/.gemini/antigravity-cli/antigravity-oauth-token)") != null' "$c/antigravity/settings.json"
 }
 
 @test "sync keeps the user's own hooks and restores an edited guard" {

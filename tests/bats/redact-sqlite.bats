@@ -452,3 +452,88 @@ PYEND
   [[ "$(col "$HOME/opencode.db" "select metadata from session")" == "m [REDACTED:OPENROUTER_API_KEY]" ]]
   [[ "$(col "$HOME/opencode.db" "select revert from session")" == "r [REDACTED:POSTGRES_PASSWORD]" ]]
 }
+
+# make_agy DB: schema of agy 1.5.20, protobuf-shaped blobs, plaintext left in the -wal.
+make_agy() {
+  python3 - "$1" "$V1" <<'EOF'
+import sqlite3, sys, os
+db, v1 = sys.argv[1], sys.argv[2].encode()
+pb = lambda b: b"\x0a" + bytes([len(b)]) + b
+c = sqlite3.connect(db); c.execute("pragma journal_mode=wal")
+c.executescript("""
+CREATE TABLE `trajectory_meta` (`trajectory_id` text,`cascade_id` text,`trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`));
+CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,`has_subtrajectory` numeric NOT NULL DEFAULT false,`metadata` blob,`error_details` blob,`permissions` blob,`task_details` blob,`render_info` blob,`step_payload` blob,`step_format` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`));
+CREATE TABLE `gen_metadata` (`idx` integer,`data` blob,`size` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`));
+CREATE TABLE `trajectory_metadata_blob` (`id` text DEFAULT "main",`data` blob,PRIMARY KEY (`id`));
+""")
+c.execute("insert into trajectory_meta values('t','c',1,1)")
+c.execute("insert into steps(idx,metadata,error_details,step_payload) values(0,?,?,?)", (pb(b"m " + v1), pb(v1), pb(b"out=" + v1 + b"\xff\x00")))
+c.execute("insert into steps(idx,step_payload) values(1,?)", (pb(b"clean \xff\x00"),))
+c.execute("insert into gen_metadata values(0,?,0)", (pb(v1 + v1),))
+c.execute("insert into trajectory_metadata_blob values('main',?)", (pb(b"ws " + v1),))
+c.commit()
+os._exit(0)
+EOF
+}
+
+@test "agy: every blob is scrubbed at the same length and stays a blob" {
+  make_agy "$HOME/c.db"
+  grep -q "$V1" "$HOME/c.db-wal"
+  run --separate-stderr run_helper "$HOME/c.db"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"hit OPENROUTER_API_KEY 2"* ]]
+  if grep -q "$V1" "$HOME/c.db"; then false; fi
+  [ ! -s "$HOME/c.db-wal" ]
+  python3 - "$HOME/c.db" <<'EOF'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+assert c.execute("pragma integrity_check").fetchone() == ("ok",)
+seen = 0
+for q in ("select metadata from steps where idx=0", "select error_details from steps where idx=0",
+          "select step_payload from steps", "select data from gen_metadata", "select data from trajectory_metadata_blob"):
+    for (b,) in c.execute(q):
+        assert isinstance(b, bytes), q
+        assert b[0] == 0x0a and b[1] == len(b) - 2, q
+        seen += b"[REDACTED:OPENROUTER_API_KEY]" in b
+assert seen == 5, seen
+assert c.execute("select step_payload from steps where idx=1").fetchone()[0].endswith(b"clean \xff\x00")
+EOF
+}
+
+@test "agy: an unknown step_format is reported and still scrubbed" {
+  make_agy "$HOME/c.db"
+  python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('update steps set step_format=1 where idx=1'); c.commit()" "$HOME/c.db"
+  run run_helper "$HOME/c.db"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"skipped-table steps(step_format)"* ]]
+  if grep -q "$V1" "$HOME/c.db"; then false; fi
+}
+
+@test "agy: the conversation summaries text and blob are scrubbed, text stays text" {
+  python3 - "$HOME/s.db" "$V1" <<'EOF'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); v = sys.argv[2]
+c.execute('CREATE TABLE `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT "",`preview` text NOT NULL DEFAULT "",`workspace_uris` text NOT NULL,`raw_summary` blob,PRIMARY KEY (`conversation_id`))')
+c.execute("insert into conversation_summaries values('a','',?,'[]',?)", ("use " + v, b"\x0a\x20" + v.encode()))
+c.commit()
+EOF
+  run run_helper "$HOME/s.db"
+  [ "$status" -eq 0 ]
+  if grep -q "$V1" "$HOME/s.db"; then false; fi
+  [ "$(col "$HOME/s.db" "select typeof(preview)||typeof(raw_summary)||length(raw_summary) from conversation_summaries")" = "textblob34" ]
+}
+
+@test "protobuf file: same length, same mode, clean file untouched" {
+  printf '\x0a\x20%s' "$V1" > "$HOME/x.pb"; chmod 600 "$HOME/x.pb"
+  run run_helper --protobuf "$HOME/x.pb"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"hit OPENROUTER_API_KEY 1"* ]]
+  if grep -q "$V1" "$HOME/x.pb"; then false; fi
+  [ "$(stat -c '%s %a' "$HOME/x.pb")" = "34 600" ]
+  local before; before="$(stat -c '%i %Y' "$HOME/x.pb")"
+  run run_helper --protobuf "$HOME/x.pb"
+  [ "$status" -eq 0 ]; [ -z "$output" ]
+  [ "$(stat -c '%i %Y' "$HOME/x.pb")" = "$before" ]
+  run run_helper --protobuf "$HOME/absent.pb"
+  [ "$status" -eq 1 ]
+}

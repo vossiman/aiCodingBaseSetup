@@ -9,6 +9,7 @@ from unittest import mock
 
 from lib.kanban_work.adapters import (
     UNSETTLED_STOP,
+    AntigravityAdapter,
     ClaudeCodexAdapter,
     CursorAdapter,
     OpenCodeAdapter,
@@ -1316,6 +1317,160 @@ class OpenCodeAdapterTests(unittest.TestCase):
         idle_execution = self.store.get_execution(idle.lifecycle["handle"])
         self.assertNotEqual(idle_execution.handle, old_idle["handle"])
         self.assertTrue(idle_execution.lifecycle_capable)
+
+
+class AntigravityAdapterTests(unittest.TestCase):
+    """Replays hook payloads captured from agy 1.5.20 on 2026-11-30."""
+
+    FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "antigravity" / "kanban-hooks.jsonl"
+    BACKGROUND, PARENT, CHILD = "ca43a6bb", "f63a6e3c", "e64825c0"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {
+            "KANBAN_URL": "http://127.0.0.1:8765",
+            "KANBAN_TEST_TOKEN": "fixture-only-token",
+            "AICODINGSETUP_SKIP_NETWORK": "1",
+        }, clear=False)
+        self.env.start()
+        self.clock = Clock()
+        self.store = Store(Path(self.temp.name) / "state" / "kanban-work.sqlite3", now=self.clock)
+        self.queue = LifecycleQueue(self.store, now=self.clock)
+        self.ingress = EventIngestor(
+            self.store, self.queue, now=self.clock, synchronous=False,
+            derive_repo=lambda checkout: None,
+        )
+        self.adapter = AntigravityAdapter(
+            self.store, self.ingress, now=self.clock,
+            instructions_provider=lambda harness: "Kanban workflow",
+        )
+        self.events = [json.loads(line) for line in self.FIXTURE.read_text().splitlines()]
+
+    def tearDown(self):
+        self.store.close()
+        self.env.stop()
+        self.temp.cleanup()
+
+    def captured(self, event, conversation, index=0):
+        return [p for p in self.events if p["hookEventName"] == event
+                and p["conversationId"].startswith(conversation)][index]
+
+    def send(self, payload):
+        self.clock.advance(seconds=1)
+        return self.adapter.adapt(payload["hookEventName"], payload)
+
+    def execution(self, conversation):
+        session = self.captured("PreInvocation", conversation)["conversationId"]
+        return self.store.current_execution("antigravity", session, None)
+
+    def replay(self, conversation, *, until=None):
+        results = []
+        for payload in self.events:
+            if (payload["conversationId"].startswith(conversation)
+                    and payload["hookEventName"] != "PostInvocation"):
+                results.append((payload, self.send(payload)))
+                if until and until(payload):
+                    break
+        return results
+
+    def claim_call(self):
+        payload = dict(self.captured("PreToolUse", self.BACKGROUND))
+        payload["toolCall"] = {"id": "call_claim", "name": "call_mcp_tool", "args": {
+            "ServerName": "kanban", "ToolName": "claim_ticket", "Arguments": {"ticket": "X-1"}}}
+        return payload
+
+    def test_session_start_injects_the_nested_system_message(self):
+        result = self.send(self.captured("SessionStart", self.BACKGROUND))
+        handle = result.lifecycle["handle"]
+        self.assertEqual(result.output, {"injectSteps": [{"systemMessage": {
+            "systemMessage": f"Kanban workflow\n\nKanban work handle: {handle}"}}]})
+        self.assertTrue(self.execution(self.BACKGROUND).lifecycle_capable)
+        again = self.send(self.captured("SessionStart", self.BACKGROUND))
+        self.assertEqual(again.lifecycle["handle"], handle)
+
+    def test_resume_without_session_start_mints_once(self):
+        resumed = self.captured("PreInvocation", self.BACKGROUND, -1)
+        first = self.send(resumed)
+        handle = self.execution(self.BACKGROUND).handle
+        self.assertIn(handle, first.output["injectSteps"][0]["systemMessage"]["systemMessage"])
+        later = dict(resumed, initialNumSteps=99)
+        self.assertEqual(self.send(later).output, {})
+        self.assertEqual(self.execution(self.BACKGROUND).handle, handle)
+
+    def test_tool_calls_stay_neutral_and_failures_finish_the_operation(self):
+        results = self.replay(self.BACKGROUND, until=lambda p: p["hookEventName"] == "PostToolUse")
+        pre = [r for p, r in results if p["hookEventName"] == "PreToolUse"]
+        self.assertEqual([r.output for r in pre], [None])
+        self.assertEqual(results[-1][0]["error"], "file does not exist")
+        execution = self.execution(self.BACKGROUND)
+        self.assertFalse(self.store.has_active_tool_operations(
+            execution.handle, execution.run_generation))
+
+    def test_unknown_conversation_and_odd_calls_never_block_a_tool(self):
+        self.assertIsNone(self.send(self.captured("PreToolUse", self.BACKGROUND)).output)
+        self.send(self.captured("SessionStart", self.BACKGROUND))
+        for call in (None, {}, {"name": "finish"}, {"name": "x", "id": "y" * 400}):
+            payload = dict(self.captured("PreToolUse", self.BACKGROUND), toolCall=call)
+            self.assertIsNone(self.send(payload).output)
+
+    def test_stop_waits_for_background_work_then_releases(self):
+        results = self.replay(self.BACKGROUND)
+        stops = [r.lifecycle["status"] for p, r in results if p["hookEventName"] == "Stop"]
+        self.assertEqual(stops, ["deferred_active_work", "observed", "observed"])
+
+    def test_idle_stop_ignores_a_call_another_hook_denied(self):
+        self.send(self.captured("SessionStart", self.BACKGROUND))
+        self.send(self.captured("PreToolUse", self.BACKGROUND))
+        result = self.send(self.captured("Stop", self.BACKGROUND, -1))
+        self.assertEqual(result.lifecycle["status"], "observed")
+        execution = self.execution(self.BACKGROUND)
+        self.assertFalse(self.store.has_active_tool_operations(
+            execution.handle, execution.run_generation))
+
+    def test_every_stop_is_distinct(self):
+        self.send(self.captured("SessionStart", self.BACKGROUND))
+        stop = self.captured("Stop", self.BACKGROUND, -1)
+        ids = {self.send(stop).lifecycle["operation_id"] for _ in range(2)}
+        self.assertEqual(len(ids), 2)
+
+    def test_new_turn_settles_the_previous_stop_and_later_invocations_do_not(self):
+        self.send(self.captured("SessionStart", self.BACKGROUND))
+        handle = self.execution(self.BACKGROUND).handle
+        self.send(self.captured("Stop", self.BACKGROUND, -1))
+        self.assertTrue(self.store.unsettled_stops(handle))
+        self.send(dict(self.captured("PreInvocation", self.BACKGROUND), invocationNum=1))
+        self.assertTrue(self.store.unsettled_stops(handle))
+        self.send(self.captured("PreInvocation", self.BACKGROUND, -1))
+        self.assertFalse(self.store.unsettled_stops(handle))
+
+    def test_only_a_kanban_claim_is_gated(self):
+        self.send(self.captured("SessionStart", self.BACKGROUND))
+        with mock.patch.object(self.ingress, "settle_turn", return_value=False) as settle:
+            denied = self.send(self.claim_call())
+            self.assertEqual(denied.output, {"decision": "deny", "reason": UNSETTLED_STOP})
+            other = self.claim_call()
+            other["toolCall"]["id"] = "call_other"
+            other["toolCall"]["args"]["ServerName"] = "elsewhere"
+            self.assertIsNone(self.send(other).output)
+            settle.assert_called_once()
+
+    def test_subagent_conversation_gets_its_own_handle(self):
+        self.replay(self.PARENT)
+        self.replay(self.CHILD)
+        parent, child = self.execution(self.PARENT), self.execution(self.CHILD)
+        self.assertNotEqual(parent.handle, child.handle)
+        self.assertIsNone(child.subagent_id)
+
+    def test_contract_errors(self):
+        start = self.captured("SessionStart", self.BACKGROUND)
+        for event, payload in (
+            ("PostInvocation", self.captured("PostInvocation", self.BACKGROUND)),
+            ("Stop", start),
+            ("SessionStart", dict(start, cwd="relative")),
+            ("SessionStart", dict(start, conversationId="")),
+        ):
+            with self.assertRaises(BridgeError):
+                self.adapter.adapt(event, payload)
 
 
 if __name__ == "__main__":

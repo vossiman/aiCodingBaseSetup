@@ -9,6 +9,33 @@
       }
     ]
   },
+  "aicoding-kanban": {
+    "SessionStart": [
+      { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" antigravity SessionStart", "timeout": 30 }
+    ],
+    "PreInvocation": [
+      { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" antigravity PreInvocation", "timeout": 30 }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" antigravity PreToolUse", "timeout": 30 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" antigravity PostToolUse", "timeout": 30 }
+        ]
+      }
+    ],
+    "Stop": [
+      { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" antigravity Stop", "timeout": 30 }
+    ]
+  },
   "aicoding-redact": {
     "Stop": [
       { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/redact-sessions-hook.sh\"", "timeout": 30 }

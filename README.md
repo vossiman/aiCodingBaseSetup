@@ -51,13 +51,13 @@ Without the token the entry is left out. Codex marks the server
 schemas and server instructions ship with the board; no tool change needs a
 machine update.
 
-Native Claude Code, Codex and Cursor hooks and the OpenCode plugin mint a work
+Native Claude Code, Codex, Cursor and Antigravity hooks and the OpenCode plugin mint a work
 handle for the current native session and run generation and register it with
 the board at session start (one 3-second attempt, then the local queue). The
 repo comes from the working directory's GitHub `origin`; outside a checkout, or
 for a repo the board does not list, the session registers without one and its
 first claim binds it. The start hook injects only the handle line; Codex,
-Cursor and OpenCode also get the server instructions from
+Cursor, OpenCode and Antigravity also get the server instructions from
 `GET /api/mcp/instructions`, so the workflow reaches them even if they do not
 surface MCP initialize instructions.
 
@@ -186,8 +186,13 @@ the transcript roots are shared across containers with separate PID namespaces,
 so no process list is trustworthy. Claude Code appends by path and never holds
 the file open, so its files are replaced by rename; codex keeps its rollout
 open with `O_APPEND` for the whole run, so its files are rewritten in place
-(both measured 2026-09-07). Antigravity's `brain` JSONL and `output.txt` files are swept too; its
-`conversations/*.db` (protobuf blobs) are not yet. Cursor's `store.db` files and OpenCode's
+(both measured 2026-09-07). Antigravity reopens its `brain` JSONL by path for
+every append and writes its other `brain` files whole (strace, 2026-11-30), so those are replaced by
+rename. Its `conversations/*.db`, `conversation_summaries.db` and `jetbox_summaries_proto.pb` hold
+uncompressed protobuf, so they get a marker of the same length. Two encrypted kinds of data cannot be
+scrubbed: the reasoning blobs inside a conversation, from which the provider can still restore a
+value when that conversation is resumed (seen 2026-11-30), and `implicit/*.pb`. Delete the
+conversation, as well as rotating the key, if that matters. Cursor's `store.db` files and OpenCode's
 `opencode.db` go through `lib/redact-sqlite.py`: one transaction under
 `secure_delete`, then a WAL checkpoint. Cursor's store is content-addressed
 (every blob id is the sha256 of its data), so the helper rehashes changed
@@ -597,7 +602,7 @@ All five CLIs use the same pattern: log in once in any DevPod workspace, and the
 | opencode | `opencode auth login <provider>` | `~/.local/share/opencode/auth.json` |
 | OpenAI Codex | `codex` on first run → ChatGPT sign-in (or `OPENAI_API_KEY` env var) | `~/.codex/auth.json` |
 | Cursor Agent | `agent login` (or `cursor-agent login`) — or `CURSOR_API_KEY` env var | inside `~/.cursor/` |
-| Antigravity | `agy` or `agy acp --login` | desktop: OS keyring; container: inside `~/.gemini/` |
+| Antigravity | `agy` or `agy acp --login` | desktop: OS keyring; container: `~/.gemini/antigravity-cli/antigravity-oauth-token` (path traced on 1.5.20) |
 
 HTTP-based MCPs that need their own OAuth (logfire, claude.ai Google Drive, etc.) still require a browser flow per-MCP via `claude` → `/mcp` → select the MCP → follow the link. State persists in the bind-mounted `~/.claude/`, so every future workspace inherits it.
 

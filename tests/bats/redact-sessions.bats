@@ -831,3 +831,26 @@ while not os.path.exists(sys.argv[3]) and time.time() < deadline: time.sleep(0.0
   [[ "$(cat "$f")" != *"$V2"* ]]
   [[ "$(cat "$f")" != *"$V1"* ]]
 }
+
+@test "sweep: agy conversations, summaries, task logs and messages are scrubbed" {
+  local a="$HOME/.gemini/antigravity-cli"; local b="$a/brain/conv-1/.system_generated"
+  mkdir -p "$a/conversations" "$b/tasks" "$b/messages"
+  python3 - "$a" "$V1" <<'PYEOF'
+import sqlite3, sys
+a, v = sys.argv[1], sys.argv[2].encode()
+c = sqlite3.connect(a + "/conversations/conv-1.db")
+c.executescript("create table trajectory_meta(trajectory_id text); create table steps(idx integer primary key, step_payload blob); create table gen_metadata(idx integer primary key, data blob)")
+c.execute("insert into steps values(0,?)", (b"\x0a" + bytes([len(v)]) + v,)); c.commit(); c.close()
+c = sqlite3.connect(a + "/conversation_summaries.db")
+c.execute("create table conversation_summaries(conversation_id text primary key, preview text)")
+c.execute("insert into conversation_summaries values('conv-1',?)", (v.decode(),)); c.commit(); c.close()
+open(a + "/jetbox_summaries_proto.pb", "wb").write(b"\x0a" + bytes([len(v)]) + v)
+PYEOF
+  printf 'KEY=%s\n' "$V1" > "$b/tasks/task-4.log"
+  printf '{"m":"%s"}' "$V1" > "$b/messages/x.json"
+  find "$a" -type f -exec touch -d '10 minutes ago' {} +
+  "$RS" --sweep
+  if grep -rqa "$V1" "$a"; then false; fi
+  [ "$(grep -c 'hit .*session=conv-1' "$STATE/log")" -eq 3 ]
+  grep -q 'deferred=0' "$STATE/log"
+}
