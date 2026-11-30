@@ -66,7 +66,7 @@ setup() {
   grep -q 'bash ~/.claude/skills/dev-process-lite/routes.sh' "$S/dev-process-lite/SKILL.md"
 }
 
-@test "skills: --effort is only passed for claude and codex reviewers" {
-  grep -q 'only when the reviewer harness is claude or codex' "$S/dev-process-lite/SKILL.md"
-  grep -q 'only when the reviewer harness is claude or codex' "$S/dev-process-lite/policy.md"
+@test "skills: --effort is only passed for claude, codex and antigravity reviewers" {
+  grep -q 'only when the reviewer harness is claude, codex or antigravity' "$S/dev-process-lite/SKILL.md"
+  grep -q 'only when the reviewer harness is claude, codex or antigravity' "$S/dev-process-lite/policy.md"
 }
