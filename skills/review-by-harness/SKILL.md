@@ -97,7 +97,7 @@ for older scripts, but skill-driven runs should always make the choice explicit.
   review`. Has a real built-in review mode.
 - `--harness cursor`: Grok 4.7 high, via `cursor-agent`. No built-in review
   mode, so the diff is handed to it with `prompts/review.md`. The review
-  starts outside the checkout.
+  runs in a temporary copy of the checkout without its `.cursor` directories.
 - `--harness antigravity`: the Neon family (`gemini-4-neon`) at high effort,
   via `agy --mode plan`, started in an empty directory with session rules
   that allow reading the checkout and deny shell, MCP, file writes and web
@@ -354,20 +354,24 @@ that held hook files touching a marker:
 | harness | what the checkout could run | what the adapter does |
 |---|---|---|
 | **claude** | hooks in `.claude/settings.json` (all four tried ran) | `--setting-sources user` in both passes: project and local settings are not loaded, your own and managed hooks stay |
-| **cursor** | hooks in `.cursor/hooks.json` (three of five tried ran; the adapter passes `--trust`) | the review starts in an empty directory and reads the checkout by absolute path |
+| **cursor** | hooks in `.cursor/hooks.json` (three of five tried ran; the adapter passes `--trust`) | the review runs in a temporary copy of the checkout with every `.cursor` directory removed |
 | **antigravity** | hooks in `.agents/hooks.json` | the review starts in an empty directory, under session deny rules |
 | **codex** | nothing: codex 0.172.0 printed "Untrusted project-local configuration is disabled" and ran no hook from `.codex/hooks.json` | nothing |
 
 Two limits. The cursor fix pass still runs inside the checkout, because it
 has to edit there, so do not run a cursor fix pass on a PR you do not
-trust. And codex is safe only while the project is untrusted: `codex exec
---trust` in that repo turns its project configuration on, and whether a
-review worktree inherits that trust was not measured. A project-level
-`.codex/config.toml` was not tested either.
+trust. And codex is safe only while the project is not trusted: `codex exec
+--trust` saves trust for a project, which enables its project configuration
+and MCP commands (it does not override a project marked untrusted). Hooks
+have a separate trust, granted per hook in the `/hooks` browser. Whether a
+review worktree inherits a trusted repo's project trust was not measured,
+and a project-level `.codex/config.toml` was not tested.
 
-For cursor and antigravity the checkout's `AGENTS.md` is therefore not
-loaded during the review, so their adapters put the session rules below
-into the prompt instead.
+Side effect for claude and antigravity: the checkout's `CLAUDE.md` and
+`AGENTS.md` are no longer loaded automatically. Their prompts tell the
+reviewer to read those files as background, and the session rules below
+reach claude through the system prompt and antigravity through the prompt.
+The cursor copy keeps `AGENTS.md`, so cursor loads it as before.
 
 ## The harness gets session rules, not just a prompt
 

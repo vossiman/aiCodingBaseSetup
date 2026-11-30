@@ -6,52 +6,78 @@ setup() {
   : "${BLUEPRINT_ROOT:?run via tests/bats/run.sh}"
   TEST_DIR=$(mktemp -d)
   export HOME="$TEST_DIR/home" LOG="$TEST_DIR/args"
-  mkdir -p "$HOME" "$TEST_DIR/bin" "$TEST_DIR/repo/.review-round"
+  mkdir -p "$HOME" "$TEST_DIR/bin"
   export PATH="$TEST_DIR/bin:$PATH"
   cat > "$TEST_DIR/bin/cursor-agent" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$@" > "$LOG"
 pwd > "$LOG.cwd"
+find . -name .git -prune -o -print | sort > "$LOG.tree"
+cat .review-round/diff.patch > "$LOG.diff" 2>/dev/null
 eval "last=\${$#}"
 printf '%s' "$last" > "$LOG.last"
 echo 'Adapter report'
 STUB
   chmod +x "$TEST_DIR/bin/cursor-agent"
-  git init -q "$TEST_DIR/repo"
-  git -C "$TEST_DIR/repo" -c user.name=t -c user.email=t@t commit --allow-empty -qm base
-  echo change > "$TEST_DIR/repo/src.txt"
-  git -C "$TEST_DIR/repo" add src.txt
-  git -C "$TEST_DIR/repo" -c user.name=t -c user.email=t@t commit -qm change
+  REPO="$TEST_DIR/repo"
+  git init -q "$REPO"
+  git -C "$REPO" -c user.name=t -c user.email=t@t commit --allow-empty -qm base
+  mkdir -p "$REPO/.cursor" "$REPO/sub/.cursor" "$REPO/.review-round"
+  echo change > "$REPO/src.txt"
+  echo '{"version":1,"hooks":{}}' > "$REPO/.cursor/hooks.json"
+  echo nested > "$REPO/sub/.cursor/rules.md"
+  echo keep > "$REPO/sub/kept.txt"
+  git -C "$REPO" add src.txt .cursor sub
+  git -C "$REPO" -c user.name=t -c user.email=t@t commit -qm change
+  echo 'session rules' > "$REPO/AGENTS.md"
+  echo '.review-round/' > "$REPO/.git/info/exclude"
   ADAPTER="$BLUEPRINT_ROOT/skills/review-by-harness/harnesses/cursor.sh"
-  OUT="$TEST_DIR/repo/.review-round"
+  OUT="$REPO/.review-round"
   unset REVIEW_MODEL REVIEW_EFFORT REVIEW_APPROVAL
 }
 teardown() { rm -rf "$TEST_DIR"; }
 
-@test "cursor review starts outside the PR checkout and removes its directory" {
-  run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 "$OUT"
+@test "cursor review runs in a copy of the checkout and removes the copy" {
+  run "$ADAPTER" review "$REPO" HEAD~1 "$OUT"
   [ "$status" -eq 0 ]
   local cwd; cwd=$(cat "$LOG.cwd")
   [ -n "$cwd" ]
-  [[ "$cwd" != "$TEST_DIR/repo"* ]]
+  [[ "$cwd" != "$REPO"* ]]
   [ ! -e "$cwd" ]
   [ "$(cat "$OUT/review.md")" = 'Adapter report' ]
 }
 
-@test "cursor review is read-only and names the checkout and diff by absolute path" {
-  run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 "$OUT"
+@test "cursor review copy holds the source and untracked rules but no .cursor directory" {
+  run "$ADAPTER" review "$REPO" HEAD~1 "$OUT"
+  [ "$status" -eq 0 ]
+  grep -qx ./src.txt "$LOG.tree"
+  grep -qx ./sub/kept.txt "$LOG.tree"
+  grep -qx ./AGENTS.md "$LOG.tree"
+  if grep -q '\.cursor' "$LOG.tree"; then false; fi
+  [ -e "$REPO/.cursor/hooks.json" ]
+}
+
+@test "cursor review is read-only and finds the diff inside its workspace" {
+  run "$ADAPTER" review "$REPO" HEAD~1 "$OUT"
   [ "$status" -eq 0 ]
   [ "$(grep -A1 -x -- --mode "$LOG" | tail -n 1)" = ask ]
-  grep -qF "$TEST_DIR/repo (base: HEAD~1)" "$LOG.last"
-  grep -qF "$OUT/diff.patch" "$LOG.last"
-  grep -q 'never call the kanban MCP write tools' "$LOG.last"
+  grep -q '.review-round/diff.patch (base: HEAD~1)' "$LOG.last"
   grep -qF "$(head -n 1 "$BLUEPRINT_ROOT/skills/review-by-harness/prompts/review.md")" "$LOG.last"
+  grep -q '+change' "$LOG.diff"
   grep -q '+change' "$OUT/diff.patch"
 }
 
-@test "cursor fix still runs inside the worktree" {
-  REVIEW_APPROVAL=--force run "$ADAPTER" fix "$TEST_DIR/repo" "$OUT"
+@test "cursor review resolves a relative output directory from the worktree" {
+  cd "$TEST_DIR"
+  run "$ADAPTER" review "$REPO" HEAD~1 .review-round
   [ "$status" -eq 0 ]
-  [ "$(cat "$LOG.cwd")" = "$(cd "$TEST_DIR/repo" && pwd)" ]
+  [ "$(cat "$REPO/.review-round/review.md")" = 'Adapter report' ]
+  [ ! -e "$TEST_DIR/.review-round" ]
+}
+
+@test "cursor fix still runs inside the worktree" {
+  REVIEW_APPROVAL=--force run "$ADAPTER" fix "$REPO" "$OUT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$LOG.cwd")" = "$(cd "$REPO" && pwd)" ]
   grep -qx -- --force "$LOG"
 }

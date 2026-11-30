@@ -34,9 +34,11 @@ teardown() { rm -rf "$TEST_DIR"; }
   run "$ADAPTER" review "$TEST_DIR/repo" HEAD "$TEST_DIR/repo/.review-round"
   [ "$status" -eq 0 ]
   [ "$(grep -A1 -x -- --setting-sources "$LOG" | tail -n 1)" = user ]
+  grep -q 'CLAUDE.md and AGENTS.md at the' "$LOG"
   REVIEW_SANDBOX='-s danger-full-access' run "$ADAPTER" fix "$TEST_DIR/repo" "$TEST_DIR/repo/.review-round"
   [ "$status" -eq 0 ]
   [ "$(grep -A1 -x -- --setting-sources "$LOG" | tail -n 1)" = user ]
+  grep -q 'CLAUDE.md and AGENTS.md at the' "$LOG"
 }
 @test "Claude fix requires appropriate opt-in when namespaces unavailable" {
   REVIEW_APPROVAL=--force run "$ADAPTER" fix "$TEST_DIR/repo" "$TEST_DIR/repo/.review-round"

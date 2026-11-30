@@ -24,7 +24,7 @@ case "$verb" in
   review)
     wt="$(cd "$wt" && pwd)"
     base="$3"
-    out="$(cd "$4" && pwd)"
+    out="$(cd "$wt" && cd "$4" && pwd)"
     # cursor-agent has no built-in review verb, so the diff is materialised
     # and handed to it, and the pass runs read-only via --mode ask.
     #
@@ -35,19 +35,22 @@ case "$verb" in
     # Verified 2026-08-28 against the same prompt and diff.
     git -C "$wt" --no-pager diff --no-ext-diff "$base"...HEAD >"$out/diff.patch"
     # cursor-agent runs the hooks in its workspace's .cursor/hooks.json, and
-    # the checkout is PR-controlled, so the review starts in an empty
-    # directory. The session rules travel in the prompt for the same reason.
-    neutral=$(mktemp -d)
-    trap 'rmdir "$neutral" 2>/dev/null || true' EXIT
-    ( cd "$neutral" && cursor-agent -p --trust --mode ask --model "$MODEL" \
+    # the checkout is PR-controlled, so the review runs in a copy of the
+    # checkout without any .cursor directory. A copy, not an empty workspace:
+    # reads outside the workspace can need an approval a headless run lacks.
+    snapshot=$(mktemp -d)
+    trap 'rm -rf "$snapshot"' EXIT
+    git -C "$wt" ls-files -z --cached --others --exclude-standard \
+      | tar -C "$wt" --null -T - -cf - | tar -C "$snapshot" -xf -
+    find "$snapshot" -name .cursor -prune -exec rm -rf {} +
+    mkdir -p "$snapshot/.review-round"
+    cp "$out/diff.patch" "$snapshot/.review-round/diff.patch"
+    ( cd "$snapshot" && cursor-agent -p --trust --mode ask --model "$MODEL" \
         --output-format text \
-        "$(grep -v "^The repository's own instructions" "$here/../prompts/agents-review.md")
+        "$(cat "$here/../prompts/review.md")
 
-$(cat "$here/../prompts/review.md")
-
-The pull request checkout is at $wt (base: $base). The diff under review is
-in $out/diff.patch. Read it, and whatever surrounding source you need to
-judge it, by absolute path." \
+The diff under review is in .review-round/diff.patch (base: $base). Read it,
+and read whatever surrounding source you need to judge it." \
         </dev/null >"$out/review.md" 2>"$out/review.err" )
     ;;
   fix)

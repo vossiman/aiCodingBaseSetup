@@ -114,3 +114,12 @@ teardown() { rm -rf "$TEST_DIR"; }
     and (.permissions.deny | sort) == ["command(*)", "execute_url(*)", "mcp(*)", "read_url(*)", "write_file(*)"]
   ' <<<"$settings"
 }
+
+@test "antigravity review resolves a relative output directory from the worktree" {
+  cd "$TEST_DIR"
+  run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 .review-round
+  [ "$status" -eq 0 ]
+  [ "$(cat "$OUT/review.md")" = 'Adapter report' ]
+  [ ! -e "$TEST_DIR/.review-round" ]
+  grep -q 'CLAUDE.md' "$LOG.last"
+}
