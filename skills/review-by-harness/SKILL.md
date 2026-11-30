@@ -372,4 +372,5 @@ config.env          your sandbox/model choices, untracked
 
 Adapters take `review <worktree> <base-ref> <outdir>` or
 `fix <worktree> <outdir>`. Adding a harness means adding one file that honours
-that contract — no changes to `run.sh`.
+that contract. `run.sh` changes only when the harness has defaults or limits
+of its own, as its per-harness `case` shows.

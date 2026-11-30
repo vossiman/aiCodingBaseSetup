@@ -99,7 +99,7 @@ this change does not use private session sockets or wake unrelated sessions.
 Explicit `--harness claude|codex|cursor|antigravity` overrides caller-based selection.
 Without `--caller`, the driver recognizes `CLAUDECODE` / `CODEX_THREAD_ID`;
 unknown callers retain the historical Codex default. Skill-driven runs explicitly pass `--harness`, `--model`, and `--effort`
-(Claude/Codex), regardless of caller. Unless explicitly overridden by the user,
+(Claude/Codex/Antigravity), regardless of caller. Unless explicitly overridden by the user,
 use the Opus family (`opus` alias) or the Sol family (`gpt-6.2-sol` today); resolve with `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer`. Fable and Astra
 require explicit user overrides; complexity alone does not select them.
 CLI flags override machine `REVIEW_MODEL` and
