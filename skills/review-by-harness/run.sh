@@ -145,7 +145,11 @@ harness_can_sandbox() {
         *) unshare -Ur true ;;
     esac
 }
-if harness_can_sandbox 2>/dev/null; then
+if [ "$HARNESS" = antigravity ]; then
+    # agy reviews in plan mode under session deny rules; no OS sandbox is used.
+    unset REVIEW_SANDBOX REVIEW_APPROVAL
+    echo "### sandbox: none (agy plan mode with session deny rules, review only)"
+elif harness_can_sandbox 2>/dev/null; then
     # Prefer the harness's own sandbox whenever it is available, and ignore a
     # config.env that says otherwise: such a file is an opt-in for a machine
     # that CANNOT sandbox, and it must not silently follow you onto one that

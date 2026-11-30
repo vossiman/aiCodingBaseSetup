@@ -13,7 +13,7 @@ setup() {
   : "${BLUEPRINT_ROOT:?unset, run via tests/bats/run.sh}"
   TMPDIR=$(mktemp -d)
   export HOME="$TMPDIR/home"; mkdir -p "$HOME"
-  unset REVIEW_CONFIG REVIEW_SANDBOX REVIEW_APPROVAL XDG_CONFIG_HOME
+  unset REVIEW_CONFIG REVIEW_SANDBOX REVIEW_APPROVAL REVIEW_MODEL REVIEW_EFFORT XDG_CONFIG_HOME
 
   # A private copy of the skill with a stub harness added.
   SKILL="$TMPDIR/skill"
@@ -421,6 +421,8 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" == *'agy findings'* ]]
   [[ "$output" == *'requested model: gemini-4-neon   effort: high'* ]]
+  [[ "$output" == *'sandbox: none (agy plan mode'* ]]
+  if [[ "$output" == *'sandbox: harness-native'* ]]; then false; fi
   local aw="$REPO/.claude/worktrees/review-pr1-antigravity"
   [ "$(jq -r .model "$aw/.review-round/run.json")" = gemini-4-neon ]
   [ "$(jq -r .effort "$aw/.review-round/run.json")" = high ]

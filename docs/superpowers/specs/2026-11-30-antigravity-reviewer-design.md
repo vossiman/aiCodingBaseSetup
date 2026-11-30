@@ -52,7 +52,8 @@ Every statement below was observed, not read from documentation.
 4. Headless **default mode is unconfined**: it ran `touch` through the shell
    and created a file with `write_file` without any prompt.
 5. Headless **`--mode plan` is read-only**: file reads work and the
-   repo-root `AGENTS.md` is honoured (a rule planted there was followed).
+   `AGENTS.md` of the directory it starts in is honoured (a rule planted
+   there was followed).
    Workspace writes are not made.
 6. In plan mode a shell command or an MCP call needs a permission that
    headless mode cannot prompt for. `agy` then ends the turn with **exit 0,
@@ -63,9 +64,32 @@ Every statement below was observed, not read from documentation.
    returned grounded findings in about a minute and left the worktree
    unchanged.
 
-Consequences: the review pass uses plan mode and must treat empty output as
-a failure. The fix pass would need the default mode, which is unconfined,
-and `agy --sandbox` is unmeasured, so there is no fix pass.
+8. agy loads customizations from its workspace. A `.agents/hooks.json` in
+   the directory it starts in ran its `SessionStart` and `PreInvocation`
+   commands in a headless plan-mode run, with no trust prompt. `--add-dir`
+   has the same effect. Started in an empty directory, with the checkout
+   named only by absolute path, the hooks did not run and the checkout's
+   `AGENTS.md` was not loaded.
+9. Reading a file outside the workspace and the temp directories needs a
+   `read_file` permission, which headless mode cannot prompt for (same
+   empty-output ending as 6). A session rule
+   `--settings '{"permissions":{"allow":["read_file(<dir>)"]}}'` grants it.
+10. Session `deny` rules outrank `allow` rules. With `command(*)` in both
+    lists and `write_file(*)` denied, the default mode refused a shell
+    command and a file write, and the model got a denial it could report
+    instead of an ended turn.
+11. The tool set is the same inside and outside a workspace. There is no
+    directory listing or search tool besides the shell.
+
+Consequences: the review pass uses plan mode, starts outside the checkout
+with session rules (8 to 10), hands the reviewer a file list (11) and must
+treat empty output as a failure. The fix pass would need the default mode,
+which is unconfined, and `agy --sandbox` is unmeasured, so there is no fix
+pass.
+
+Findings 8 to 11 came out of the first independent review (Codex
+`gpt-6.2-astra`), which showed that plan mode alone left PR-controlled hooks
+and machine-level allow rules in play.
 
 ## Design
 
@@ -83,17 +107,20 @@ executable, `set -euo pipefail`, `export MEMORY_HINT=off`.
   (`gemini-4-neon-xhigh`) therefore runs without a second flag.
 - `review`:
   1. write `git diff <base>...HEAD` to `<outdir>/diff.patch`, as the cursor
-     and claude adapters do;
-  2. run, from the worktree, with stdin closed, stdout to
+     and claude adapters do, and `git ls-files` to `<outdir>/files.txt`;
+  2. run, from a fresh empty directory (`mktemp -d`, removed on exit) and
+     never from the worktree, with stdin closed, stdout to
      `<outdir>/review.md` and stderr to `<outdir>/review.err`:
-     `agy --model "$MODEL" [--effort "$EFFORT"] --mode plan --output-format text -p "<prompt>"`
-     with `-p` last;
-  3. the prompt is `prompts/review.md` plus a paragraph that says: the diff
-     is in `.review-round/diff.patch` with the base ref named; read it and
-     the surrounding source with file-reading tools; do not run shell
-     commands or MCP tools, because this session is read-only and such a
-     call ends it with no output; print the findings as the answer and do
-     not write a plan artifact;
+     `agy --model "$MODEL" [--effort "$EFFORT"] --mode plan --settings "<rules>" --output-format text -p "<prompt>"`
+     with `-p` last. The rules allow `read_file(<worktree>)` and deny
+     `command(*)`, `mcp(*)`, `write_file(*)`, `read_url(*)` and
+     `execute_url(*)`;
+  3. the prompt is the session rules from `prompts/agents-review.md` (the
+     worktree's `AGENTS.md` is not loaded any more), then
+     `prompts/review.md`, then a paragraph that names the worktree, the diff
+     and the file list by absolute path, says that shell, MCP, writes and
+     web access are denied, and asks for the findings as the answer, not as
+     a plan artifact;
   4. if `review.md` is empty after a zero exit, append one line to
      `review.err` that says agy printed no review and that a denied tool is
      the usual cause, then exit 1. `run.sh` already prints the tail of
@@ -128,8 +155,9 @@ antigravity)
 
 The refusal happens before any worktree is created. The usage strings (the
 header comment and the `usage:` line) list `antigravity`. `--harness auto`
-and the sandbox probe are untouched: a review-only run never needs an
-override. `run.json` and the run header then show
+is untouched. The sandbox probe is skipped for Antigravity and the header
+prints `### sandbox: none (agy plan mode with session deny rules, review
+only)`, because no OS sandbox is in use. `run.json` and the run header then show
 `gemini-4-neon` / `high` for a default run and `model-defined` for a
 selector that carries its own effort.
 
@@ -179,17 +207,18 @@ family for Claude", `routes.sh`). No em dashes anywhere.
     and then no `--effort`;
   - refresh commands: `agy models`;
   - examples: one antigravity line;
-  - harness bullets: `--harness antigravity`: plan mode, file-reading
-    tools only, no shell, no MCP, `--review-only` required;
+  - harness bullets: `--harness antigravity`: plan mode, started in an
+    empty directory under the session rules, `--review-only` required;
   - "Which passes actually run here": an antigravity row
-    (`plan mode, read-only` / `none: review-only`), plus two sentences on
-    why (measured behaviour 4 and 6) and the caveat that a
-    `permissions.allow` rule in the user's own agy settings would widen
-    plan mode;
+    (`plan mode, read-only` / `none: review-only`), plus a paragraph on
+    why there is no fix pass and what the review enforces (measured
+    behaviour 4, 8, 9 and 10), stating that these are the CLI's own
+    permission rules and not an OS sandbox;
   - Layout: the new adapter file.
 - `skills/dev-process-lite/SKILL.md` step 6 and `policy.md` "Review": the
   phrase `only when the reviewer harness is claude or codex` becomes
-  `only when the reviewer harness is claude, codex or antigravity`.
+  "only when the reviewer harness is claude, codex or antigravity, and
+  `--review-only` when it is antigravity".
 - `skills/dev-process-lite/policy.md` section 4, after the entries
   sentence: a route may also name harness `antigravity` (leading family
   `neon`); it is proven for `reviewer` only, review-only in
@@ -197,8 +226,8 @@ family for Claude", `routes.sh`). No em dashes anywhere.
 - `configs/claude/CLAUDE.md` and `configs/codex/AGENTS.md`, in the existing
   `review-by-harness` paragraph: one sentence. Antigravity is available as
   a review-only third reader with
-  `--harness antigravity --model gemini-4-neon --effort high` (the Neon
-  family leads there); choose it when the user asks for it.
+  `--harness antigravity --model gemini-4-neon --effort high --review-only`
+  (the Neon family leads there); choose it when the user asks for it.
 - `configs/antigravity/AGENTS.md`, "Shared development workflows" bullet:
   from Antigravity the reviewer is another vendor (Codex by default, or
   Claude), never Antigravity itself; other harnesses can run Antigravity as
@@ -233,7 +262,11 @@ family for Claude", `routes.sh`). No em dashes anywhere.
      adapter's line;
   4. `fix` exits non-zero and never calls `agy`;
   5. the stub sees `MEMORY_HINT=off` (or add the adapter to the existing
-     loop in `claude-review-adapter.bats`).
+     loop in `claude-review-adapter.bats`);
+  6. the stub's working directory is outside the checkout and is gone
+     after the run;
+  7. `--settings` carries exactly the allow rule for the checkout and the
+     five deny rules.
 - `tests/bats/review-by-harness.bats` (private skill copy, adapter replaced
   by the stub where the test needs a run):
   1. `--harness antigravity` without `--review-only` exits 2 with the
@@ -267,8 +300,8 @@ family for Claude", `routes.sh`). No em dashes anywhere.
 ## Acceptance
 
 - `bash tests/bats/run.sh` is green, with no leaked processes.
-- `shellcheck` is clean on the new adapter and the changed scripts when the
-  repo's CI runs it.
+- No ShellCheck criterion: CI runs only `bash tests/bats/run.sh`, and the
+  tool was not installed where this was built.
 - Live check by the overseer, not by CI: `run.sh <pr> --harness antigravity
   --model gemini-4-neon --effort high --review-only` on this change's own
   PR produces findings and reports the worktree unchanged.

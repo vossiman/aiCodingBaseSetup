@@ -11,6 +11,7 @@ setup() {
   cat > "$TEST_DIR/bin/agy" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$@" > "$LOG"
+pwd > "$LOG.cwd"
 printf '%s\n' "${MEMORY_HINT:-unset}" > "$ENVLOG"
 eval "last=\${$#}"; eval "penult=\${$(($# - 1))}"
 printf '%s' "$last" > "$LOG.last"; printf '%s' "$penult" > "$LOG.penult"
@@ -45,8 +46,10 @@ teardown() { rm -rf "$TEST_DIR"; }
   grep -qx -- '--output-format' "$LOG"
   grep -qx text "$LOG"
   [ "$(cat "$LOG.penult")" = -p ]
-  grep -q '.review-round/diff.patch' "$LOG.last"
-  grep -q 'Do not' "$LOG.last"
+  grep -qF "$OUT/diff.patch" "$LOG.last"
+  grep -qF "$OUT/files.txt" "$LOG.last"
+  grep -q 'never call the kanban MCP write tools' "$LOG.last"
+  grep -qx src.txt "$OUT/files.txt"
   grep -qF "$(head -n 1 "$BLUEPRINT_ROOT/skills/review-by-harness/prompts/review.md")" "$LOG.last"
   grep -q '+change' "$OUT/diff.patch"
   [ "$(cat "$OUT/review.md")" = 'Adapter report' ]
@@ -90,4 +93,24 @@ teardown() { rm -rf "$TEST_DIR"; }
   run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 "$OUT"
   [ "$status" -eq 0 ]
   [ "$(cat "$ENVLOG")" = off ]
+}
+
+
+@test "antigravity review starts outside the PR checkout and removes its directory" {
+  run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 "$OUT"
+  [ "$status" -eq 0 ]
+  local cwd; cwd=$(cat "$LOG.cwd")
+  [ -n "$cwd" ]
+  [[ "$cwd" != "$TEST_DIR/repo"* ]]
+  [ ! -e "$cwd" ]
+}
+
+@test "antigravity review allows reads of the checkout only and denies the rest" {
+  run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 "$OUT"
+  [ "$status" -eq 0 ]
+  local settings; settings=$(grep -A1 -x -- '--settings' "$LOG" | tail -n 1)
+  jq -e --arg wt "$TEST_DIR/repo" '
+    .permissions.allow == ["read_file(\($wt))"]
+    and (.permissions.deny | sort) == ["command(*)", "execute_url(*)", "mcp(*)", "read_url(*)", "write_file(*)"]
+  ' <<<"$settings"
 }

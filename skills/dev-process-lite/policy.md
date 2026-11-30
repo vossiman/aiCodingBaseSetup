@@ -136,7 +136,7 @@ earlier step, the implementer does not edit them. A test change needs the
 overseer's approval, recorded under Decisions with the reason.
 
 **Review.** One integrated review per run with `review-by-harness`, passing
-the reviewer route as `--harness` and `--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity. Every
+the reviewer route as `--harness` and `--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity, and `--review-only` when it is antigravity. Every
 reviewer is from another vendor than the entry harness.
 
 **Integration.** Worker branches never open their own PRs. The overseer

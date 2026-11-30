@@ -14,29 +14,44 @@ fi
 export MEMORY_HINT=off
 
 verb="$1"
-wt="$2"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "$verb" in
   review)
+    wt="$(cd "$2" && pwd)"
     base="$3"
-    out="$4"
+    out="$(cd "$4" && pwd)"
     git -C "$wt" --no-pager diff "$base"...HEAD >"$out/diff.patch"
+    # agy has no directory listing tool besides the shell, which is denied.
+    git -C "$wt" ls-files >"$out/files.txt"
     effort_args=()
     [ -z "$EFFORT" ] || effort_args=(--effort "$EFFORT")
-    # Plan mode is read-only. -p takes the prompt as its value, so it goes last.
-    ( cd "$wt" && agy --model "$MODEL" "${effort_args[@]}" --mode plan \
-        --output-format text -p "$(cat "$here/../prompts/review.md")
+    # Deny outranks allow in agy, so these rules hold whatever the machine's
+    # own settings grant. Reads are allowed for the checkout only.
+    settings=$(jq -nc --arg wt "$wt" '{permissions: {
+      allow: ["read_file(\($wt))"],
+      deny: ["command(*)", "mcp(*)", "write_file(*)", "read_url(*)", "execute_url(*)"]}}')
+    # agy runs hooks and plugins from a .agents/ dir in its workspace, and the
+    # checkout is PR-controlled, so it starts in an empty directory instead.
+    neutral=$(mktemp -d)
+    trap 'rmdir "$neutral" 2>/dev/null || true' EXIT
+    # -p takes the prompt as its value, so it goes last.
+    ( cd "$neutral" && agy --model "$MODEL" "${effort_args[@]}" --mode plan \
+        --settings "$settings" --output-format text \
+        -p "$(grep -v "^The repository's own instructions" "$here/../prompts/agents-review.md")
 
-The diff under review is in .review-round/diff.patch (base: $base). Read it,
-and the surrounding source you need, with your file-reading tools only. Do not
-run shell commands or MCP tools: this session is read-only, and such a call
-ends it with no output. Print your findings as your answer; do not write a
+$(cat "$here/../prompts/review.md")
+
+The pull request checkout is at $wt (base: $base). The diff under review is
+in $out/diff.patch and the list of tracked files is in $out/files.txt. Read
+them, and the surrounding source you need, by absolute path with your
+file-reading tool. Shell commands, MCP tools, file writes and web access are
+denied in this session. Print your findings as your answer; do not write a
 plan artifact." \
         </dev/null >"$out/review.md" 2>"$out/review.err" )
-    # A denied tool call ends plan mode with exit 0 and no output.
+    # A tool that needs a prompt ends a headless turn with exit 0 and no output.
     if [ ! -s "$out/review.md" ]; then
-      echo "antigravity adapter: agy printed no review (usually a denied shell or MCP tool call)" >>"$out/review.err"
+      echo "antigravity adapter: agy printed no review (usually a tool call it could not prompt for)" >>"$out/review.err"
       exit 1
     fi
     ;;

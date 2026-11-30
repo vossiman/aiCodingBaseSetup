@@ -26,7 +26,7 @@ The scripts and the policy sit beside this file, in
    policy section 4 and record the choice under Decisions.
 6. Run one review per PR (one PR per run unless the plan ships independent
    PRs, policy section 4) with `review-by-harness`, passing the
-   `reviewer` route as `--harness` and `--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity. Fix verified
+   `reviewer` route as `--harness` and `--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity, and `--review-only` when it is antigravity. Fix verified
    findings on the open branch (policy section 2). Once the fixes are
    committed there, run
    `bash ~/.claude/skills/review-by-harness/cleanup.sh <N> --harness <reviewer harness> --archive .claude/dev-process-runs/<session>/reviews --discard`.

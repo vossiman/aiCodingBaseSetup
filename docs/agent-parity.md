@@ -108,7 +108,8 @@ CLI flags override machine `REVIEW_MODEL` and
 selector; `--effort` is rejected for Cursor. For older callers, environment
 settings override adapter defaults; a model override must be valid for
 the selected harness. Claude defaults to `opus`, Codex to `gpt-6.2-sol`, Cursor to `grok-4.7-high-fast`, Antigravity to `gemini-4-neon` at `high`.
-Antigravity reviews in `agy --mode plan` with file-reading tools only and is review-only: `--review-only` is required.
+Antigravity honours `REVIEW_MODEL` but takes its effort only from `--effort`.
+It reviews in `agy --mode plan`, started outside the checkout with session rules that allow reading the checkout and deny shell, MCP, writes and web access, and is review-only: `--review-only` is required.
 
 Claude review exposes only Read/Glob/Grep, with MCP tools excluded and
 `dontAsk` permission mode. The driver verifies that review left the worktree

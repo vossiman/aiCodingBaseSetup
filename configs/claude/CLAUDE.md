@@ -249,8 +249,8 @@ resolve the exact id with
 `gpt-6.2-sol` and the `opus` alias). Fable and Astra require an explicit user
 override; task complexity or machine defaults do not authorize an upgrade.
 Antigravity is available as a review-only third reader with
-`--harness antigravity --model gemini-4-neon --effort high` (the Neon family
-leads there); choose it when the user asks for it.
+`--harness antigravity --model gemini-4-neon --effort high --review-only`
+(the Neon family leads there); choose it when the user asks for it.
 
 ## Bugsink API access
 

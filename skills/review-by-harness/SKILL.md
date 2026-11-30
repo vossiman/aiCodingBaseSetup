@@ -77,6 +77,8 @@ run.sh 123 /path/to/repo --harness antigravity --model gemini-4-neon --effort hi
 ```
 
 CLI choices override `REVIEW_MODEL` / `REVIEW_EFFORT` in machine config.
+Antigravity honours a configured `REVIEW_MODEL` but takes its effort only
+from `--effort`: a shared config may carry a level agy rejects.
 Both passes receive the same requested model/effort, printed in the run header
 and saved to `.review-round/run.json`. Cursor encodes effort in its model
 selector (including bracket parameters on supported models); a separate
@@ -96,8 +98,10 @@ for older scripts, but skill-driven runs should always make the choice explicit.
 - `--harness cursor`: Grok 4.7 high, via `cursor-agent`. No built-in review
   mode, so the diff is handed to it with `prompts/review.md`.
 - `--harness antigravity`: the Neon family (`gemini-4-neon`) at high effort,
-  via `agy --mode plan`. File-reading tools only, no shell, no MCP; the diff
-  is handed to it with `prompts/review.md`. Requires `--review-only`.
+  via `agy --mode plan`, started in an empty directory with session rules
+  that allow reading the checkout and deny shell, MCP, file writes and web
+  access. The diff and a file list are handed to it with `prompts/review.md`.
+  Requires `--review-only`.
 - `--review-only` — findings only, nothing is edited. Start here on an
   unfamiliar repo.
 
@@ -258,11 +262,16 @@ reach for:
 | **antigravity** | plan mode, read-only | none: review-only |
 
 Antigravity has no fix pass because its headless default mode is unconfined:
-it ran shell commands and wrote files without a prompt. Its plan mode is
-read-only, but a shell or MCP call there ends the turn with exit 0 and no
-output, which the adapter reports as a failure. A `permissions.allow` rule in
-your own agy settings would widen plan mode, so keep such rules out of the
-machine that runs reviews.
+it ran shell commands and wrote files without a prompt. The review does not
+rely on plan mode alone. agy runs hooks and plugins from a `.agents/`
+directory in its workspace, and the checkout is PR-controlled, so the adapter
+starts agy in an empty directory and never adds the checkout as a workspace.
+It passes session `--settings` that allow `read_file` for the checkout only
+and deny `command(*)`, `mcp(*)`, `write_file(*)`, `read_url(*)` and
+`execute_url(*)`. Deny outranks allow in agy, so an allow rule in your own
+settings does not widen the review. The checkout's `AGENTS.md` is not loaded;
+the session rules travel in the prompt. These are the CLI's own permission
+rules, not an OS sandbox, and the run header says `sandbox: none`.
 
 Cursor loses its own sandbox in this container and falls back to allowlist
 mode, so its fix pass needs `--force`. Codex keeps its sandbox because the
