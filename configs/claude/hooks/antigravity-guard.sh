@@ -42,11 +42,11 @@ check() {
 # the other harnesses.
 calls=$(jq -c --arg cwd "$cwd" '
   .toolCall as $t
-  | select($t.name != "call_mcp_tool" and $t.name != "mcp_tool")
+  | select($t.name != "call_mcp_tool" and ($t.name | startswith("mcp_") | not))
   | [$t.args // {} | .. | objects | to_entries[] | select(.value | type == "string" and . != "")] as $a
   | (($a[] | select(.key | test("^(commandline|command|input)$"; "i"))
       | {tool_name: "Bash", tool_input: {command: .value}, cwd: $cwd}),
-     ($a[] | select(.key | test("(path|file|directory|dir|uri)$"; "i"))
+     ($a[] | select((.key | test("(path|file|directory|dir|uri)$"; "i")) or (.value | startswith("file://")))
       | (.value | sub("^file://"; "")
           | if $cwd == "" or test("^[/~]") then . else "\($cwd)/\(.)" end) as $p
       | {tool_name: "Read", tool_input: {file_path: $p}},

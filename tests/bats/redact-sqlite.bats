@@ -551,6 +551,9 @@ c.execute("insert into conversation_parents values('a', ?)", (v,))
 c.execute("insert into conversations_fts values('a', 7, 'hello', ?)", ("before " + v + " after",))
 c.execute("insert into conversations_fts values('b', 8, 'other', 'untouched words')")
 c.commit()
+# An edited row: its old words stay in the index segments only.
+c.execute("insert into conversations_fts values('d', 9, 'renamed ' || ?, 'x')", (v[::-1],)); c.commit()
+c.execute("update conversations_fts set title = 'plain' where conversation_id = 'd'"); c.commit()
 os._exit(0)
 EOF
   grep -qa "$V1" "$HOME/s.db-wal"
@@ -559,6 +562,7 @@ EOF
   [ "$(grep -c 'hit OPENROUTER_API_KEY 1' <<< "$output")" -eq 3 ]
   [ ! -s "$HOME/s.db-wal" ]
   if grep -qa "$V1" "$HOME/s.db"; then false; fi
+  if grep -qa "$(rev <<< "$V1")" "$HOME/s.db"; then false; fi
   python3 - "$HOME/s.db" "$V1" <<'EOF'
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1]); v = sys.argv[2]

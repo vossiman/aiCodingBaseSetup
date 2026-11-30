@@ -346,14 +346,18 @@ class Store:
         return next((execution for execution in executions if not execution.ended),
                     executions[0] if executions else None)
 
-    def active_child_executions(self, harness: str, native_session_id: str) -> list[Execution]:
-        """Return live child actors for one native parent session."""
+    def active_child_executions(self, harness: str, native_session_id: str,
+                                since: datetime | None = None) -> list[Execution]:
+        """Return live child actors for one native parent session.
+
+        `since` leaves out those without a native event from then on."""
         _opaque(harness, "harness")
         _opaque(native_session_id, "native_session_id")
         rows = self._connection.execute(
             f"SELECT {EXECUTION_COLUMNS} FROM executions WHERE harness=? AND native_session_id=? "
-            "AND subagent_id IS NOT NULL AND state!='ended' ORDER BY created_at,rowid",
-            (harness, native_session_id),
+            "AND subagent_id IS NOT NULL AND state!='ended' AND updated_at>=? "
+            "ORDER BY created_at,rowid",
+            (harness, native_session_id, _stamp(since) if since else ""),
         ).fetchall()
         return [self._execution(row) for row in rows]
 
@@ -399,10 +403,12 @@ class Store:
             ).rowcount != 1:
                 raise BridgeError(404, "unknown work handle")
 
-    def has_active_tool_operations(self, handle: str, run_generation: str) -> bool:
+    def has_active_tool_operations(self, handle: str, run_generation: str,
+                                   since: datetime | None = None) -> bool:
         return self._connection.execute(
-            "SELECT 1 FROM tool_operations WHERE handle=? AND run_generation=? AND active=1 LIMIT 1",
-            (handle, run_generation),
+            "SELECT 1 FROM tool_operations WHERE handle=? AND run_generation=? AND active=1 "
+            "AND started_at>=? LIMIT 1",
+            (handle, run_generation, _stamp(since) if since else ""),
         ).fetchone() is not None
 
     # --- queue ------------------------------------------------------------
@@ -789,6 +795,11 @@ class Store:
         with self._immediate() as db:
             db.execute(
                 "DELETE FROM native_events WHERE state='done' AND completed_at<?",
+                (native_event_cutoff,),
+            )
+            # Executions of a client without an end event live on, their calls need not.
+            db.execute(
+                "DELETE FROM tool_operations WHERE active=0 AND latest_native_event_at<?",
                 (native_event_cutoff,),
             )
             db.execute("DELETE FROM stops WHERE state='settled' AND settled_at<?", (cutoff,))

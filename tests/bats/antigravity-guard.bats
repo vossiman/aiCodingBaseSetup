@@ -50,6 +50,14 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
   guard view_file "{\"AbsolutePath\":\"$HOME/.config/./gh/hosts.yml\"}"; denied
 }
 
+@test "guard leaves MCP calls alone under both names and reads file URLs" {
+  guard call_mcp_tool '{"ServerName":"github","ToolName":"get_file","Arguments":{"path":"deploy/a.pem"}}'; neutral
+  guard mcp_github_get_file '{"path":"deploy/a.pem"}'; neutral
+  guard read_file '{"Path":"deploy/a.pem"}'; denied
+  guard read_url_content "{\"Url\":\"file://$HOME/.ssh/work\"}"; denied
+  guard read_url_content '{"Url":"https://example.com/a.pem"}'; neutral
+}
+
 @test "every native deny list covers agy's MCP config and login token" {
   local c="$BLUEPRINT_ROOT/configs"
   jq -e '.permissions.deny | contains(["Read(**/.gemini/config/mcp_config.json)", "Read(**/jetski-standalone-oauth-token*)", "Read(**/antigravity-oauth-token*)"])' "$c/cursor/cli-config.json"
@@ -66,6 +74,20 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
   _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out"
   jq -e '.mine.Stop[0].command == "true"' "$TMP/out"
   jq -e --arg h "$HOME" '."aicoding-guard" | (has("enabled") | not) and (.PreToolUse[0].hooks[0].command | contains($h))' "$TMP/out"
+}
+
+@test "sync refuses to merge into a hooks file agy would drop as a whole" {
+  export AICODING_BLUEPRINT_CLONE="$BLUEPRINT_ROOT" AICODING_STATE_DIR="$TMP/state"
+  . "$BLUEPRINT_ROOT/lib/blueprint-deploy.sh"
+  local dest="$HOME/.gemini/config/hooks.json" bad rc
+  for bad in '{"mine":{"Stop":[{"matcher":"*","hooks":[{"command":"true"}]}]}}' \
+      '{"mine":{"PreToolUse":[{"command":"true"}]}}' '{"mine":{"Stop":{"command":"true"}}}' '{"mine":[]}'; do
+    echo "$bad" > "$dest"
+    rc=0; _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out" || rc=$?
+    [ "$rc" -eq 3 ]
+  done
+  echo '{"mine":{"enabled":false,"PostToolUse":[{"matcher":"x","hooks":[{"command":"true"}]}],"Stop":[{"command":"true"}]}}' > "$dest"
+  _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out"
 }
 
 @test "agy Stop sweeps again after the quiet period" {

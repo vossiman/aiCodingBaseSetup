@@ -205,6 +205,7 @@ def fts_tables(conn):
 
 def scrub_agy(conn, rules, out):
     fts = fts_tables(conn)
+    wrote = False
     shadows = {"%s_%s" % (t, s) for t in fts for s in FTS_SHADOWS}
     for table in sorted(tables(conn) - shadows):
         if table.startswith("sqlite_"):
@@ -215,7 +216,6 @@ def scrub_agy(conn, rules, out):
         if re.search(r"without\s+rowid\s*$", sql, re.I):
             keys = ['"%s"' % c[1] for c in info if c[5]]
         where = " and ".join("%s = ?" % k for k in keys)
-        changed = False
         for _, col, decl, _, _, pk in info:
             if decl.lower() not in ("blob", "text", "") or (pk and keys != ["rowid"]):
                 continue
@@ -231,12 +231,13 @@ def scrub_agy(conn, rules, out):
                 conn.execute(
                     'update "%s" set "%s" = cast(? as %s) where %s' % (table, col, kind, where), [new] + key
                 )
-                changed = True
+                wrote = True
                 for k, n in hits.items():
                     out.append("hit %s %d" % (k, n))
-        if changed and table in fts:
-            # The index segments still hold the old, lower-cased words.
-            conn.execute('insert into "%s"("%s") values (\'rebuild\')' % (table, table))
+    # Index segments keep lower-cased words, also of rows edited since, so any
+    # hit in the store rebuilds them.
+    for table in sorted(fts) if wrote else ():
+        conn.execute('insert into "%s"("%s") values (\'rebuild\')' % (table, table))
     if "steps" in tables(conn) and "step_format" in columns(conn, "steps"):
         if conn.execute("select 1 from steps where step_format <> 0 limit 1").fetchone():
             out.append("skipped-table steps(step_format)")
