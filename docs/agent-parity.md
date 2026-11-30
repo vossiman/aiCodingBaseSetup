@@ -72,6 +72,14 @@ Antigravity 1.5.20 has no session-end, prompt or subagent event (measured
   the first deny, so a call the managed guard denies never reaches the bridge.
   A call that a later hook or the user denies does leave an open local tool
   operation, so an idle Stop ignores those.
+- A cancelled turn fires neither Stop nor PostToolUse (cancelled over ACP). The
+  claim then stays until the next turn stops or the board expires it. Cancelled
+  during a tool call, the local supervisor keeps renewing it for up to two hours.
+- `/compact` fires PreInvocation and an idle Stop (`TERMINAL_CUSTOM_HOOK`). The
+  handle survives only because agy's summary quotes it (3 of 3 runs). Automatic
+  compaction during a turn was not measured.
+- An MCP tool arrives as `call_mcp_tool`, or as `mcp_<server>_<tool>` when agy
+  loaded it up front, as it did for a server an ACP client supplied.
 - The bridge fails open on PreToolUse. Any failure there would deny the tool.
 
 Every supported client can bind, claim and complete, whatever its version.

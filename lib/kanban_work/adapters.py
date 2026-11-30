@@ -48,7 +48,7 @@ VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?\b")
 CURSOR_CLAIM_TOOL = f"MCP:{CLAIM_TOOL}"
 OPENCODE_CLAIM_TOOL = f"kanban_{CLAIM_TOOL}"
 ANTIGRAVITY_MCP_TOOLS = frozenset({"call_mcp_tool", "mcp_tool"})
-# The name agy builds for a tool loaded up front (from its binary, not captured).
+# agy calls a tool it loaded up front by this name (captured over ACP).
 ANTIGRAVITY_CLAIM_TOOL = f"mcp_kanban_{CLAIM_TOOL}"
 UNSETTLED_STOP = "the board has not confirmed the previous turn's stop; retry the claim"
 # Claude surfaces the MCP initialize instructions itself; the others get the
