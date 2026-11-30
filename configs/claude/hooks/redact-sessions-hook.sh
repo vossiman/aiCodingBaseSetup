@@ -46,10 +46,20 @@ work() {
   [ -n "$follow" ] && { sleep "$follow"; timeout 300 "$bin" --sweep >/dev/null 2>&1 || true; }
   return 0
 }
+# An inherited descriptor can be a caller's lock (review-by-harness holds one),
+# which the detached work would keep long after the caller is gone.
+close_inherited() {
+  local fd
+  for fd in /proc/$$/fd/*; do
+    fd="${fd##*/}"
+    case "$fd" in 0|1|2|*[!0-9]*) ;; *) eval "exec $fd>&-" ;; esac
+  done
+}
 if [ "${REDACT_SESSIONS_SYNC:-}" = "1" ]; then
   work
 else
-  setsid -f bash -c "$(declare -f work); bin=$(printf '%q' "$bin"); transcript=$(printf '%q' "$transcript"); follow=$(printf '%q' "$follow"); work" >/dev/null 2>&1 < /dev/null \
-    || { nohup bash -c "$(declare -f work); bin=$(printf '%q' "$bin"); transcript=$(printf '%q' "$transcript"); follow=$(printf '%q' "$follow"); work" >/dev/null 2>&1 < /dev/null & }
+  script="$(declare -f work close_inherited); bin=$(printf '%q' "$bin"); transcript=$(printf '%q' "$transcript"); follow=$(printf '%q' "$follow"); close_inherited; work"
+  setsid -f bash -c "$script" >/dev/null 2>&1 < /dev/null \
+    || { nohup bash -c "$script" >/dev/null 2>&1 < /dev/null & }
 fi
 exit 0
