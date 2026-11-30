@@ -471,6 +471,23 @@ EOF
   flock -w 30 "$STATE/sweep.lock" true
 }
 
+@test "hook: the detached work does not keep a lock the caller holds" {
+  printf '#!/bin/sh\ntouch "$TMP_STUB/started"\nwhile [ ! -e "$TMP_STUB/release" ]; do sleep 0.1; done\ntouch "$TMP_STUB/finished"\n' > "$HOME/slow"
+  chmod +x "$HOME/slow"
+  export TMP_STUB="$HOME/stub"; mkdir -p "$TMP_STUB"
+  exec 8>"$HOME/caller.lock"
+  flock -n 8
+  REDACT_SESSIONS_SYNC= REDACT_SESSIONS_BIN="$HOME/slow" bash "$HOOK" <<< '{"hook_event_name":"Stop"}'
+  local i; for i in $(seq 100); do [ -e "$TMP_STUB/started" ] && break; sleep 0.1; done
+  [ -e "$TMP_STUB/started" ]
+  exec 8>&-
+  local held=0; flock -n "$HOME/caller.lock" true || held=1
+  touch "$TMP_STUB/release"
+  for i in $(seq 100); do [ -e "$TMP_STUB/finished" ] && break; sleep 0.1; done
+  [ -e "$TMP_STUB/finished" ]
+  [ "$held" -eq 0 ]
+}
+
 @test "aicoding-sync's binary refresh path runs a detached sweep" {
   grep -q 'redact-sessions" --sweep' "$BLUEPRINT_ROOT/lib/sync.sh"
 }
