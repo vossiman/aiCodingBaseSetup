@@ -258,23 +258,72 @@ seed_verified_claude_config_dependencies() {
 # pipe buffer left to write then dies of SIGPIPE and pipefail turns a real
 # match into a failure. Scripts under pipefail (or lib/*.sh, sourced by
 # install.sh) must use `grep -q pat <<<"$var"` or `grep pat >/dev/null`.
+#
+# quiet_grep_pipes <file>: print "line: text" for each pipe into a quiet grep.
+# Lines ending in a pipe or a backslash are joined first, so a pipeline split
+# over lines is seen whole; -q may sit in any short option cluster or be
+# spelled --quiet. Comment lines and the one-line `--version | head -1` probe
+# are left out.
+quiet_grep_pipes() {
+  awk '
+    { if (buf == "") start = NR
+      line = $0; cont = 0
+      if (line ~ /\\$/) { sub(/\\$/, " ", line); cont = 1 }
+      else if (line ~ /\|[[:space:]]*$/) cont = 1
+      buf = buf line
+      if (cont) next
+      print start ": " buf; buf = "" }
+    END { if (buf != "") print start ": " buf }' "$1" \
+    | grep -vE '^[0-9]+: [[:space:]]*#' \
+    | grep -E '\|[[:space:]]*grep([[:space:]]+[^|;&]*)?[[:space:]](-[A-Za-z]*q[A-Za-z]*|--quiet)([[:space:]]|$)' \
+    | grep -vE -- '--version[^|]*\|[[:space:]]*head -1[[:space:]]*\|[[:space:]]*grep -q' || true
+}
+
+@test "quiet_grep_pipes sees split pipelines and every spelling of quiet" {
+  local f="$BATS_TEST_TMPDIR/sample.sh"
+  cat > "$f" <<'SAMPLE'
+#!/usr/bin/env bash
+set -o pipefail
+yes match |
+  grep -q match
+producer | grep --quiet match
+producer \
+  | grep -iq match
+producer | grep -E -q match
+# producer | grep -q commented
+grep -q match <<<"$var"
+producer | grep match >/dev/null
+tool --version | head -1 | grep -q "GNU"
+SAMPLE
+  run quiet_grep_pipes "$f"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c . <<<"$output")" -eq 4 ]
+  [[ "$output" == *'3: yes match |'* ]]
+  [[ "$output" == *'5: producer | grep --quiet match'* ]]
+  [[ "$output" == *'6: producer'* ]]
+  [[ "$output" == *'8: producer | grep -E -q match'* ]]
+}
+
 @test "no pipe into grep -q in a script that runs under pipefail" {
-  local f hits="" out
+  local f hits="" out first
   local -a files
-  mapfile -t files < <(cd "$BLUEPRINT_ROOT" && git ls-files '*.sh' bin install.sh configs skills lib \
-    | grep -v '^tests/' | sort -u)
+  # Every tracked shell script outside tests/, found by extension or shebang.
+  mapfile -t files < <(cd "$BLUEPRINT_ROOT" && git ls-files | grep -v '^tests/' | sort -u)
   for f in "${files[@]}"; do
     case "$f" in
       lib/update-components.sh) continue ;;  # fixed in a parallel PR
       image/smoke-test.sh) continue ;;  # each check runs in a fresh bash -lc without pipefail
     esac
-    [ -f "$BLUEPRINT_ROOT/$f" ] || continue
-    if [[ "$f" != lib/*.sh ]] && ! grep -qE '^[[:space:]]*set[[:space:]]+-[A-Za-z]*o?[[:space:]]*(-o[[:space:]]+)?pipefail|^[[:space:]]*set[[:space:]]+-[euo]*o[[:space:]]+pipefail' "$BLUEPRINT_ROOT/$f"; then
+    [ -f "$BLUEPRINT_ROOT/$f" ] && [ ! -L "$BLUEPRINT_ROOT/$f" ] || continue
+    if [[ "$f" != *.sh ]]; then
+      first=""
+      IFS= read -r first < "$BLUEPRINT_ROOT/$f" 2>/dev/null || true
+      [[ "$first" =~ ^#!.*(ba)?sh($|[[:space:]]) ]] || continue
+    fi
+    if [[ "$f" != lib/*.sh ]] && ! grep -qE '^[[:space:]]*set[[:space:]].*pipefail' "$BLUEPRINT_ROOT/$f"; then
       continue
     fi
-    out=$(grep -nE '\|[[:space:]]*grep[[:space:]]+-[A-Za-z]*q' "$BLUEPRINT_ROOT/$f" \
-      | grep -vE '^[0-9]+:[[:space:]]*#' \
-      | grep -vE -- '--version[^|]*\|[[:space:]]*head -1[[:space:]]*\|[[:space:]]*grep -q' || true)  # one short line by construction
+    out=$(quiet_grep_pipes "$BLUEPRINT_ROOT/$f")
     [ -z "$out" ] || hits+="$f: $out"$'\n'
   done
   printf '%s' "$hits"
