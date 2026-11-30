@@ -1488,3 +1488,21 @@ $command
   denied
   [[ "$output" == *SG-PROTECTED-PATH* && "$output" != *DO_NOT_REFLECT* ]]
 }
+
+# `producer | grep -q` under pipefail failed on a real match once the producer
+# had more than a pipe buffer to write (SIGPIPE), so a denied pattern near the
+# start of a very long command slipped through. Padding is passed by file
+# because one argv string is capped at 128 KB.
+long_bash_hook() {
+  { printf '%s\n' "$1"; head -c 300000 /dev/zero | tr '\0' x | fold -w 100; } > "$TMPDIR/long.cmd"
+  hook "$(jq -nc --rawfile c "$TMPDIR/long.cmd" '{tool_name:"Bash",tool_input:{command:$c}}')"
+}
+
+@test "Bash: a denied command followed by 300 KB of padding is still denied" {
+  local cmd
+  for cmd in 'cat /proc/1234/cmdline' 'cat ~/.aicodingsetup/.secrets.env' 'env | grep GH_TOKEN' 'echo $GH_TOKEN'; do
+    long_bash_hook "$cmd"
+    echo "case: $cmd"; echo "$output" | head -c 300
+    denied
+  done
+}

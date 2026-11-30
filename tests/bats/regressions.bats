@@ -253,3 +253,30 @@ seed_verified_claude_config_dependencies() {
   echo "$output"
   [ "$status" -eq 1 ]
 }
+
+# `producer | grep -q` exits at the first match; a producer with more than a
+# pipe buffer left to write then dies of SIGPIPE and pipefail turns a real
+# match into a failure. Scripts under pipefail (or lib/*.sh, sourced by
+# install.sh) must use `grep -q pat <<<"$var"` or `grep pat >/dev/null`.
+@test "no pipe into grep -q in a script that runs under pipefail" {
+  local f hits="" out
+  local -a files
+  mapfile -t files < <(cd "$BLUEPRINT_ROOT" && git ls-files '*.sh' bin install.sh configs skills lib \
+    | grep -v '^tests/' | sort -u)
+  for f in "${files[@]}"; do
+    case "$f" in
+      lib/update-components.sh) continue ;;  # fixed in a parallel PR
+      image/smoke-test.sh) continue ;;  # each check runs in a fresh bash -lc without pipefail
+    esac
+    [ -f "$BLUEPRINT_ROOT/$f" ] || continue
+    if [[ "$f" != lib/*.sh ]] && ! grep -qE '^[[:space:]]*set[[:space:]]+-[A-Za-z]*o?[[:space:]]*(-o[[:space:]]+)?pipefail|^[[:space:]]*set[[:space:]]+-[euo]*o[[:space:]]+pipefail' "$BLUEPRINT_ROOT/$f"; then
+      continue
+    fi
+    out=$(grep -nE '\|[[:space:]]*grep[[:space:]]+-[A-Za-z]*q' "$BLUEPRINT_ROOT/$f" \
+      | grep -vE '^[0-9]+:[[:space:]]*#' \
+      | grep -vE -- '--version[^|]*\|[[:space:]]*head -1[[:space:]]*\|[[:space:]]*grep -q' || true)  # one short line by construction
+    [ -z "$out" ] || hits+="$f: $out"$'\n'
+  done
+  printf '%s' "$hits"
+  [ -z "$hits" ]
+}

@@ -79,8 +79,9 @@ seed_github_known_host() {
 # Idempotent, fail-open.
 ensure_gh_credential_helper() {
   command -v gh >/dev/null 2>&1 || return 0
-  git config --global --get-all credential.https://github.com.helper 2>/dev/null \
-    | grep -q 'gh auth git-credential' && return 0
+  local helpers
+  helpers=$(git config --global --get-all credential.https://github.com.helper 2>/dev/null || true)
+  grep -q 'gh auth git-credential' <<<"$helpers" && return 0
   (
     if [[ -z "${GH_TOKEN:-}" && -r "$HOME/.aicodingsetup/.secrets.env" ]]; then
       set -a; . "$HOME/.aicodingsetup/.secrets.env"; set +a
@@ -171,8 +172,9 @@ ensure_gh_stored_auth() {
 # Idempotent, fail-open. Must run after ensure_gh_credential_helper: `gh
 # auth setup-git` resets the helper list, which would drop this entry.
 ensure_git_credential_file_fallback() {
-  git config --global --get-all credential.https://github.com.helper 2>/dev/null \
-    | grep -q 'git-credential-aicoding' && return 0
+  local helpers
+  helpers=$(git config --global --get-all credential.https://github.com.helper 2>/dev/null || true)
+  grep -q 'git-credential-aicoding' <<<"$helpers" && return 0
   git config --global --add credential.https://github.com.helper \
     '!bash "$HOME/.local/bin/git-credential-aicoding"' 2>/dev/null \
     || printf 'WARN: %s\n' "could not register git-credential-aicoding fallback" >&2
@@ -354,7 +356,9 @@ ensure_kvm_group_access() {
   local gid name
   gid=$(stat -c %g "$dev" 2>/dev/null) || return 0
   [ -n "$gid" ] || return 0
-  id -G 2>/dev/null | tr ' ' '\n' | grep -qx "$gid" && return 0   # already a member
+  local groups
+  groups=$(id -G 2>/dev/null | tr ' ' '\n' || true)
+  grep -qx "$gid" <<<"$groups" && return 0   # already a member
   name=$(getent group "$gid" 2>/dev/null | cut -d: -f1)
   if [ -z "$name" ]; then
     # Prefer the conventional name; fall back when `kvm` is taken by another gid.
