@@ -266,8 +266,9 @@ it ran shell commands and wrote files without a prompt. The review does not
 rely on plan mode alone. agy runs hooks and plugins from a `.agents/`
 directory in its workspace, and the checkout is PR-controlled, so the adapter
 starts agy in an empty directory and never adds the checkout as a workspace.
-It passes session `--settings` that allow `read_file` for the checkout only
-and deny `command(*)`, `mcp(*)`, `write_file(*)`, `read_url(*)` and
+It passes session `--settings` that allow `read_file` for the checkout
+and its report directory only, and deny `command(*)`, `mcp(*)`,
+`write_file(*)`, `read_url(*)` and
 `execute_url(*)`. Deny outranks allow in agy, so an allow rule in your own
 settings does not widen the review. The checkout's `AGENTS.md` is not loaded;
 the session rules travel in the prompt. These are the CLI's own permission

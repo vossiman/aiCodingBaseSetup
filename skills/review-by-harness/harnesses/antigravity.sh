@@ -21,15 +21,15 @@ case "$verb" in
     wt="$(cd "$2" && pwd)"
     base="$3"
     out="$(cd "$4" && pwd)"
-    git -C "$wt" --no-pager diff "$base"...HEAD >"$out/diff.patch"
+    git -C "$wt" --no-pager diff --no-ext-diff "$base"...HEAD >"$out/diff.patch"
     # agy has no directory listing tool besides the shell, which is denied.
     git -C "$wt" ls-files >"$out/files.txt"
     effort_args=()
     [ -z "$EFFORT" ] || effort_args=(--effort "$EFFORT")
     # Deny outranks allow in agy, so these rules hold whatever the machine's
-    # own settings grant. Reads are allowed for the checkout only.
-    settings=$(jq -nc --arg wt "$wt" '{permissions: {
-      allow: ["read_file(\($wt))"],
+    # own settings grant. Reads are allowed for the checkout and the reports.
+    settings=$(jq -nc --arg wt "$wt" --arg out "$out" '{permissions: {
+      allow: [$wt, $out | "read_file(\(.))"],
       deny: ["command(*)", "mcp(*)", "write_file(*)", "read_url(*)", "execute_url(*)"]}}')
     # agy runs hooks and plugins from a .agents/ dir in its workspace, and the
     # checkout is PR-controlled, so it starts in an empty directory instead.

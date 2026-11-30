@@ -156,7 +156,7 @@ Codex or Cursor; OpenCode is not an entry harness. A route may name harness
   review workflows are shared; setup advice must target the actual CLI.
 - Antigravity shares skills (through `~/.agents/skills`), MCP servers, global
   instructions (`~/.gemini/AGENTS.md`) and the deny rules. It has no kanban
-  lifecycle hooks, memory hints, phone notification or review adapter. Its hook
+  lifecycle hooks, memory hints or phone notification; it reviews but cannot fix. Its hook
   contract (measured on 1.5.20): empty output is neutral, `{}` denies, a
   non-zero exit or timeout denies, and one malformed entry in `hooks.json`
   silently disables the whole file.

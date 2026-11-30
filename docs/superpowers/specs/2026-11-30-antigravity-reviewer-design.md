@@ -112,7 +112,8 @@ executable, `set -euo pipefail`, `export MEMORY_HINT=off`.
      never from the worktree, with stdin closed, stdout to
      `<outdir>/review.md` and stderr to `<outdir>/review.err`:
      `agy --model "$MODEL" [--effort "$EFFORT"] --mode plan --settings "<rules>" --output-format text -p "<prompt>"`
-     with `-p` last. The rules allow `read_file(<worktree>)` and deny
+     with `-p` last. The rules allow `read_file` for the worktree and the
+     output directory and deny
      `command(*)`, `mcp(*)`, `write_file(*)`, `read_url(*)` and
      `execute_url(*)`;
   3. the prompt is the session rules from `prompts/agents-review.md` (the
@@ -265,10 +266,10 @@ family for Claude", `routes.sh`). No em dashes anywhere.
      loop in `claude-review-adapter.bats`);
   6. the stub's working directory is outside the checkout and is gone
      after the run;
-  7. `--settings` carries exactly the allow rule for the checkout and the
-     five deny rules.
-- `tests/bats/review-by-harness.bats` (private skill copy, adapter replaced
-  by the stub where the test needs a run):
+  7. `--settings` carries exactly the allow rules for the checkout and
+     the output directory, and the five deny rules.
+- `tests/bats/review-by-harness.bats` (private skill copy, with `agy`
+  stubbed on `PATH` so the real adapter runs):
   1. `--harness antigravity` without `--review-only` exits 2 with the
      review-only message and creates no worktree;
   2. a default review-only run records `gemini-4-neon` / `high` in

@@ -105,12 +105,12 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ ! -e "$cwd" ]
 }
 
-@test "antigravity review allows reads of the checkout only and denies the rest" {
+@test "antigravity review allows reads of the checkout and reports, and denies the rest" {
   run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 "$OUT"
   [ "$status" -eq 0 ]
   local settings; settings=$(grep -A1 -x -- '--settings' "$LOG" | tail -n 1)
-  jq -e --arg wt "$TEST_DIR/repo" '
-    .permissions.allow == ["read_file(\($wt))"]
+  jq -e --arg wt "$TEST_DIR/repo" --arg out "$OUT" '
+    .permissions.allow == ["read_file(\($wt))", "read_file(\($out))"]
     and (.permissions.deny | sort) == ["command(*)", "execute_url(*)", "mcp(*)", "read_url(*)", "write_file(*)"]
   ' <<<"$settings"
 }
