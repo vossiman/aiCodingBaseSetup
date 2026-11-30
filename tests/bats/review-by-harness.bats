@@ -13,7 +13,7 @@ setup() {
   : "${BLUEPRINT_ROOT:?unset, run via tests/bats/run.sh}"
   TMPDIR=$(mktemp -d)
   export HOME="$TMPDIR/home"; mkdir -p "$HOME"
-  unset REVIEW_CONFIG REVIEW_SANDBOX REVIEW_APPROVAL XDG_CONFIG_HOME
+  unset REVIEW_CONFIG REVIEW_SANDBOX REVIEW_APPROVAL REVIEW_MODEL REVIEW_EFFORT XDG_CONFIG_HOME
 
   # A private copy of the skill with a stub harness added.
   SKILL="$TMPDIR/skill"
@@ -393,4 +393,55 @@ STUB
   PATH="$TMPDIR/bin:$PATH" run "$SKILL/run.sh" 1 "$REPO" --harness codex --review-only
   [ "$status" -eq 0 ]
   [[ "$output" == *'sandbox: UNAVAILABLE for codex'* ]]
+}
+
+# agy_stub: a recording agy on PATH, so the real antigravity adapter runs.
+agy_stub() {
+  export AGY_LOG="$TMPDIR/agy-args"
+  cat > "$TMPDIR/bin/agy" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$@" >> "$AGY_LOG"
+echo "agy findings"
+STUB
+  chmod +x "$TMPDIR/bin/agy"
+}
+
+@test "Antigravity without --review-only is refused before any worktree exists" {
+  agy_stub
+  run "$SKILL/run.sh" 1 "$REPO" --harness antigravity --model gemini-4-neon --effort high
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'Antigravity is review-only; pass --review-only.'* ]]
+  [ ! -e "$REPO/.claude/worktrees/review-pr1-antigravity" ]
+  [ ! -e "$AGY_LOG" ]
+}
+
+@test "Antigravity default review-only run records gemini-4-neon at high" {
+  agy_stub
+  run "$SKILL/run.sh" 1 "$REPO" --harness antigravity --review-only
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'agy findings'* ]]
+  [[ "$output" == *'requested model: gemini-4-neon   effort: high'* ]]
+  [[ "$output" == *'sandbox: none (agy plan mode'* ]]
+  if [[ "$output" == *'sandbox: harness-native'* ]]; then false; fi
+  local aw="$REPO/.claude/worktrees/review-pr1-antigravity"
+  [ "$(jq -r .model "$aw/.review-round/run.json")" = gemini-4-neon ]
+  [ "$(jq -r .effort "$aw/.review-round/run.json")" = high ]
+  grep -qx high "$AGY_LOG"
+}
+
+@test "Antigravity ignores an effort from shared config" {
+  agy_stub
+  printf 'REVIEW_EFFORT=max\n' > "$TMPDIR/cfg.env"
+  local aw="$REPO/.claude/worktrees/review-pr1-antigravity"
+  REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness antigravity --review-only
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .effort "$aw/.review-round/run.json")" = high ]
+  if grep -qx max "$AGY_LOG"; then false; fi
+  : > "$AGY_LOG"
+  REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness antigravity --model gemini-4-neon-xhigh --review-only
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .model "$aw/.review-round/run.json")" = gemini-4-neon-xhigh ]
+  [ "$(jq -r .effort "$aw/.review-round/run.json")" = model-defined ]
+  if grep -qx -- --effort "$AGY_LOG"; then false; fi
+  grep -qx gemini-4-neon-xhigh "$AGY_LOG"
 }

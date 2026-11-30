@@ -11,6 +11,7 @@ setup() {
   FIX="$BLUEPRINT_ROOT/tests/bats/fixtures/dev-process-lite"
   export DEV_PROCESS_LITE_CODEX_MODELS="$FIX/codex-models.json"
   export DEV_PROCESS_LITE_CURSOR_MODELS="$FIX/cursor-models.txt"
+  export DEV_PROCESS_LITE_ANTIGRAVITY_MODELS="$FIX/antigravity-models.txt"
   export GIT_CEILING_DIRECTORIES="$TMPDIR"
   R="$BLUEPRINT_ROOT/skills/dev-process-lite/routes.sh"
   DEFAULT="$BLUEPRINT_ROOT/skills/dev-process-lite/routes.default.json"
@@ -238,4 +239,78 @@ project_repo() {
   run --separate-stderr bash "$R" cursor implementer
   [ "$status" -eq 2 ]
   [[ "$stderr" == "blocked: "*"grok-9-low"* ]]
+}
+
+@test "resolver: antigravity neon family resolves to the base id without effort" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"reviewer":{"harness":"antigravity","family":"neon","effort":"high"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude reviewer
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .harness <<<"$output")" = "antigravity" ]
+  [ "$(jq -r .model <<<"$output")" = "gemini-4-neon" ]
+  [ "$(jq -r .resolved <<<"$output")" = "family" ]
+  [ "$(jq -r .effort <<<"$output")" = "high" ]
+}
+
+@test "resolver: antigravity picks the highest version by version order" {
+  { cat "$FIX/antigravity-models.txt"
+    printf 'gemini-3.9-neon-high\tGemini 3.9 Neon (High)\n'
+    printf 'gemini-10-neon-high\tGemini 10 Neon (High)\n'
+  } > "$TMPDIR/agy-models.txt"
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"reviewer":{"harness":"antigravity","family":"neon","effort":"high"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr env DEV_PROCESS_LITE_ANTIGRAVITY_MODELS="$TMPDIR/agy-models.txt" bash "$R" claude reviewer
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .model <<<"$output")" = "gemini-10-neon" ]
+}
+
+@test "resolver: antigravity effort max and an unknown family block" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"reviewer":{"harness":"antigravity","family":"neon","effort":"max"},"overseer":{"harness":"antigravity","family":"krypton","effort":"high"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude reviewer
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == "blocked: "*"neon"*"max"*"agy models"* ]]
+  run --separate-stderr bash "$R" claude overseer
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == "blocked: "*"krypton"*"agy models"* ]]
+}
+
+@test "resolver: antigravity pin with an installed effort is returned, without one blocks" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"codex":{"reviewer":{"harness":"antigravity","model":"gemini-4-hydrogen","effort":"xhigh"},"overseer":{"harness":"antigravity","model":"gemini-4-carbon","effort":"xhigh"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" codex reviewer
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .model <<<"$output")" = "gemini-4-hydrogen" ]
+  [ "$(jq -r .resolved <<<"$output")" = "pinned" ]
+  [ "$(jq -r .family <<<"$output")" = "null" ]
+  run --separate-stderr bash "$R" codex overseer
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == "blocked: "*"gemini-4-carbon"*"xhigh"*"agy models"* ]]
+}
+
+@test "resolver: empty antigravity model list blocks with empty stdout" {
+  : > "$TMPDIR/empty.txt"
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"reviewer":{"harness":"antigravity","family":"neon","effort":"high"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr env DEV_PROCESS_LITE_ANTIGRAVITY_MODELS="$TMPDIR/empty.txt" bash "$R" claude reviewer
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == "blocked: no antigravity model list (consulted: agy models)" ]]
+}
+
+@test "resolver: antigravity is a route harness, not an entry" {
+  run --separate-stderr bash "$R" antigravity reviewer
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"start runs from Claude, Codex or Cursor"* ]]
+}
+
+@test "resolver: an unknown harness names antigravity among the valid ones" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"reviewer":{"harness":"vim","family":"neon","effort":"high"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude reviewer
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"is not one of claude, codex, cursor, antigravity" ]]
 }

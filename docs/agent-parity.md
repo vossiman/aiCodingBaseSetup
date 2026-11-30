@@ -93,12 +93,13 @@ this change does not use private session sockets or wake unrelated sessions.
 ```bash
 ~/.claude/skills/review-by-harness/run.sh 123 /path/to/repo --harness claude --model opus --effort high --review-only
 ~/.claude/skills/review-by-harness/run.sh 123 /path/to/repo --harness codex --model gpt-6.2-sol --effort high --review-only
+~/.claude/skills/review-by-harness/run.sh 123 /path/to/repo --harness antigravity --model gemini-4-neon --effort high --review-only
 ```
 
-Explicit `--harness claude|codex|cursor` overrides caller-based selection.
+Explicit `--harness claude|codex|cursor|antigravity` overrides caller-based selection.
 Without `--caller`, the driver recognizes `CLAUDECODE` / `CODEX_THREAD_ID`;
 unknown callers retain the historical Codex default. Skill-driven runs explicitly pass `--harness`, `--model`, and `--effort`
-(Claude/Codex), regardless of caller. Unless explicitly overridden by the user,
+(Claude/Codex/Antigravity), regardless of caller. Unless explicitly overridden by the user,
 use the Opus family (`opus` alias) or the Sol family (`gpt-6.2-sol` today); resolve with `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer`. Fable and Astra
 require explicit user overrides; complexity alone does not select them.
 CLI flags override machine `REVIEW_MODEL` and
@@ -106,7 +107,9 @@ CLI flags override machine `REVIEW_MODEL` and
 `.review-round/run.json` and the header. Cursor effort belongs in its model
 selector; `--effort` is rejected for Cursor. For older callers, environment
 settings override adapter defaults; a model override must be valid for
-the selected harness. Claude defaults to `opus`, Codex to `gpt-6.2-sol`, Cursor to `grok-4.7-high-fast`.
+the selected harness. Claude defaults to `opus`, Codex to `gpt-6.2-sol`, Cursor to `grok-4.7-high-fast`, Antigravity to `gemini-4-neon` at `high`.
+Antigravity honours `REVIEW_MODEL` but takes its effort only from `--effort`.
+It reviews in `agy --mode plan`, started outside the checkout with session rules that allow reading the checkout and deny shell, MCP, writes and web access, and is review-only: `--review-only` is required.
 
 Claude review exposes only Read/Glob/Grep, with MCP tools excluded and
 `dontAsk` permission mode. The driver verifies that review left the worktree
@@ -127,7 +130,8 @@ A session that coordinates more than one task follows the shared
 `dev-process-lite` skill unless the repo has `docs/DEV_PROCESS.md`, which
 wins. Routes name a model family per role; `routes.sh` resolves the newest
 installed model and blocks rather than substitute. Runs start from Claude,
-Codex or Cursor; OpenCode is not an entry harness. Tiers as resolved on
+Codex or Cursor; OpenCode is not an entry harness. A route may name harness
+`antigravity` with family `neon`, but not as an entry. Tiers as resolved on
 2026-11-22:
 
 | tier | Claude | Codex | Cursor |
@@ -152,7 +156,7 @@ Codex or Cursor; OpenCode is not an entry harness. Tiers as resolved on
   review workflows are shared; setup advice must target the actual CLI.
 - Antigravity shares skills (through `~/.agents/skills`), MCP servers, global
   instructions (`~/.gemini/AGENTS.md`) and the deny rules. It has no kanban
-  lifecycle hooks, memory hints, phone notification or review adapter. Its hook
+  lifecycle hooks, memory hints or phone notification; it reviews but cannot fix. Its hook
   contract (measured on 1.5.20): empty output is neutral, `{}` denies, a
   non-zero exit or timeout denies, and one malformed entry in `hooks.json`
   silently disables the whole file.

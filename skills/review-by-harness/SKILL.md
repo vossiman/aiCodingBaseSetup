@@ -1,6 +1,6 @@
 ---
 name: review-by-harness
-description: Use when asked to review an open PR with a second opinion from another agent - Claude Code, Codex, or Cursor, with an explicitly selected reviewer model - and especially when asked to have that harness also FIX what it finds. Runs the external harness in a throwaway worktree, then verifies its claims against the code before anything is committed.
+description: Use when asked to review an open PR with a second opinion from another agent - Claude Code, Codex, Cursor, or Antigravity (review only), with an explicitly selected reviewer model - and especially when asked to have that harness also FIX what it finds. Runs the external harness in a throwaway worktree, then verifies its claims against the code before anything is committed.
 ---
 
 # Review by another harness
@@ -14,7 +14,9 @@ the last step of every run is you reading the diff, not the report.
 
 ## Running it
 
-The driver requires `git`, `gh`, `jq`, and `python3`, plus the selected CLI.
+The driver requires `git`, `gh`, `jq`, and `python3`, plus the selected CLI
+(`claude`, `codex`, `cursor-agent` or `agy`). Antigravity is a review-only
+reader; its default is the Neon family at `high`.
 
 ```bash
 ~/.claude/skills/review-by-harness/run.sh <pr-number> [repo-dir] \
@@ -28,7 +30,7 @@ with `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer`, or
 take it from the table below. **Fable and Astra require an explicit user
 override**; do not upgrade based on task complexity or inherit either from
 the caller or machine default. Pass `--harness` and `--model` explicitly,
-plus `--effort` for Claude/Codex. Respect any explicit user selection,
+plus `--effort` for Claude, Codex and Antigravity. Respect any explicit user selection,
 including a different harness.
 
 ### Model identifiers (verified 2026-11-22 against the installed CLIs)
@@ -43,12 +45,18 @@ including a different harness.
 | codex | `gpt-6.2-astra` | `high` | user override only |
 | cursor | `grok-4.7-high-fast` | (none) | **default**; effort is in the name |
 | cursor | `grok-4.7-high`, `gpt-5.6-sol-high`, `claude-opus-5-5-high` | (none) | alternatives |
+| antigravity | `gemini-4-neon` | `high` | **default** (Neon family, review only) |
+| antigravity | `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-argon` | `high` | alternatives, review only |
+
+The antigravity rows were verified on 2026-11-30 against agy 1.5.20.
 
 Effort levels: Claude and Codex accept `low`, `medium`, `high`, `xhigh`,
 `max` (Codex also `ultra` on Sol, Terra and Astra). Cursor takes no
 `--effort`; pick a selector with the level in its name (`-low`, `-medium`,
 `-high`, `-xhigh`, `-max`, optional `-fast`), or use bracket parameters such
-as `'claude-opus-5-5[effort=high,fast=false]'`.
+as `'claude-opus-5-5[effort=high,fast=false]'`. Antigravity takes
+`--effort` with a base id (Neon: `low` to `xhigh`, no `max`), or a selector
+with the effort in its name (`gemini-4-neon-xhigh`) and then no `--effort`.
 
 Refresh the table only when a run rejects an identifier:
 
@@ -56,6 +64,7 @@ Refresh the table only when a run rejects an identifier:
 claude --help | grep -A4 -- --model          # aliases; full ids are claude-<family>-<version>
 codex debug models | jq -r '.models[] | select(.visibility=="list") | .slug'
 cursor-agent --list-models
+agy models
 ```
 
 Examples:
@@ -64,9 +73,12 @@ Examples:
 run.sh 123 /path/to/repo --harness claude --model opus --effort high --review-only
 run.sh 123 /path/to/repo --harness codex --model gpt-6.2-sol --effort high --review-only
 run.sh 123 /path/to/repo --harness cursor --model grok-4.7-high-fast --review-only
+run.sh 123 /path/to/repo --harness antigravity --model gemini-4-neon --effort high --review-only
 ```
 
 CLI choices override `REVIEW_MODEL` / `REVIEW_EFFORT` in machine config.
+Antigravity honours a configured `REVIEW_MODEL` but takes its effort only
+from `--effort`: a shared config may carry a level agy rejects.
 Both passes receive the same requested model/effort, printed in the run header
 and saved to `.review-round/run.json`. Cursor encodes effort in its model
 selector (including bracket parameters on supported models); a separate
@@ -85,6 +97,11 @@ for older scripts, but skill-driven runs should always make the choice explicit.
   review`. Has a real built-in review mode.
 - `--harness cursor`: Grok 4.7 high, via `cursor-agent`. No built-in review
   mode, so the diff is handed to it with `prompts/review.md`.
+- `--harness antigravity`: the Neon family (`gemini-4-neon`) at high effort,
+  via `agy --mode plan`, started in an empty directory with session rules
+  that allow reading the checkout and deny shell, MCP, file writes and web
+  access. The diff and a file list are handed to it with `prompts/review.md`.
+  Requires `--review-only`.
 - `--review-only` — findings only, nothing is edited. Start here on an
   unfamiliar repo.
 
@@ -242,6 +259,20 @@ reach for:
 | **claude** | file-reading tools only | native sandbox, or existing full-access opt-in |
 | **codex** | works out of the box | native sandbox (setuid bwrap in the devpod image) |
 | **cursor** | works out of the box | works with `REVIEW_APPROVAL=--force` |
+| **antigravity** | plan mode, read-only | none: review-only |
+
+Antigravity has no fix pass because its headless default mode is unconfined:
+it ran shell commands and wrote files without a prompt. The review does not
+rely on plan mode alone. agy runs hooks and plugins from a `.agents/`
+directory in its workspace, and the checkout is PR-controlled, so the adapter
+starts agy in an empty directory and never adds the checkout as a workspace.
+It passes session `--settings` that allow `read_file` for the checkout
+and its report directory only, and deny `command(*)`, `mcp(*)`,
+`write_file(*)`, `read_url(*)` and
+`execute_url(*)`. Deny outranks allow in agy, so an allow rule in your own
+settings does not widen the review. The checkout's `AGENTS.md` is not loaded;
+the session rules travel in the prompt. These are the CLI's own permission
+rules, not an OS sandbox, and the run header says `sandbox: none`.
 
 Cursor loses its own sandbox in this container and falls back to allowlist
 mode, so its fix pass needs `--force`. Codex keeps its sandbox because the
@@ -342,6 +373,7 @@ cleanup.sh          removes a review's worktree, branch and ref once incorporate
 harnesses/claude.sh adapter: claude -p, read tools for review, edit/shell for fix
 harnesses/codex.sh  adapter: codex exec review / codex exec
 harnesses/cursor.sh adapter: cursor-agent --mode ask / cursor-agent
+harnesses/antigravity.sh adapter: agy --mode plan, review only
 prompts/review.md   review instructions (harnesses with no built-in review)
 prompts/fix.md      fix instructions (all harnesses)
 prompts/agents-*.md session rules installed as the worktree's AGENTS.md per phase
@@ -350,4 +382,5 @@ config.env          your sandbox/model choices, untracked
 
 Adapters take `review <worktree> <base-ref> <outdir>` or
 `fix <worktree> <outdir>`. Adding a harness means adding one file that honours
-that contract — no changes to `run.sh`.
+that contract. `run.sh` changes only when the harness has defaults or limits
+of its own, as its per-harness `case` shows.

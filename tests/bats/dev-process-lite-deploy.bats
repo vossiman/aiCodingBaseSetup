@@ -12,6 +12,7 @@ setup() {
   export GIT_CEILING_DIRECTORIES="$TMPDIR"
   export DEV_PROCESS_LITE_CODEX_MODELS="$BLUEPRINT_ROOT/tests/bats/fixtures/dev-process-lite/codex-models.json"
   export DEV_PROCESS_LITE_CURSOR_MODELS="$BLUEPRINT_ROOT/tests/bats/fixtures/dev-process-lite/cursor-models.txt"
+  export DEV_PROCESS_LITE_ANTIGRAVITY_MODELS="$BLUEPRINT_ROOT/tests/bats/fixtures/dev-process-lite/antigravity-models.txt"
   mkdir -p "$HOME"
   source "$BLUEPRINT_ROOT/lib/blueprint-deploy.sh"
   managed_config_apply >/dev/null
