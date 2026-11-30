@@ -537,3 +537,49 @@ EOF
   run run_helper --protobuf "$HOME/absent.pb"
   [ "$status" -eq 1 ]
 }
+
+@test "agy: the search index, its segments and tables without rowid are scrubbed" {
+  python3 - "$HOME/s.db" "$V1" <<'EOF'
+import sqlite3, sys, os
+c = sqlite3.connect(sys.argv[1]); v = sys.argv[2]
+c.execute("pragma journal_mode=wal")
+c.execute("CREATE TABLE `conversation_summaries` (`conversation_id` text,`preview` text NOT NULL DEFAULT '',PRIMARY KEY (`conversation_id`))")
+c.execute("CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID")
+c.execute("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, step_count UNINDEXED, title, user_body, tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3')")
+c.execute("insert into conversation_summaries values('a', ?)", ("use " + v,))
+c.execute("insert into conversation_parents values('a', ?)", (v,))
+c.execute("insert into conversations_fts values('a', 7, 'hello', ?)", ("before " + v + " after",))
+c.execute("insert into conversations_fts values('b', 8, 'other', 'untouched words')")
+c.commit()
+os._exit(0)
+EOF
+  grep -qa "$V1" "$HOME/s.db-wal"
+  run run_helper "$HOME/s.db"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'hit OPENROUTER_API_KEY 1' <<< "$output")" -eq 3 ]
+  [ ! -s "$HOME/s.db-wal" ]
+  if grep -qa "$V1" "$HOME/s.db"; then false; fi
+  python3 - "$HOME/s.db" "$V1" <<'EOF'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); v = sys.argv[2]
+assert c.execute("pragma integrity_check").fetchone() == ("ok",)
+c.execute("insert into conversations_fts(conversations_fts) values('integrity-check')")
+find = lambda q: [r[0] for r in c.execute("select conversation_id from conversations_fts where conversations_fts match ?", (q,))]
+assert find(v) == [], "still searchable"
+assert find("before") == ["a"] and find("untouched") == ["b"]
+assert c.execute("select step_count, length(user_body) from conversations_fts where conversation_id='a'").fetchone() == (7, len("before  after") + len(v))
+assert "REDACTED" in c.execute("select parent_id from conversation_parents").fetchone()[0]
+EOF
+  run run_helper "$HOME/s.db"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "agy: more rules than SQLite's expression depth still work" {
+  make_agy "$HOME/c.db"
+  RULES="$RULES
+$(for i in $(seq 1100); do printf '%s [REDACTED:X]\n' "$(hex "absentvalue$i")"; done)"
+  run run_helper "$HOME/c.db"
+  [ "$status" -eq 0 ]
+  if grep -qa "$V1" "$HOME/c.db"; then false; fi
+}
