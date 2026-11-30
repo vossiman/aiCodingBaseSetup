@@ -30,6 +30,14 @@ teardown() { rm -rf "$TEST_DIR"; }
   if grep -qE 'skip-permissions|disableAllHooks|--bare|--safe-mode' "$LOG"; then false; fi
   [ "$(cat "$TEST_DIR/repo/.review-round/review.md")" = 'Adapter report' ]
 }
+@test "Claude loads user settings only, so the checkout's own hooks never run" {
+  run "$ADAPTER" review "$TEST_DIR/repo" HEAD "$TEST_DIR/repo/.review-round"
+  [ "$status" -eq 0 ]
+  [ "$(grep -A1 -x -- --setting-sources "$LOG" | tail -n 1)" = user ]
+  REVIEW_SANDBOX='-s danger-full-access' run "$ADAPTER" fix "$TEST_DIR/repo" "$TEST_DIR/repo/.review-round"
+  [ "$status" -eq 0 ]
+  [ "$(grep -A1 -x -- --setting-sources "$LOG" | tail -n 1)" = user ]
+}
 @test "Claude fix requires appropriate opt-in when namespaces unavailable" {
   REVIEW_APPROVAL=--force run "$ADAPTER" fix "$TEST_DIR/repo" "$TEST_DIR/repo/.review-round"
   [ "$status" -eq 1 ]

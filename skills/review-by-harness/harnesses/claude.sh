@@ -11,7 +11,10 @@ wt="$2"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The review has only file-reading tools; MCP tools and shell cannot mutate
 # the repository or publish findings. dontAsk overrides a permissive user mode.
+# User settings only: the checkout is PR-controlled, and hooks in its
+# .claude/settings.json would otherwise run on this machine.
 common=(-p --model "$MODEL" --effort "$EFFORT" --output-format text
+        --setting-sources user
         --strict-mcp-config --mcp-config '{"mcpServers":{}}')
 case "$verb" in
   review)

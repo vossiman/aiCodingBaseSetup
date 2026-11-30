@@ -22,8 +22,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "$verb" in
   review)
+    wt="$(cd "$wt" && pwd)"
     base="$3"
-    out="$4"
+    out="$(cd "$4" && pwd)"
     # cursor-agent has no built-in review verb, so the diff is materialised
     # and handed to it, and the pass runs read-only via --mode ask.
     #
@@ -32,13 +33,21 @@ case "$verb" in
     # and tool-using prompts both answer fine — plan mode appears to emit a
     # plan artifact rather than printed text. --mode ask returns the prose.
     # Verified 2026-08-28 against the same prompt and diff.
-    ( cd "$wt" && git --no-pager diff "$base"...HEAD >"$out/diff.patch" )
-    ( cd "$wt" && cursor-agent -p --trust --mode ask --model "$MODEL" \
+    git -C "$wt" --no-pager diff --no-ext-diff "$base"...HEAD >"$out/diff.patch"
+    # cursor-agent runs the hooks in its workspace's .cursor/hooks.json, and
+    # the checkout is PR-controlled, so the review starts in an empty
+    # directory. The session rules travel in the prompt for the same reason.
+    neutral=$(mktemp -d)
+    trap 'rmdir "$neutral" 2>/dev/null || true' EXIT
+    ( cd "$neutral" && cursor-agent -p --trust --mode ask --model "$MODEL" \
         --output-format text \
-        "$(cat "$here/../prompts/review.md")
+        "$(grep -v "^The repository's own instructions" "$here/../prompts/agents-review.md")
 
-The diff under review is in .review-round/diff.patch (base: $base). Read it,
-and read whatever surrounding source you need to judge it." \
+$(cat "$here/../prompts/review.md")
+
+The pull request checkout is at $wt (base: $base). The diff under review is
+in $out/diff.patch. Read it, and whatever surrounding source you need to
+judge it, by absolute path." \
         </dev/null >"$out/review.md" 2>"$out/review.err" )
     ;;
   fix)

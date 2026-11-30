@@ -96,7 +96,8 @@ for older scripts, but skill-driven runs should always make the choice explicit.
 - `--harness codex`: the Sol family (`gpt-6.2-sol` today) at high reasoning, via `codex exec
   review`. Has a real built-in review mode.
 - `--harness cursor`: Grok 4.7 high, via `cursor-agent`. No built-in review
-  mode, so the diff is handed to it with `prompts/review.md`.
+  mode, so the diff is handed to it with `prompts/review.md`. The review
+  starts outside the checkout.
 - `--harness antigravity`: the Neon family (`gemini-4-neon`) at high effort,
   via `agy --mode plan`, started in an empty directory with session rules
   that allow reading the checkout and deny shell, MCP, file writes and web
@@ -343,6 +344,30 @@ are a human's call:
   sandbox, plus the worktree the harness is confined to and told not to
   commit. Decide that deliberately; the adapters deliberately do not decide
   it for you.
+
+## The PR's own agent configuration is not trusted
+
+A pull request can carry agent configuration, and three of the four CLIs
+run commands from it without asking. Measured 2026-11-30 with a checkout
+that held hook files touching a marker:
+
+| harness | what the checkout could run | what the adapter does |
+|---|---|---|
+| **claude** | hooks in `.claude/settings.json` (all four tried ran) | `--setting-sources user` in both passes: project and local settings are not loaded, your own and managed hooks stay |
+| **cursor** | hooks in `.cursor/hooks.json` (three of five tried ran; the adapter passes `--trust`) | the review starts in an empty directory and reads the checkout by absolute path |
+| **antigravity** | hooks in `.agents/hooks.json` | the review starts in an empty directory, under session deny rules |
+| **codex** | nothing: codex 0.172.0 printed "Untrusted project-local configuration is disabled" and ran no hook from `.codex/hooks.json` | nothing |
+
+Two limits. The cursor fix pass still runs inside the checkout, because it
+has to edit there, so do not run a cursor fix pass on a PR you do not
+trust. And codex is safe only while the project is untrusted: `codex exec
+--trust` in that repo turns its project configuration on, and whether a
+review worktree inherits that trust was not measured. A project-level
+`.codex/config.toml` was not tested either.
+
+For cursor and antigravity the checkout's `AGENTS.md` is therefore not
+loaded during the review, so their adapters put the session rules below
+into the prompt instead.
 
 ## The harness gets session rules, not just a prompt
 
