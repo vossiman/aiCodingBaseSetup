@@ -1324,6 +1324,7 @@ class AntigravityAdapterTests(unittest.TestCase):
 
     FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "antigravity" / "kanban-hooks.jsonl"
     BACKGROUND, PARENT, CHILD = "ca43a6bb", "f63a6e3c", "e64825c0"
+    DIRECT_MCP = "7acd3737"
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -1453,9 +1454,9 @@ class AntigravityAdapterTests(unittest.TestCase):
             other["toolCall"]["args"]["ServerName"] = "elsewhere"
             self.assertIsNone(self.send(other).output)
             settle.assert_called_once()
-            direct = self.claim_call()
-            direct["toolCall"] = {"id": "call_direct", "name": "mcp_kanban_claim_ticket",
-                                  "args": {"ticket": "X-1"}}
+            direct = dict(self.captured("PreToolUse", self.DIRECT_MCP),
+                          conversationId=self.claim_call()["conversationId"])
+            self.assertEqual(direct["toolCall"]["name"], "mcp_kanban_claim_ticket")
             self.assertEqual(self.send(direct).output["decision"], "deny")
 
     def test_a_start_that_failed_to_queue_is_retried(self):
