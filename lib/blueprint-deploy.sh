@@ -570,15 +570,18 @@ _managed_mixed() {
 
 # agy drops the whole hooks file, our guard included, over one entry with the
 # wrong shape, so a user's own group must not be merged into that silently.
+# The rules are what agy 1.5.20 kept and dropped (measured 2026-12-01).
 _managed_agy_hooks_valid() {
-  jq -e 'def handler: type == "object" and (.command | type == "string");
-    all(.[]; type == "object" and all(to_entries[];
-      if .key == "enabled" then .value | type == "boolean"
-      elif .key == "PreToolUse" or .key == "PostToolUse" then
-        (.value | type == "array") and all(.value[]; type == "object"
-          and (.hooks | type == "array") and all(.hooks[]; handler))
+  jq -e 'def opt(k; t): (has(k) | not) or (.[k] | type == t);
+    def handler: type == "object" and opt("timeout"; "number")
+      and (if (.type // "command") == "command" then .command | type == "string"
+           elif .type == "prompt" then .prompt | type == "string" else false end);
+    all(.[]; type == "object" and opt("enabled"; "boolean") and all(to_entries[];
+      if .key == "PreToolUse" or .key == "PostToolUse" then
+        (.value | type == "array") and all(.value[]; type == "object" and opt("matcher"; "string")
+          and opt("hooks"; "array") and all((.hooks // [])[]; handler))
       elif IN(.key; "SessionStart", "PreInvocation", "PostInvocation", "Stop") then
-        (.value | type == "array") and all(.value[]; handler and (has("hooks") | not))
+        (.value | type == "array") and all(.value[]; handler)
       else true end))' "$1" >/dev/null 2>&1
 }
 

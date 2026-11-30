@@ -105,7 +105,23 @@ _aicoding_progress_run_impl() (
   ) </dev/null &
   ticker=$!
   fi
-  trap 'if [ -n "$ticker" ]; then kill "$ticker" 2>/dev/null || true; wait "$ticker" 2>/dev/null || true; fi' EXIT
+  # A signal that reaches the ticker before it has reset its inherited handlers
+  # is lost. It runs until this process is gone, so one signal and a wait could
+  # block forever. Until the wait its PID cannot be reused.
+  _aicoding_progress_stop_ticker() {
+    local i state
+    [ -n "$ticker" ] || return 0
+    for ((i = 0; i < 100; i++)); do
+      kill "$ticker" 2>/dev/null || break
+      read -r _ _ state _ <"/proc/$ticker/stat" 2>/dev/null || break
+      [ "$state" != Z ] || break
+      sleep 0.02
+    done
+    kill -KILL "$ticker" 2>/dev/null || true
+    wait "$ticker" 2>/dev/null || true
+    ticker=
+  }
+  trap _aicoding_progress_stop_ticker EXIT
   # Monitor mode gives this one background job its own process group, including
   # descendants of shell functions. Disable notifications immediately afterward.
   # This permits cancellation of the whole operation without signaling callers.
@@ -136,8 +152,7 @@ _aicoding_progress_run_impl() (
     kill -KILL -- "-$operation" 2>/dev/null || true
   fi
   if [ "$ui" != plain ]; then
-    if [ -n "$ticker" ]; then kill "$ticker" 2>/dev/null || true; wait "$ticker" 2>/dev/null || true; fi
-    ticker=
+    _aicoding_progress_stop_ticker
     [ "$ui" = tty ] || exit "$rc"
     if [ -n "${AICODING_UI_DEFER_RESULT:-}" ]; then
       aicoding_ui_clear

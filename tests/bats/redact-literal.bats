@@ -231,10 +231,10 @@ import json, sys
 v = sys.argv[1]
 html = lambda t: t.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 esc = lambda t: json.dumps(t)[1:-1]
-for f in (v, esc(v), esc(esc(v)), html(esc(v)), esc(html(esc(v)))):
+for f in (v, esc(v), esc(esc(v)), html(esc(v)), esc(html(esc(v))), html(esc(esc(v)))):
     print(f)
 EOF
-  [ "$(sort -u "$TMPDIR/forms" | wc -l)" -eq 5 ]
+  [ "$(sort -u "$TMPDIR/forms" | wc -l)" -eq 6 ]
   redact_literal_rules sessions "$SECRETS" > "$TMPDIR/rules"
   [ "$(sed -E -f "$TMPDIR/rules" "$TMPDIR/forms" | sort -u)" = "[REDACTED:GH_TOKEN]" ]
   local f

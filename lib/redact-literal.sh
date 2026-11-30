@@ -99,7 +99,7 @@ _redact_literal_rule() {
 # the caller reports each name.
 redact_literal_rules() {
   local mode="$1" f="${2:-$HOME/.aicodingsetup/.secrets.env}"
-  local line key val marker jval hval form out='' keys=0 expected=0 k core rule i
+  local line key val marker jval jjval hval form out='' keys=0 expected=0 k core rule i
   local -a vals=() names=()
   case "$mode" in transcript|sessions|pairs) ;; *) return 1 ;; esac
   [ -e "$f" ] || return 0
@@ -154,7 +154,8 @@ redact_literal_rules() {
     if [ "$mode" != transcript ]; then
       # JSON inside a JSON string, and both again with HTML characters escaped.
       hval="$(redact_literal_html_escape "$jval")"
-      for form in "$(redact_literal_json_escape "$jval")" "$hval" "$(redact_literal_json_escape "$hval")"; do
+      jjval="$(redact_literal_json_escape "$jval")"
+      for form in "$jjval" "$hval" "$(redact_literal_json_escape "$hval")" "$(redact_literal_html_escape "$jjval")"; do
         [ "$form" != "$val" ] && [ "$form" != "$jval" ] && _add "$form" "${names[$i]}"
       done
     fi

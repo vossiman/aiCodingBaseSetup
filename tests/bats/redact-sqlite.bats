@@ -587,3 +587,19 @@ $(for i in $(seq 1100); do printf '%s [REDACTED:X]\n' "$(hex "absentvalue$i")"; 
   [ "$status" -eq 0 ]
   if grep -qa "$V1" "$HOME/c.db"; then false; fi
 }
+
+@test "agy: a hit outside the search index still rebuilds it" {
+  python3 - "$HOME/s.db" "$V1" <<'EOF'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1]); v = sys.argv[2]
+c.execute("CREATE TABLE `conversation_summaries` (`conversation_id` text,`preview` text,PRIMARY KEY (`conversation_id`))")
+c.execute("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, title)")
+c.execute("insert into conversation_summaries values('a', ?)", (v,))
+c.execute("insert into conversations_fts values('a', ?)", (v,)); c.commit()
+c.execute("update conversations_fts set title = 'plain'"); c.commit()
+EOF
+  [ "$(grep -ca "$V1" "$HOME/s.db")" -ge 1 ]
+  run run_helper "$HOME/s.db"
+  [ "$(grep -c '^hit' <<< "$output")" -eq 1 ]
+  if grep -qa "$V1" "$HOME/s.db"; then false; fi
+}

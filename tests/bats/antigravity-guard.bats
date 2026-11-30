@@ -55,6 +55,7 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
   guard mcp_github_get_file '{"path":"deploy/a.pem"}'; neutral
   guard read_file '{"Path":"deploy/a.pem"}'; denied
   guard read_url_content "{\"Url\":\"file://$HOME/.ssh/work\"}"; denied
+  guard write_file "{\"Path\":\"$TMP/ws/n.txt\",\"Content\":\"file:///var/tmp/a.pem\"}"; neutral
   guard read_url_content '{"Url":"https://example.com/a.pem"}'; neutral
 }
 
@@ -79,15 +80,30 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
 @test "sync refuses to merge into a hooks file agy would drop as a whole" {
   export AICODING_BLUEPRINT_CLONE="$BLUEPRINT_ROOT" AICODING_STATE_DIR="$TMP/state"
   . "$BLUEPRINT_ROOT/lib/blueprint-deploy.sh"
-  local dest="$HOME/.gemini/config/hooks.json" bad rc
-  for bad in '{"mine":{"Stop":[{"matcher":"*","hooks":[{"command":"true"}]}]}}' \
-      '{"mine":{"PreToolUse":[{"command":"true"}]}}' '{"mine":{"Stop":{"command":"true"}}}' '{"mine":[]}'; do
-    echo "$bad" > "$dest"
+  local dest="$HOME/.gemini/config/hooks.json" bad good rc
+  while IFS= read -r bad; do
+    echo "{\"mine\":$bad}" > "$dest"
     rc=0; _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out" || rc=$?
-    [ "$rc" -eq 3 ]
-  done
-  echo '{"mine":{"enabled":false,"PostToolUse":[{"matcher":"x","hooks":[{"command":"true"}]}],"Stop":[{"command":"true"}]}}' > "$dest"
-  _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out"
+    [ "$rc" -eq 3 ] || { echo "accepted $bad"; false; }
+  done <<'EOF'
+{"Stop":[{"type":"nop","command":"true"}]}
+{"Stop":[{"type":"command"}]}
+{"Stop":[{"matcher":"*","hooks":[{"command":"true"}]}]}
+{"PreToolUse":[{"matcher":5,"hooks":[{"command":"true"}]}]}
+{"Stop":[{"command":"true","timeout":"5"}]}
+{"enabled":"no"}
+{"Stop":{"command":"true"}}
+[]
+EOF
+  while IFS= read -r good; do
+    echo "{\"mine\":$good}" > "$dest"
+    _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out" || { echo "refused $good"; false; }
+  done <<'EOF'
+{"enabled":false,"Stop":[{"type":"prompt","prompt":"x"},{"command":"true","foo":1}]}
+{"PreToolUse":[{"command":"true"}]}
+{"PreToolUse":[{"hooks":[{"command":"true"}]},{"matcher":"(","hooks":[]}]}
+{"Nonsense":{"a":1},"description":"x"}
+EOF
 }
 
 @test "agy Stop sweeps again after the quiet period" {
