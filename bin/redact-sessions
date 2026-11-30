@@ -137,7 +137,7 @@ session_of() {
 }
 
 # Bump whenever the set of scrubbed columns or stores grows: it makes every store a candidate once.
-SWEEP_VERSION=3
+SWEEP_VERSION=4
 # Same salt file secrets-check uses, created the same way when absent.
 SALT_FILE="${AICODING_FP_SALT_FILE:-$HOME/.local/state/aicoding/secrets-check.salt}"
 fingerprint_rules() {

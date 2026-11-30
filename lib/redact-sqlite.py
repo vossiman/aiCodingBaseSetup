@@ -26,7 +26,9 @@ Three store kinds, detected from the schema:
   agy       conversations/*.db (steps + gen_metadata + trajectory_meta) and
             conversation_summaries.db. The blobs are uncompressed protobuf
             (measured on 1.5.20), so every text and blob column gets a
-            same-length marker. Rows with a step_format other than 0 are
+            same-length marker. The summaries store also has an FTS5 search
+            index over the conversation text: its rows are scrubbed through
+            the virtual table and the index is rebuilt. Rows with a step_format other than 0 are
             scanned too, but reported, because their encoding is unknown.
 
 Stdout: "hit KEY N [session=ID]", "skipped-table T", "checkpoint-incomplete".
@@ -36,6 +38,7 @@ Nothing is written on a non-zero exit. Never prints a value.
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -190,28 +193,50 @@ def scrub_opencode(conn, rules, out):
                 out.append("hit %s %d session=%s" % (k, n, sid))
 
 
+FTS_SHADOWS = ("data", "idx", "content", "docsize", "config")
+
+
+def fts_tables(conn):
+    return {
+        name for name, sql in conn.execute("select name, sql from sqlite_master where type='table'")
+        if sql and re.match(r"create virtual table .* using fts5", sql, re.I | re.S)
+    }
+
+
 def scrub_agy(conn, rules, out):
-    for table in sorted(tables(conn)):
+    fts = fts_tables(conn)
+    shadows = {"%s_%s" % (t, s) for t in fts for s in FTS_SHADOWS}
+    for table in sorted(tables(conn) - shadows):
         if table.startswith("sqlite_"):
             continue
-        for _, col, decl, *_ in conn.execute('pragma table_info("%s")' % table).fetchall():
-            if decl.lower() not in ("blob", "text"):
+        info = conn.execute('pragma table_info("%s")' % table).fetchall()
+        sql = conn.execute("select sql from sqlite_master where name = ?", (table,)).fetchone()[0]
+        keys = ["rowid"]
+        if re.search(r"without\s+rowid\s*$", sql, re.I):
+            keys = ['"%s"' % c[1] for c in info if c[5]]
+        where = " and ".join("%s = ?" % k for k in keys)
+        changed = False
+        for _, col, decl, _, _, pk in info:
+            if decl.lower() not in ("blob", "text", "") or (pk and keys != ["rowid"]):
                 continue
-            where = " or ".join('instr(cast("%s" as blob), ?) > 0' % col for _ in rules)
             rows = conn.execute(
-                'select rowid, typeof("%s"), cast("%s" as blob) from "%s" where %s' % (col, col, table, where),
-                [p for p, _ in rules],
+                'select %s, typeof("%s"), cast("%s" as blob) from "%s" where typeof("%s") in (\'blob\', \'text\')'
+                % (", ".join(keys), col, col, table, col)
             ).fetchall()
-            for rowid, kind, data in rows:
+            for *key, kind, data in rows:
                 hits = Counter()
                 new = apply_rules(data, rules, hits, same_length=True)
                 if not hits:
                     continue
                 conn.execute(
-                    'update "%s" set "%s" = cast(? as %s) where rowid = ?' % (table, col, kind), (new, rowid)
+                    'update "%s" set "%s" = cast(? as %s) where %s' % (table, col, kind, where), [new] + key
                 )
+                changed = True
                 for k, n in hits.items():
                     out.append("hit %s %d" % (k, n))
+        if changed and table in fts:
+            # The index segments still hold the old, lower-cased words.
+            conn.execute('insert into "%s"("%s") values (\'rebuild\')' % (table, table))
     if "steps" in tables(conn) and "step_format" in columns(conn, "steps"):
         if conn.execute("select 1 from steps where step_format <> 0 limit 1").fetchone():
             out.append("skipped-table steps(step_format)")
