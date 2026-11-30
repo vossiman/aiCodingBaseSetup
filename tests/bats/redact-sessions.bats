@@ -854,3 +854,12 @@ PYEOF
   [ "$(grep -c 'hit .*session=conv-1' "$STATE/log")" -eq 3 ]
   grep -q 'deferred=0' "$STATE/log"
 }
+
+@test "sweep: an agy artifact edited in place before its clean tail is rescanned" {
+  local f="$HOME/.gemini/antigravity-cli/brain/conv-1/plan.md"; mkdir -p "$(dirname "$f")"
+  { printf '%s\n' "${V1//?/a}"; head -c 9000 /dev/zero | tr '\0' 'b' | fold -w 80; echo; } > "$f"; old "$f"
+  "$RS" --sweep
+  python3 -c 'import sys; f=open(sys.argv[1],"r+b"); f.write(sys.argv[2].encode())' "$f" "$V1"
+  "$RS" --now "$f"
+  if grep -q "$V1" "$f"; then false; fi
+}

@@ -72,7 +72,9 @@ PAIRS=""
 #            whose length prefixes a longer marker would break.
 # agy 1.5.20 (strace, 2026-11-30) reopens its JSONL by path for every append,
 # writes output.txt and task logs whole, and renames messages and its summary
-# .pb into place, so rename is right for all of them.
+# .pb into place, so replacing the file by rename is safe for all of them.
+#   whole    written like rename, but always read in full: the writer edits or
+#            rewrites the file, so a clean prefix proves nothing.
 # A root may also be a single file (empty glob): the prompt histories both
 # CLIs append to. Those are rewritten in place, which is safe for a writer
 # that appends by path and for one that holds the file with O_APPEND alike.
@@ -88,10 +90,10 @@ ROOTS=(
   "$HOME/.cursor/chats|store.db|sqlite"
   "$HOME/.cursor/acp-sessions|store.db|sqlite"
   "$HOME/.gemini/antigravity-cli/brain|*.jsonl|rename"
-  "$HOME/.gemini/antigravity-cli/brain|output.txt|rename"
-  "$HOME/.gemini/antigravity-cli/brain|task-*.log|rename"
-  "$HOME/.gemini/antigravity-cli/brain|*.json|rename"
-  "$HOME/.gemini/antigravity-cli/brain|*.md|rename"
+  "$HOME/.gemini/antigravity-cli/brain|output.txt|whole"
+  "$HOME/.gemini/antigravity-cli/brain|task-*.log|whole"
+  "$HOME/.gemini/antigravity-cli/brain|*.json|whole"
+  "$HOME/.gemini/antigravity-cli/brain|*.md|whole"
   "$HOME/.gemini/antigravity-cli/conversations|*.db|sqlite"
   "$HOME/.gemini/antigravity-cli/conversation_summaries.db||sqlite"
   "$HOME/.gemini/antigravity-cli/jetbox_summaries_proto.pb||protobuf"
@@ -217,6 +219,7 @@ anchor() {
 
 offset_save() {
   local f="$1" ino="$2" off="$3" a
+  [ "$(write_mode_for "$f")" != whole ] || return 0
   [ -n "$OFFSETS" ] && [ "$off" -gt 0 ] || return 0
   a="$(anchor "$f" "$off")"
   OFF["$f"]="$ino $off $a"
@@ -226,6 +229,7 @@ offset_save() {
 # offset_start <file> <inode> <size>: where checking may resume, else 0.
 offset_start() {
   local rec="${OFF[$1]:-}" ino off anc
+  [ "$(write_mode_for "$1")" != whole ] || { echo 0; return; }
   [ -n "$rec" ] || { echo 0; return; }
   read -r ino off anc <<< "$rec"
   if [ "$ino" = "$2" ] && [ "$off" -le "$3" ] && [ "$(anchor "$1" "$off")" = "$anc" ]; then

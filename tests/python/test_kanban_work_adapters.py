@@ -1453,6 +1453,19 @@ class AntigravityAdapterTests(unittest.TestCase):
             other["toolCall"]["args"]["ServerName"] = "elsewhere"
             self.assertIsNone(self.send(other).output)
             settle.assert_called_once()
+            direct = self.claim_call()
+            direct["toolCall"] = {"id": "call_direct", "name": "mcp_kanban_claim_ticket",
+                                  "args": {"ticket": "X-1"}}
+            self.assertEqual(self.send(direct).output["decision"], "deny")
+
+    def test_a_start_that_failed_to_queue_is_retried(self):
+        with mock.patch.object(self.store, "enqueue_register", return_value=False):
+            with self.assertRaises(BridgeError):
+                self.send(self.captured("SessionStart", self.BACKGROUND))
+        handle = self.execution(self.BACKGROUND).handle
+        result = self.send(self.captured("PreInvocation", self.BACKGROUND))
+        self.assertIn(handle, result.output["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertTrue(self.store.has_pending_register(handle))
 
     def test_subagent_conversation_gets_its_own_handle(self):
         self.replay(self.PARENT)

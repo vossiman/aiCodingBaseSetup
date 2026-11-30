@@ -46,8 +46,9 @@ All five clients use the board's hosted MCP at
 `https://kanban.dataprospectors.at/mcp` with a bearer header rendered from
 `KANBAN_TOKEN`. Its `initialize` result carries the canonical workflow; Codex,
 Cursor, OpenCode and Antigravity receive the same text from `GET /api/mcp/instructions`
-through `kanban-work --json instructions` at session start. Setup guidance only
-points clients to that source.
+at session start: the OpenCode plugin through `kanban-work --json instructions`,
+the others inside their start hook. Setup guidance only points clients to that
+source.
 
 | Client | Native integration | Lifecycle behavior | Enforcement gate |
 |---|---|---|---|
@@ -67,9 +68,10 @@ Antigravity 1.5.20 has no session-end, prompt or subagent event (measured
 - A Stop with `fullyIdle: false` is deferred. A parent whose last Stop comes
   while a subagent is still finishing gets no later one, so its claim then
   expires on the board instead of being released at once.
-- A call the guard denies fires no PostToolUse, so an idle Stop ignores open
-  local tool operations. Hook groups run in name order and stop at the first
-  deny.
+- A denied call fires no PostToolUse. Hook groups run in name order and stop at
+  the first deny, so a call the managed guard denies never reaches the bridge.
+  A call that a later hook or the user denies does leave an open local tool
+  operation, so an idle Stop ignores those.
 - The bridge fails open on PreToolUse. Any failure there would deny the tool.
 
 Every supported client can bind, claim and complete, whatever its version.

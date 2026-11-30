@@ -48,6 +48,8 @@ VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?\b")
 CURSOR_CLAIM_TOOL = f"MCP:{CLAIM_TOOL}"
 OPENCODE_CLAIM_TOOL = f"kanban_{CLAIM_TOOL}"
 ANTIGRAVITY_MCP_TOOLS = frozenset({"call_mcp_tool", "mcp_tool"})
+# The name agy builds for a tool loaded up front (from its binary, not captured).
+ANTIGRAVITY_CLAIM_TOOL = f"mcp_kanban_{CLAIM_TOOL}"
 UNSETTLED_STOP = "the board has not confirmed the previous turn's stop; retry the claim"
 # Claude surfaces the MCP initialize instructions itself; the others get the
 # same central text through the start hook.
@@ -1189,9 +1191,15 @@ class AntigravityAdapter(ClaudeCodexAdapter):
 
     @staticmethod
     def _is_claim_call(call: dict) -> bool:
+        if call["name"] == ANTIGRAVITY_CLAIM_TOOL:
+            return True
         args = call.get("args")
         return (call["name"] in ANTIGRAVITY_MCP_TOOLS and isinstance(args, dict)
                 and args.get("ServerName") == "kanban" and args.get("ToolName") == CLAIM_TOOL)
+
+    @staticmethod
+    def _start_id(session_id: str) -> str:
+        return _event_id("session-start", "antigravity", session_id)
 
     def _start(self, payload: dict) -> AdapterResult:
         session_id, _ = self._native(payload)
@@ -1199,7 +1207,7 @@ class AntigravityAdapter(ClaudeCodexAdapter):
         if not isinstance(checkout, str) or not os.path.isabs(checkout):
             raise BridgeError(422, "cwd must be an absolute path")
         lifecycle = self.ingress.ingest_event("antigravity", "start", {
-            "native_event_id": _event_id("session-start", "antigravity", session_id),
+            "native_event_id": self._start_id(session_id),
             "native_session_id": session_id,
             "subagent_id": None,
             "checkout": checkout,
@@ -1213,11 +1221,13 @@ class AntigravityAdapter(ClaudeCodexAdapter):
 
     def _invocation(self, payload: dict) -> AdapterResult:
         session_id, _ = self._native(payload)
-        execution = self.store.current_execution("antigravity", session_id, None)
+        # A start can fail after its execution row is written, so the receipt
+        # decides. Repeating a start keeps the same handle.
+        receipt = self.store.native_event("antigravity", self._start_id(session_id))
         started = None
-        if execution is None:
+        if receipt is None or receipt["result"] is None:
             started = self._start(payload)
-            execution = self._current("antigravity", session_id, None)
+        execution = self._current("antigravity", session_id, None)
         lifecycle = self._record(
             "antigravity", "activity", execution,
             _event_id("invocation", "antigravity", session_id,

@@ -114,3 +114,13 @@ STUB
     and ([keys[]] | index("aicoding-guard")) < ([keys[]] | index("aicoding-kanban"))' \
     "$BLUEPRINT_ROOT/configs/antigravity/hooks.json"
 }
+
+@test "antigravity: an oversized prompt and tool arguments still reach the bridge" {
+  jq -nc '{hookEventName:"Stop",conversationId:"c",cwd:"/w",fullyIdle:true,lastUserInput:("x" * 300000),
+    toolCall:{id:"i",name:"call_mcp_tool",args:{ServerName:"kanban",ToolName:"claim_ticket",Arguments:{b:("y" * 300000)}}}}' > "$HOME/big.json"
+  run bash "$HOOK" antigravity Stop < "$HOME/big.json"
+  [ "$status" -eq 0 ]
+  [ "$(wc -c < "$HOME/stdin.log")" -lt 1000 ]
+  jq -e '.fullyIdle == true and .conversationId == "c" and (has("lastUserInput") | not)
+    and .toolCall == {id:"i",name:"call_mcp_tool",args:{ServerName:"kanban",ToolName:"claim_ticket"}}' "$HOME/stdin.log"
+}
