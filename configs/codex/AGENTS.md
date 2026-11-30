@@ -158,7 +158,10 @@ keeps chasing, so do not treat a block as proof nothing else works.
   resolve the exact id with
   `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer` (today
   the `opus` alias and `gpt-6.2-sol`). Fable and Astra require an explicit
-  user override. Verify findings against code.
+  user override. Antigravity is available as a review-only third reader with
+  `--harness antigravity --model gemini-4-neon --effort high` (the Neon
+  family leads there); choose it when the user asks for it. Verify findings
+  against code.
 - `housekeep` archives completed docs and prunes dated completed TODO entries.
 - `wrapup` runs the end-of-session check. Use it only when the owner invokes `$wrapup`.
 - To start a project, copy `templates/project/` from the aiCodingBaseSetup

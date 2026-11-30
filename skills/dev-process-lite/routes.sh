@@ -148,11 +148,40 @@ resolve_cursor() {
   how=family
 }
 
+antigravity_models() {
+  if [ -n "${DEV_PROCESS_LITE_ANTIGRAVITY_MODELS:-}" ]; then
+    cat "$DEV_PROCESS_LITE_ANTIGRAVITY_MODELS" 2>/dev/null || true
+  else
+    agy models 2>/dev/null || true
+  fi
+}
+
+# Newest gemini-<version>-<family>-<effort> id, returned without the effort,
+# because agy takes the effort as its own flag.
+resolve_antigravity() {
+  local list
+  list=$(antigravity_models | awk -F'\t' 'NF >= 2 { print $1 }')
+  [ -n "$list" ] || block "no antigravity model list (consulted: agy models)"
+  if [ -n "$model" ]; then
+    grep -qxF -- "$model-$effort" <<<"$list" \
+      || block "antigravity model '$model' has no '$effort' effort installed (consulted: agy models)"
+    resolved_model=$model; how=pinned
+    return
+  fi
+  resolved_model=$(grep -E "^gemini-[0-9]+(\.[0-9]+)*-${family}-${effort}\$" <<<"$list" \
+    | sed -E "s/^gemini-([0-9.]+)-.*\$/\1\t&/" | sort -t$'\t' -k1,1V | tail -n 1 | cut -f2 || true)
+  [ -n "$resolved_model" ] \
+    || block "no antigravity model of family '$family' at effort '$effort' (consulted: agy models)"
+  resolved_model=${resolved_model%-"$effort"}
+  how=family
+}
+
 case "$harness" in
   claude) resolve_claude ;;
   codex) resolve_codex ;;
   cursor) resolve_cursor ;;
-  *) block "harness '$harness' in $entry.$role is not one of claude, codex, cursor" ;;
+  antigravity) resolve_antigravity ;;
+  *) block "harness '$harness' in $entry.$role is not one of claude, codex, cursor, antigravity" ;;
 esac
 
 jq -n --arg entry "$entry" --arg role "$role" --arg harness "$harness" \

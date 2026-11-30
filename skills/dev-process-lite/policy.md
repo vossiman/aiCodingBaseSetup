@@ -110,6 +110,9 @@ into the Plan section.
 
 Roles: `overseer`, `implementer`, `complex-implementer`, `reviewer`,
 `assessor`. Entries: `claude`, `codex`, `cursor`; OpenCode is not an entry.
+A route may also name harness `antigravity` (leading family `neon`). It is
+proven for `reviewer` only, runs review-only in `review-by-harness`, and is
+not an entry.
 
 **Choosing the implementer role.** A task is `implementer` work when all
 of these hold, else `complex-implementer`:
@@ -133,7 +136,7 @@ earlier step, the implementer does not edit them. A test change needs the
 overseer's approval, recorded under Decisions with the reason.
 
 **Review.** One integrated review per run with `review-by-harness`, passing
-the reviewer route as `--harness` and `--model`, plus `--effort` only when the reviewer harness is claude or codex. Every
+the reviewer route as `--harness` and `--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity. Every
 reviewer is from another vendor than the entry harness.
 
 **Integration.** Worker branches never open their own PRs. The overseer

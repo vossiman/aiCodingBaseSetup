@@ -6,7 +6,7 @@
 # layout, handback. The harness-specific parts are in harnesses/<name>.sh and
 # the model-facing wording is in prompts/. Nothing here talks to a model.
 #
-# Usage: run.sh <pr-number> [repo-dir] [--harness auto|claude|codex|cursor] [--model MODEL] [--effort LEVEL] [--review-only]
+# Usage: run.sh <pr-number> [repo-dir] [--harness auto|claude|codex|cursor|antigravity] [--model MODEL] [--effort LEVEL] [--review-only]
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$PR" ] || { echo "usage: run.sh <pr-number> [repo-dir] [--harness auto|claude|codex|cursor] [--review-only]" >&2; exit 2; }
+[ -n "$PR" ] || { echo "usage: run.sh <pr-number> [repo-dir] [--harness auto|claude|codex|cursor|antigravity] [--review-only]" >&2; exit 2; }
 
 # Explicit --caller wins; otherwise use the runtime marker, never process
 # names or a model guess. Unknown callers retain the historical Codex default.
@@ -111,6 +111,20 @@ case "$HARNESS" in
         # A shared Codex/Claude config may carry effort; never imply that
         # Cursor honors a separate flag it does not have.
         unset REVIEW_EFFORT
+        ;;
+    antigravity)
+        if [ "$REVIEW_ONLY" -eq 0 ]; then
+            echo 'Antigravity is review-only; pass --review-only.' >&2
+            exit 2
+        fi
+        REVIEW_MODEL="${REVIEW_MODEL:-gemini-4-neon}"
+        # A shared Codex/Claude config may carry an effort agy rejects (max),
+        # so only --effort counts. The default model gets the default effort.
+        REVIEW_EFFORT="$EFFORT_ARG"
+        if [ -z "$REVIEW_EFFORT" ] && [ "$REVIEW_MODEL" = gemini-4-neon ]; then
+            REVIEW_EFFORT=high
+        fi
+        [ -n "$REVIEW_EFFORT" ] || unset REVIEW_EFFORT
         ;;
 esac
 export REVIEW_MODEL REVIEW_EFFORT

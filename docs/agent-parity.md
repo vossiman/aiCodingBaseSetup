@@ -93,9 +93,10 @@ this change does not use private session sockets or wake unrelated sessions.
 ```bash
 ~/.claude/skills/review-by-harness/run.sh 123 /path/to/repo --harness claude --model opus --effort high --review-only
 ~/.claude/skills/review-by-harness/run.sh 123 /path/to/repo --harness codex --model gpt-6.2-sol --effort high --review-only
+~/.claude/skills/review-by-harness/run.sh 123 /path/to/repo --harness antigravity --model gemini-4-neon --effort high --review-only
 ```
 
-Explicit `--harness claude|codex|cursor` overrides caller-based selection.
+Explicit `--harness claude|codex|cursor|antigravity` overrides caller-based selection.
 Without `--caller`, the driver recognizes `CLAUDECODE` / `CODEX_THREAD_ID`;
 unknown callers retain the historical Codex default. Skill-driven runs explicitly pass `--harness`, `--model`, and `--effort`
 (Claude/Codex), regardless of caller. Unless explicitly overridden by the user,
@@ -106,7 +107,8 @@ CLI flags override machine `REVIEW_MODEL` and
 `.review-round/run.json` and the header. Cursor effort belongs in its model
 selector; `--effort` is rejected for Cursor. For older callers, environment
 settings override adapter defaults; a model override must be valid for
-the selected harness. Claude defaults to `opus`, Codex to `gpt-6.2-sol`, Cursor to `grok-4.7-high-fast`.
+the selected harness. Claude defaults to `opus`, Codex to `gpt-6.2-sol`, Cursor to `grok-4.7-high-fast`, Antigravity to `gemini-4-neon` at `high`.
+Antigravity reviews in `agy --mode plan` with file-reading tools only and is review-only: `--review-only` is required.
 
 Claude review exposes only Read/Glob/Grep, with MCP tools excluded and
 `dontAsk` permission mode. The driver verifies that review left the worktree
@@ -127,7 +129,8 @@ A session that coordinates more than one task follows the shared
 `dev-process-lite` skill unless the repo has `docs/DEV_PROCESS.md`, which
 wins. Routes name a model family per role; `routes.sh` resolves the newest
 installed model and blocks rather than substitute. Runs start from Claude,
-Codex or Cursor; OpenCode is not an entry harness. Tiers as resolved on
+Codex or Cursor; OpenCode is not an entry harness. A route may name harness
+`antigravity` with family `neon`, but not as an entry. Tiers as resolved on
 2026-11-22:
 
 | tier | Claude | Codex | Cursor |

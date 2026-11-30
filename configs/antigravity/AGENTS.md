@@ -146,8 +146,10 @@ best-effort layer, so do not treat a block as proof nothing else works.
   and `--effort`. Choose Codex at `high` effort unless the user chose
   otherwise, and resolve the id with
   `bash ~/.claude/skills/dev-process-lite/routes.sh claude reviewer`.
-  Antigravity is not a `routes.sh` entry. Fable and Astra require an explicit
-  user override. Verify findings against code.
+  Antigravity is not a `routes.sh` entry. The reviewer is another vendor
+  (Codex by default, or Claude), never Antigravity itself; other harnesses
+  can run Antigravity as a review-only reader. Fable and Astra require an
+  explicit user override. Verify findings against code.
 - `housekeep` archives completed docs and prunes dated completed TODO entries.
 - `wrapup` runs the end-of-session check. Use it only when the owner invokes `$wrapup`.
 - To start a project, copy `templates/project/` from

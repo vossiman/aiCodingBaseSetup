@@ -56,3 +56,8 @@ section() {
   grep -q 'REVIEW_MODEL="${REVIEW_MODEL:-gpt-6.2-sol}"' "$f"
   grep -q 'REVIEW_MODEL="${REVIEW_MODEL:-grok-4.7-high-fast}"' "$f"
 }
+
+@test "reviewer defaults: Antigravity adapter and run.sh default to the Neon family" {
+  grep -qF 'MODEL="${REVIEW_MODEL:-gemini-4-neon}"' "$BLUEPRINT_ROOT/skills/review-by-harness/harnesses/antigravity.sh"
+  grep -qF 'REVIEW_MODEL="${REVIEW_MODEL:-gemini-4-neon}"' "$BLUEPRINT_ROOT/skills/review-by-harness/run.sh"
+}
