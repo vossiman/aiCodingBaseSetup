@@ -8,6 +8,7 @@
       "read_file({{HOME}}/.config/gh)",
       "read_file({{HOME}}/.config/opencode/opencode.json)",
       "read_file({{HOME}}/.cursor/mcp.json)",
+      "read_file({{HOME}}/.gemini/antigravity-cli/antigravity-oauth-token)",
       "read_file({{HOME}}/.gemini/config/mcp_config.json)",
       "read_file({{HOME}}/.netrc)",
       "read_file({{HOME}}/.pgpass)",

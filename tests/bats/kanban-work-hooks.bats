@@ -56,3 +56,71 @@ STUB
   [ "$status" -eq 0 ]
   [ "$(cat "$HOME/bytecode.log")" = 1 ]
 }
+
+@test "antigravity: the wrapper passes output through and keeps a neutral PreToolUse silent" {
+  run bash "$HOOK" antigravity SessionStart <<<'{}'
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"hookSpecificOutput":{"permissionDecision":"allow"}}' ]
+  printf '#!/bin/sh\nexit 0\n' > "$HOME/.local/bin/kanban-work"
+  run bash "$HOOK" antigravity PreToolUse <<<'{}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "antigravity: a broken or missing bridge never blocks a tool" {
+  printf '#!/bin/sh\necho "{\\"ok\\":false}"\nexit 1\n' > "$HOME/.local/bin/kanban-work"
+  run bash "$HOOK" antigravity PreToolUse <<<'{}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run bash "$HOOK" antigravity Stop <<<'{}'
+  [ "$status" -eq 0 ]
+  [ "$output" = '{}' ]
+  rm "$HOME/.local/bin/kanban-work"
+  run bash "$HOOK" antigravity PreToolUse <<<'{}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "antigravity: captured payloads through the real bridge" {
+  rm "$HOME/.local/bin/kanban-work"
+  ln -s "$BLUEPRINT_ROOT/bin/kanban-work" "$HOME/.local/bin/kanban-work"
+  export XDG_STATE_HOME="$HOME/state" AICODINGSETUP_SKIP_NETWORK=1
+  unset KANBAN_URL
+  local f="$BLUEPRINT_ROOT/tests/fixtures/antigravity/kanban-hooks.jsonl" event
+  pick() { jq -c --arg e "$1" 'select(.hookEventName == $e and (.conversationId | startswith("ca43")))' "$f" | head -1; }
+  run bash "$HOOK" antigravity SessionStart <<<"$(pick SessionStart)"
+  jq -e '.injectSteps[0].systemMessage.systemMessage | test("^Kanban work handle: [0-9a-f-]{36}$")' <<<"$output"
+  run bash "$HOOK" antigravity PreToolUse <<<"$(pick PreToolUse)"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  for event in PreInvocation PostToolUse Stop; do
+    run bash "$HOOK" antigravity "$event" <<<"$(pick "$event")"
+    [ "$status" -eq 0 ]
+    [ "$output" = '{}' ]
+  done
+}
+
+@test "Antigravity config routes lifecycle events through the shared wrapper" {
+  jq -e '."aicoding-kanban" as $k
+    | ($k | keys == ["PostToolUse","PreInvocation","PreToolUse","SessionStart","Stop"])
+    and all($k | to_entries[]; . as $e
+      | [$e.value[] | .command // .hooks[].command] | all(contains("kanban-work-hook.sh\" antigravity \($e.key)")))' \
+    "$BLUEPRINT_ROOT/configs/antigravity/hooks.json"
+}
+
+@test "Antigravity: the guard sorts before the kanban hook, so a denied call reaches no bridge" {
+  # agy runs named groups in name order and stops at the first deny (1.5.20).
+  jq -e '(keys_unsorted | index("aicoding-guard")) < (keys_unsorted | index("aicoding-kanban"))
+    and ([keys[]] | index("aicoding-guard")) < ([keys[]] | index("aicoding-kanban"))' \
+    "$BLUEPRINT_ROOT/configs/antigravity/hooks.json"
+}
+
+@test "antigravity: an oversized prompt and tool arguments still reach the bridge" {
+  jq -nc '{hookEventName:"Stop",conversationId:"c",cwd:"/w",fullyIdle:true,lastUserInput:("x" * 300000),
+    toolCall:{id:"i",name:"call_mcp_tool",args:{ServerName:"kanban",ToolName:"claim_ticket",Arguments:{b:("y" * 300000)}}}}' > "$HOME/big.json"
+  run bash "$HOOK" antigravity Stop < "$HOME/big.json"
+  [ "$status" -eq 0 ]
+  [ "$(wc -c < "$HOME/stdin.log")" -lt 1000 ]
+  jq -e '.fullyIdle == true and .conversationId == "c" and (has("lastUserInput") | not)
+    and .toolCall == {id:"i",name:"call_mcp_tool",args:{ServerName:"kanban",ToolName:"claim_ticket"}}' "$HOME/stdin.log"
+}

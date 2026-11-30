@@ -13,7 +13,7 @@
 # deliberately not used here; they would eat digests and ids a resumed
 # session needs, and their hits carry no key name to rotate.
 #
-# SQLite stores (cursor store.db, opencode.db) go through lib/redact-sqlite.py:
+# SQLite stores (cursor store.db, opencode.db, agy conversations) go through lib/redact-sqlite.py:
 # one transaction, secure_delete, WAL checkpointed. Spec:
 # docs/superpowers/specs/2026-09-07-redact-sessions-sqlite-design.md
 #
@@ -66,7 +66,15 @@ PAIRS=""
 #            content instead.
 #   sqlite   hand the file to lib/redact-sqlite.py, which rewrites the store
 #            in one transaction and checkpoints its WAL. Cursor's store.db
-#            (content-addressed blobs) and OpenCode's opencode.db.
+#            (content-addressed blobs), OpenCode's opencode.db and agy's
+#            conversation databases.
+#   protobuf same-length rewrite renamed over the original, for a binary file
+#            whose length prefixes a longer marker would break.
+# agy 1.5.20 (strace, 2026-11-30) reopens its JSONL by path for every append,
+# writes output.txt and task logs whole, and renames messages and its summary
+# .pb into place, so replacing the file by rename is safe for all of them.
+#   whole    written like rename, but always read in full: the writer edits or
+#            rewrites the file, so a clean prefix proves nothing.
 # A root may also be a single file (empty glob): the prompt histories both
 # CLIs append to. Those are rewritten in place, which is safe for a writer
 # that appends by path and for one that holds the file with O_APPEND alike.
@@ -82,7 +90,13 @@ ROOTS=(
   "$HOME/.cursor/chats|store.db|sqlite"
   "$HOME/.cursor/acp-sessions|store.db|sqlite"
   "$HOME/.gemini/antigravity-cli/brain|*.jsonl|rename"
-  "$HOME/.gemini/antigravity-cli/brain|output.txt|rename"
+  "$HOME/.gemini/antigravity-cli/brain|output.txt|whole"
+  "$HOME/.gemini/antigravity-cli/brain|task-*.log|whole"
+  "$HOME/.gemini/antigravity-cli/brain|*.json|whole"
+  "$HOME/.gemini/antigravity-cli/brain|*.md|whole"
+  "$HOME/.gemini/antigravity-cli/conversations|*.db|sqlite"
+  "$HOME/.gemini/antigravity-cli/conversation_summaries.db||sqlite"
+  "$HOME/.gemini/antigravity-cli/jetbox_summaries_proto.pb||protobuf"
   "$HOME/.gemini/antigravity-cli/history.jsonl||inplace"
   "$HOME/.local/share/opencode/opencode.db||sqlite"
 )
@@ -116,12 +130,14 @@ session_of() {
     */subagents/*) basename "$(dirname "$(dirname "$1")")" ;;
     */agent-transcripts/*) basename "$(dirname "$1")" ;;
     */store.db) basename "$(dirname "$1")" ;;
+    */antigravity-cli/brain/*) b="${1#*/antigravity-cli/brain/}"; printf '%s' "${b%%/*}" ;;
+    */antigravity-cli/conversations/*) printf '%s' "${b%.db}" ;;
     *) printf '%s' "${b%.jsonl}" ;;
   esac
 }
 
 # Bump whenever the set of scrubbed columns or stores grows: it makes every store a candidate once.
-SWEEP_VERSION=2
+SWEEP_VERSION=3
 # Same salt file secrets-check uses, created the same way when absent.
 SALT_FILE="${AICODING_FP_SALT_FILE:-$HOME/.local/state/aicoding/secrets-check.salt}"
 fingerprint_rules() {
@@ -203,6 +219,7 @@ anchor() {
 
 offset_save() {
   local f="$1" ino="$2" off="$3" a
+  [ "$(write_mode_for "$f")" != whole ] || return 0
   [ -n "$OFFSETS" ] && [ "$off" -gt 0 ] || return 0
   a="$(anchor "$f" "$off")"
   OFF["$f"]="$ino $off $a"
@@ -212,6 +229,7 @@ offset_save() {
 # offset_start <file> <inode> <size>: where checking may resume, else 0.
 offset_start() {
   local rec="${OFF[$1]:-}" ino off anc
+  [ "$(write_mode_for "$1")" != whole ] || { echo 0; return; }
   [ -n "$rec" ] || { echo 0; return; }
   read -r ino off anc <<< "$rec"
   if [ "$ino" = "$2" ] && [ "$off" -le "$3" ] && [ "$(anchor "$1" "$off")" = "$anc" ]; then
@@ -277,19 +295,20 @@ _swap() {
   return 0
 }
 
-# scrub_sqlite <db>: 0 clean or rewritten, 1 defer (python3 missing, busy,
+# scrub_sqlite <file> [protobuf]: 0 clean or rewritten, 1 defer (python3 missing, busy,
 # unknown store, helper failed, checkpoint incomplete). The helper gets the
 # pairs on stdin and reports "hit KEY N [session=ID]" lines; it never sees
 # the secrets file. Runs under the state lock like _swap, so two containers
 # cannot rewrite the same store at once; SQLite's own lock covers the harness.
 scrub_sqlite() {
-  local f="$1" out rc=0 sess line key n sid
+  local f="$1" out rc=0 sess line key n sid flag=()
+  [ "${2:-}" = protobuf ] && flag=(--protobuf)
   if ! command -v "$PY" >/dev/null 2>&1; then
     [ -n "${_py_warned:-}" ] || { log "python3 missing: sqlite stores deferred"; _py_warned=1; }
     return 1
   fi
   local err; err="$(mktemp)" || return 1
-  out="$(printf '%s\n' "$PAIRS" | locked "$PY" "$HELPER" "$f" 2>"$err")" || rc=$?
+  out="$(printf '%s\n' "$PAIRS" | locked "$PY" "$HELPER" "${flag[@]}" "$f" 2>"$err")" || rc=$?
   local reason; reason="$(tail -n 1 "$err" 2>/dev/null)"; rm -f "$err"
   case $rc in
     0) ;;
@@ -318,7 +337,10 @@ scrub_one() {
   local f="$1" attempt tmp tsize before after sig1 sess key n prev ino size start chunk
   [ -n "$RULES" ] || return 0
   [ -f "$f" ] && [ -r "$f" ] && [ -w "$f" ] || return 1
-  if [ "$(write_mode_for "$f")" = sqlite ]; then scrub_sqlite "$f"; return; fi
+  case "$(write_mode_for "$f")" in
+    sqlite) scrub_sqlite "$f"; return ;;
+    protobuf) scrub_sqlite "$f" protobuf; return ;;
+  esac
   read -r ino size < <(stat -c '%i %s' "$f") || return 1
   start="$(offset_start "$f" "$ino" "$size")"
   [ "$start" -gt 0 ] && [ "$start" -eq "$size" ] && return 0

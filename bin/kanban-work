@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 
 from lib.kanban_work import BridgeError, EventIngestor, LifecycleQueue, Store  # noqa: E402
 from lib.kanban_work.adapters import (  # noqa: E402
+    adapt_antigravity,
     adapt_claude_codex,
     adapt_cursor,
     adapt_opencode,
@@ -81,9 +82,12 @@ def main():
                 result = adapt_cursor(sys.argv[5], read_payload())
             elif sys.argv[3] == "opencode":
                 result = adapt_opencode(sys.argv[5], read_payload())
+            elif sys.argv[3] == "antigravity":
+                result = adapt_antigravity(sys.argv[5], read_payload())
             else:
                 result = adapt_claude_codex(sys.argv[3], sys.argv[5], read_payload())
-            emit_hook(result.output)
+            if result.output is not None:
+                emit_hook(result.output)
             spawn_mode("drain", "2000")
             return 0
         elif len(sys.argv) == 4 and sys.argv[1] == "hook":

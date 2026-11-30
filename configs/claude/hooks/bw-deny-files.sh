@@ -36,7 +36,9 @@ DENY_BASENAMES=(
   '*.pfx'
   '.netrc'
   '.pgpass'
-  # agy's Google login where no keyring exists (every container).
+  # agy's Google login where no keyring exists (every container). 1.5.20 opens
+  # antigravity-oauth-token; the binary also names the jetski file.
+  'antigravity-oauth-token*'
   'jetski-standalone-oauth-token*'
 )
 

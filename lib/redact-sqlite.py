@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """redact-sqlite: rewrite secrets-file values inside a SQLite session store.
 
-Usage: redact-sqlite.py DB      rules on stdin, one "HEX(PATTERN) MARKER" per line
+Usage: redact-sqlite.py [--protobuf] FILE
+       rules on stdin, one "HEX(PATTERN) MARKER" per line
 
-Called by bin/redact-sessions for roots in `sqlite` write mode. Spec:
+Called by bin/redact-sessions for roots in `sqlite` write mode, and with
+--protobuf for a bare protobuf file. Spec:
 docs/superpowers/specs/2026-09-07-redact-sessions-sqlite-design.md.
 
-Two store kinds, detected from the schema:
+Three store kinds, detected from the schema:
   cursor    blobs(id, data) + meta: content-addressed, id == sha256(data),
             tree nodes reference children by raw digest. Changed blobs are
             rehashed and every ancestor is patched up to the root pointer.
@@ -21,6 +23,11 @@ Two store kinds, detected from the schema:
             and a migrated database holding both gets both scrubbed. The v2
             `blob` table is binary and content-addressed (blob_ref points at
             its hash), so it is not rewritten.
+  agy       conversations/*.db (steps + gen_metadata + trajectory_meta) and
+            conversation_summaries.db. The blobs are uncompressed protobuf
+            (measured on 1.5.20), so every text and blob column gets a
+            same-length marker. Rows with a step_format other than 0 are
+            scanned too, but reported, because their encoding is unknown.
 
 Stdout: "hit KEY N [session=ID]", "skipped-table T", "checkpoint-incomplete".
 Exit: 0 ok, 1 failure, 4 busy, 5 unrecognised store or unresolvable root.
@@ -31,6 +38,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 from collections import Counter
 
 EXIT_BUSY, EXIT_SCHEMA = 4, 5
@@ -82,6 +90,8 @@ OPENCODE_V2 = [
     ("instruction_state", "current_values", "session_id"),
     ("instruction_blob", "value", None),
 ]
+AGY_TABLES = {"steps", "gen_metadata", "trajectory_meta"}
+AGY_SUMMARY_TABLES = {"conversation_summaries"}
 OPENCODE_V1_TABLES = {"message", "part"}
 OPENCODE_V2_TABLES = {"session_part", "session_v2"}
 
@@ -180,6 +190,62 @@ def scrub_opencode(conn, rules, out):
                 out.append("hit %s %d session=%s" % (k, n, sid))
 
 
+def scrub_agy(conn, rules, out):
+    for table in sorted(tables(conn)):
+        if table.startswith("sqlite_"):
+            continue
+        for _, col, decl, *_ in conn.execute('pragma table_info("%s")' % table).fetchall():
+            if decl.lower() not in ("blob", "text"):
+                continue
+            where = " or ".join('instr(cast("%s" as blob), ?) > 0' % col for _ in rules)
+            rows = conn.execute(
+                'select rowid, typeof("%s"), cast("%s" as blob) from "%s" where %s' % (col, col, table, where),
+                [p for p, _ in rules],
+            ).fetchall()
+            for rowid, kind, data in rows:
+                hits = Counter()
+                new = apply_rules(data, rules, hits, same_length=True)
+                if not hits:
+                    continue
+                conn.execute(
+                    'update "%s" set "%s" = cast(? as %s) where rowid = ?' % (table, col, kind), (new, rowid)
+                )
+                for k, n in hits.items():
+                    out.append("hit %s %d" % (k, n))
+    if "steps" in tables(conn) and "step_format" in columns(conn, "steps"):
+        if conn.execute("select 1 from steps where step_format <> 0 limit 1").fetchone():
+            out.append("skipped-table steps(step_format)")
+
+
+def scrub_protobuf_file(path, rules, out):
+    """Same-length rewrite, renamed over the original. Returns an exit code."""
+    def signature():
+        st = os.stat(path)
+        return st.st_ino, st.st_size, st.st_mtime_ns
+
+    before = signature()
+    with open(path, "rb") as f:
+        data = f.read()
+    hits = Counter()
+    new = apply_rules(data, rules, hits, same_length=True)
+    if not hits:
+        return 0
+    fd, tmp = tempfile.mkstemp(prefix=".redact-sessions.", dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(new)
+        os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+        if signature() != before:
+            return EXIT_BUSY
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    for k, n in hits.items():
+        out.append("hit %s %d" % (k, n))
+    return 0
+
+
 def decode_meta(value):
     """meta.value is hex-encoded JSON (measured); accept plain JSON too.
     Returns (json_text, is_hex, dict) or raises LookupError."""
@@ -247,15 +313,27 @@ def scrub_cursor(conn, rules, out):
 
 
 def main():
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    protobuf = args[:1] == ["--protobuf"]
+    if protobuf:
+        args = args[1:]
+    if len(args) != 1:
         print(__doc__, file=sys.stderr)
         return 2
-    db = sys.argv[1]
+    db = args[0]
     rules = read_rules(sys.stdin)
     if not rules:
         return 0
-    busy_ms = int(os.environ.get("REDACT_SQLITE_BUSY_MS", "5000"))
     out = []
+    if protobuf:
+        try:
+            rc = scrub_protobuf_file(db, rules, out)
+        except OSError as e:
+            print("redact-sqlite: %s" % type(e).__name__, file=sys.stderr)
+            return 1
+        sys.stdout.write("".join(l + "\n" for l in out))
+        return rc
+    busy_ms = int(os.environ.get("REDACT_SQLITE_BUSY_MS", "5000"))
     conn = sqlite3.connect(db, timeout=busy_ms / 1000, isolation_level=None)
     try:
         conn.execute("pragma secure_delete = on")
@@ -264,6 +342,8 @@ def main():
             scrub = scrub_cursor
         elif OPENCODE_V1_TABLES <= present or OPENCODE_V2_TABLES <= present:
             scrub = scrub_opencode
+        elif AGY_TABLES <= present or AGY_SUMMARY_TABLES <= present:
+            scrub = scrub_agy
         else:
             return EXIT_SCHEMA
         conn.execute("begin immediate")
