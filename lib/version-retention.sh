@@ -174,6 +174,18 @@ _aicoding_retention_stat() {
   [ -n "$_stat_state" ] && [[ "$_stat_start" =~ ^[0-9]+$ ]]
 }
 
+# Set _start_epoch to a process's start (clock ticks since boot) in epoch
+# seconds; 1 when it cannot be determined.
+_aicoding_retention_start_epoch() {
+  local ticks=$1 up= hz
+  [[ "$ticks" =~ ^[0-9]{1,15}$ ]] || return 1
+  { read -r up _ < "$proc/uptime"; } 2>/dev/null || return 1
+  up=${up%%.*}
+  hz=$(getconf CLK_TCK 2>/dev/null) || return 1
+  [[ "$up" =~ ^[0-9]{1,12}$ && "$hz" =~ ^[1-9][0-9]{0,5}$ ]] || return 1
+  _start_epoch=$(($(date +%s) - up + ticks / hz)) && [ "$_start_epoch" -gt 0 ]
+}
+
 # Batched status, find (exe, cwd, fd) and maps passes over the user's processes.
 # Returns 1 when the scan is incomplete or an uninspectable process is relevant.
 _aicoding_retention_scan_proc() {
@@ -185,7 +197,7 @@ _aicoding_retention_scan_proc() {
   local path target arg m c q i comm hit depth st_ended=0 fd_ended=0 map_ended=0 rc=0 _belongs _belongs_known
   local -a status_files=() mine=() starts=() maps=() args=() managed=()
   local -A ppid=() pstate=() pstart=() pname=() is_mine=() bad=() seen_exe=() seen_cwd=() exe_of=()
-  local _stat_state _stat_start
+  local _stat_state _stat_start _start_epoch
   local -A belongs=() known=() inspected=() warned=()
   for m in "$AICODING_DATA_DIR" "$data" "$HOME/.local/bin" "$(readlink -e -- "$HOME/.local/bin" 2>/dev/null)"; do
     [ -n "$m" ] || continue
@@ -330,7 +342,13 @@ _aicoding_retention_scan_proc() {
     for c in ${belongs[$p]}; do
       [ -z "${held_comp[$p/$c]:-}" ] || continue
       case " ${known[$p]} " in *" $c "*) continue ;; esac
-      keep_comp[$c]=1
+      # The process cannot run a release that was already unused when it
+      # started, so only stamps from before the earliest start survive.
+      if ! _aicoding_retention_start_epoch "${pstart[$p]:-}"; then
+        keep_comp[$c]=1
+      elif [ -z "${hold_since[$c]:-}" ] || [ "$_start_epoch" -lt "${hold_since[$c]}" ]; then
+        hold_since[$c]=$_start_epoch
+      fi
       [ -n "${comp_known[$c]:-}" ] && [ -z "${warned[$p/$c]:-}" ] || continue
       warned[$p/$c]=1
       comm=${pname[$p]:-?}
@@ -730,7 +748,7 @@ _aicoding_retention_main() {
     return 0
   fi
 
-  local -A used=() keep_comp=() comp_known=() held=() held_comp=() launcher_comp=() comm_comp=()
+  local -A used=() keep_comp=() comp_known=() held=() held_comp=() launcher_comp=() comm_comp=() hold_since=()
   local -a comps=() mounts=() data_prefixes=()
   local entry comp link lock fd _work m
   _work=$(mktemp -d) || return 0
@@ -805,7 +823,7 @@ _aicoding_retention_main() {
     fi
     for dir in "$_vroot/$comp"/.aicoding-retired.*; do
       [ -d "$dir" ] && [ ! -L "$dir" ] || continue
-      if [ -n "${keep_comp[$comp]:-}" ]; then continue; fi
+      if [ -n "${keep_comp[$comp]:-}${hold_since[$comp]:-}" ]; then continue; fi
       # A fresh table: a bind mount may have appeared since the first read.
       if ! _aicoding_retention_read_mounts; then
         _aicoding_retention_warn "cannot read the mount table; leftover $dir kept"
@@ -854,6 +872,16 @@ _aicoding_retention_main() {
       first=
       if [ -f "$stamp" ] && [ ! -L "$stamp" ]; then
         first=$(stat -c %Y -- "$stamp" 2>/dev/null) || first=
+      fi
+      # An unknown-release process blocks removal this run. Stamps from at least
+      # an hour (clock-step margin) before it started stay; others go.
+      if [ -n "${hold_since[$comp]:-}" ]; then
+        if ! [[ "$first" =~ ^[0-9]+$ ]] || [ "$((first + 3600))" -gt "${hold_since[$comp]}" ]; then
+          [ "$mode" != remove ] || _aicoding_retention_stamp_drop "$stamp" "$comp/$name" || true
+        else
+          _aicoding_retention_say "$comp/$name unused since $(_aicoding_retention_date "$first"); not removed while a process may use $comp"
+        fi
+        continue
       fi
       # No stamp, or one from the future: the window starts now.
       if ! [[ "$first" =~ ^[0-9]+$ ]] || [ "$first" -gt "$now" ]; then

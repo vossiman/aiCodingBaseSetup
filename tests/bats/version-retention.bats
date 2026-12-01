@@ -675,6 +675,107 @@ launcher() {
   [ ! -e "$D/versions/claude/1.0.0" ]
 }
 
+# A fake unknown-release codex process that started AGE seconds ago.
+sandboxed_codex() {
+  FAKE_START=$(( (1000000 - $2) * $(getconf CLK_TCK) )) \
+    fakeproc "$1" "$UID" bwrap bwrap --argv "$D/current/codex/bin/tool"
+  inspectable "$1"
+  printf '1000000.00 1.00\n' > "$TEST_ROOT/proc/uptime"
+}
+
+stamp_age() {
+  mkdir -p "$AICODING_STATE_DIR/retention/$1"
+  touch -d "@$(( $(date +%s) - $3 ))" "$AICODING_STATE_DIR/retention/$1/$2"
+}
+
+codex_tree() {
+  mkver codex 1.0.0; mkver codex 1.1.0; mkver codex 1.2.0; mkver codex 1.3.0
+  point current codex ../versions/codex/1.3.0
+  S="$AICODING_STATE_DIR/retention/codex"
+  export AICODING_RETENTION_GRACE=604800
+}
+
+@test "a recurring unknown-release process does not restart the window of versions unused before it started" {
+  codex_tree
+  stamp_age codex 1.0.0 $((6 * 86400))
+  stamp_age codex 1.1.0 $((8 * 86400))
+  stamp_age codex 1.2.0 1800
+  local before
+  before=$(stat -c %Y "$S/1.0.0")
+  sandboxed_codex 4901 600
+  run aicoding_version_retention
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"process 4901 (bwrap) runs codex from a release it does not hold open; keeping every codex version"* ]]
+  # Nothing is removed while it runs, not even a version past its window.
+  [ -d "$D/versions/codex/1.0.0" ]
+  [ -d "$D/versions/codex/1.1.0" ]
+  [[ "$output" == *"codex/1.1.0 unused since"*"not removed while a process may use codex"* ]]
+  [ "$(stat -c %Y "$S/1.0.0")" = "$before" ]
+  # Stamped too close to the start to be sure.
+  [ ! -e "$S/1.2.0" ]
+  # The next weekly run, with 1.0.0 now past its window, then a clean run.
+  stamp_age codex 1.0.0 $((13 * 86400))
+  sandboxed_codex 4901 600
+  run aicoding_version_retention
+  [ -d "$D/versions/codex/1.0.0" ]
+  rm -rf "$TEST_ROOT/proc/4901"
+  fakeproc 4908 "$UID" ssh-agent /usr/bin/ssh-agent -D
+  run aicoding_version_retention
+  [ ! -e "$D/versions/codex/1.0.0" ]
+  [ ! -e "$D/versions/codex/1.1.0" ]
+  [ -d "$D/versions/codex/1.2.0" ]
+}
+
+@test "an unknown-release process older than the stamp restarts the window; the earliest start counts" {
+  codex_tree
+  stamp_age codex 1.0.0 $((6 * 86400))
+  sandboxed_codex 4902 600
+  sandboxed_codex 4903 $((7 * 86400))
+  run aicoding_version_retention
+  [ "$status" -eq 0 ]
+  [ ! -e "$S/1.0.0" ]
+  [ ! -e "$S/1.1.0" ]
+}
+
+@test "an unknown-release process with an undeterminable start time restarts every window" {
+  codex_tree
+  stamp_age codex 1.0.0 $((6 * 86400))
+  sandboxed_codex 4904 600
+  rm "$TEST_ROOT/proc/uptime"
+  run aicoding_version_retention
+  [ ! -e "$S/1.0.0" ]
+  [ -d "$D/versions/codex/1.0.0" ]
+}
+
+@test "an unknown-release process still restarts the window of used and leased versions" {
+  codex_tree
+  stamp_age codex 1.0.0 $((6 * 86400))
+  stamp_age codex 1.1.0 $((6 * 86400))
+  stamp_age codex 1.2.0 $((6 * 86400))
+  sandboxed_codex 4905 600
+  fakeproc 4906 "$UID" node node "$D/versions/codex/1.0.0/bin/tool"
+  inspectable 4906
+  ( exec 8<"$D/versions/codex/1.1.0"; flock -s 8; exec sleep "$HELPER_SLEEP" ) &
+  HELPERS+=("$!")
+  sleep 0.2
+  run aicoding_version_retention
+  [ ! -e "$S/1.0.0" ]
+  [ ! -e "$S/1.1.0" ]
+  [ -e "$S/1.2.0" ]
+}
+
+@test "preview with an unknown-release process changes no stamp" {
+  codex_tree
+  stamp_age codex 1.0.0 $((8 * 86400))
+  stamp_age codex 1.1.0 60
+  sandboxed_codex 4907 600
+  export AICODING_RETENTION=preview
+  run aicoding_version_retention
+  [ -e "$S/1.0.0" ]
+  [ -e "$S/1.1.0" ]
+  [[ "$output" != *"would remove codex/1.0.0"* ]]
+}
+
 @test "a process whose command line names a component but holds none of it keeps the component" {
   mkver pi 1.0.0; mkver pi 1.1.0
   point current pi ../versions/pi/1.1.0
