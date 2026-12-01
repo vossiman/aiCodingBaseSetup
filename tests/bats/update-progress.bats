@@ -115,6 +115,21 @@ SCRIPT
   [ "$status" -eq 0 ]
 }
 
+@test "a stop signal the ticker loses does not hang the operation" {
+  run timeout 10 bash -c '
+    . "$BLUEPRINT_ROOT/lib/update-progress.sh"
+    AICODING_PROGRESS_INTERVAL=30
+    # Drop the first stop signal, as a ticker that was just forked does.
+    kill() {
+      if [ "$1" != -0 ] && [ ! -e "$TMP/dropped" ]; then : > "$TMP/dropped"; return 0; fi
+      builtin kill "$@"
+    }
+    aicoding_progress_run "fixture: quick" true 2>/dev/null
+  '
+  [ "$status" -eq 0 ]
+  [ -e "$TMP/dropped" ]
+}
+
 @test "cancellation also stops commands supervised by nested timeout" {
   cat > "$TMP/operation.sh" <<'SCRIPT'
 sleep 2

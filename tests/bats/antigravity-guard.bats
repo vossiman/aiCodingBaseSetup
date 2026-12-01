@@ -50,6 +50,20 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
   guard view_file "{\"AbsolutePath\":\"$HOME/.config/./gh/hosts.yml\"}"; denied
 }
 
+@test "guard leaves MCP calls alone under both names and reads file URLs" {
+  guard call_mcp_tool '{"ServerName":"github","ToolName":"get_file","Arguments":{"path":"deploy/a.pem"}}'; neutral
+  guard mcp_github_get_file '{"path":"deploy/a.pem"}'; neutral
+  guard read_file '{"Path":"deploy/a.pem"}'; denied
+  guard read_url_content "{\"Url\":\"file://$HOME/.ssh/work\"}"; denied
+  guard write_file "{\"Path\":\"$TMP/ws/n.txt\",\"Content\":\"file:///var/tmp/a.pem\"}"; neutral
+  local u
+  for u in "file:///x/a.pem" "FILE:///x/a.pem" "file:/x/a.pem" "file://localhost/x/a.pem" "file:///x/a.pem?x=1" "file:///x/a.pem#f" "file:///x/a%2Epem"; do
+    guard read_url_content "{\"Url\":\"$u\"}"; denied
+  done
+  guard read_file '{"Path":"/x/a%2Fb#c.txt"}'; neutral
+  guard read_url_content '{"Url":"https://example.com/a.pem"}'; neutral
+}
+
 @test "every native deny list covers agy's MCP config and login token" {
   local c="$BLUEPRINT_ROOT/configs"
   jq -e '.permissions.deny | contains(["Read(**/.gemini/config/mcp_config.json)", "Read(**/jetski-standalone-oauth-token*)", "Read(**/antigravity-oauth-token*)"])' "$c/cursor/cli-config.json"
@@ -66,6 +80,35 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
   _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out"
   jq -e '.mine.Stop[0].command == "true"' "$TMP/out"
   jq -e --arg h "$HOME" '."aicoding-guard" | (has("enabled") | not) and (.PreToolUse[0].hooks[0].command | contains($h))' "$TMP/out"
+}
+
+@test "sync refuses to merge into a hooks file agy would drop as a whole" {
+  export AICODING_BLUEPRINT_CLONE="$BLUEPRINT_ROOT" AICODING_STATE_DIR="$TMP/state"
+  . "$BLUEPRINT_ROOT/lib/blueprint-deploy.sh"
+  local dest="$HOME/.gemini/config/hooks.json" bad good rc
+  while IFS= read -r bad; do
+    echo "{\"mine\":$bad}" > "$dest"
+    rc=0; _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out" || rc=$?
+    [ "$rc" -eq 3 ] || { echo "accepted $bad"; false; }
+  done <<'EOF'
+{"Stop":[{"type":"nop","command":"true"}]}
+{"Stop":[{"type":"command"}]}
+{"Stop":[{"matcher":"*","hooks":[{"command":"true"}]}]}
+{"PreToolUse":[{"matcher":5,"hooks":[{"command":"true"}]}]}
+{"Stop":[{"command":"true","timeout":"5"}]}
+{"enabled":"no"}
+{"Stop":{"command":"true"}}
+[]
+EOF
+  while IFS= read -r good; do
+    echo "{\"mine\":$good}" > "$dest"
+    _managed_mixed "$dest" "$BLUEPRINT_ROOT/configs/antigravity/hooks.json" "$TMP/out" || { echo "refused $good"; false; }
+  done <<'EOF'
+{"enabled":false,"Stop":[{"type":"prompt","prompt":"x"},{"command":"true","foo":1}]}
+{"PreToolUse":[{"command":"true"}]}
+{"PreToolUse":[{"hooks":[{"command":"true"}]},{"matcher":"(","hooks":[]}]}
+{"Nonsense":{"a":1},"description":"x"}
+EOF
 }
 
 @test "agy Stop sweeps again after the quiet period" {

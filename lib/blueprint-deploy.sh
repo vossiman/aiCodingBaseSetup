@@ -561,8 +561,28 @@ _managed_mixed() {
     jq -s --argjson rules "$rules" --slurpfile dest "$dest" \
       "\$dest[0] as \$dest | $_MANAGED_JSON_MERGE" "$rendered" "$src" > "$out" || rc=3
   fi
+  if [[ "$rc" == 0 && "$rel" == .gemini/config/hooks.json ]]; then
+    _managed_agy_hooks_valid "$out" || rc=3
+  fi
   rm -f "$rendered"
   return "$rc"
+}
+
+# agy drops the whole hooks file, our guard included, over one entry with the
+# wrong shape, so a user's own group must not be merged into that silently.
+# The rules are what agy 1.5.20 kept and dropped (measured 2026-12-01).
+_managed_agy_hooks_valid() {
+  jq -e 'def opt(k; t): (has(k) | not) or (.[k] | type == t);
+    def handler: type == "object" and opt("timeout"; "number")
+      and (if (.type // "command") == "command" then .command | type == "string"
+           elif .type == "prompt" then .prompt | type == "string" else false end);
+    all(.[]; type == "object" and opt("enabled"; "boolean") and all(to_entries[];
+      if .key == "PreToolUse" or .key == "PostToolUse" then
+        (.value | type == "array") and all(.value[]; type == "object" and opt("matcher"; "string")
+          and opt("hooks"; "array") and all((.hooks // [])[]; handler))
+      elif IN(.key; "SessionStart", "PreInvocation", "PostInvocation", "Stop") then
+        (.value | type == "array") and all(.value[]; handler)
+      else true end))' "$1" >/dev/null 2>&1
 }
 
 # Write the content <dest> should have into <out>.
