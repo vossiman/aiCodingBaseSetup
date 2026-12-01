@@ -311,7 +311,6 @@ SAMPLE
   mapfile -t files < <(cd "$BLUEPRINT_ROOT" && git ls-files | grep -v '^tests/' | sort -u)
   for f in "${files[@]}"; do
     case "$f" in
-      lib/update-components.sh) continue ;;  # fixed in a parallel PR
       image/smoke-test.sh) continue ;;  # each check runs in a fresh bash -lc without pipefail
     esac
     [ -f "$BLUEPRINT_ROOT/$f" ] && [ ! -L "$BLUEPRINT_ROOT/$f" ] || continue

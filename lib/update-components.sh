@@ -524,7 +524,7 @@ aicoding_update_npm_component() {
     aicoding_result_record "$component" failed "$target" staged_version_mismatch
     return 1
   fi
-  if [ "$component" = codex ] && ! find "$stage/node_modules" -type f -name codex-code-mode-host -perm -u+x -print -quit 2>/dev/null | grep -q .; then
+  if [ "$component" = codex ] && [ -z "$(find "$stage/node_modules" -type f -name codex-code-mode-host -perm -u+x -print -quit 2>/dev/null)" ]; then
     rm -rf "$stage"
     aicoding_result_record "$component" failed "$target" codex_sidecar_missing
     return 1
@@ -535,7 +535,7 @@ aicoding_update_npm_component() {
     rm -rf "$stage"
     actual=$(_aicoding_version_from_command "$final/node_modules/.bin/$command_name") || true
     if [ "$actual" != "$target" ] \
-        || { [ "$component" = codex ] && ! find "$final/node_modules" -type f -name codex-code-mode-host -perm -u+x -print -quit 2>/dev/null | grep -q .; }; then
+        || { [ "$component" = codex ] && [ -z "$(find "$final/node_modules" -type f -name codex-code-mode-host -perm -u+x -print -quit 2>/dev/null)" ]; }; then
       aicoding_result_record "$component" failed "$target" existing_release_invalid
       return 1
     fi
