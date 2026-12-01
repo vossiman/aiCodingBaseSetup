@@ -29,6 +29,7 @@
 #   deferred  files skipped this sweep (quiet period, swap refused twice)
 #   stamp     mtime watermark for --sweep
 #   rules.fp.<host>  salted digest of the rule set and roots the stamp was taken under
+#   rescan.<host>    files a cut-off full rescan has already handled
 #   offsets.<host>   per file: how many leading bytes are known clean (below)
 #   sweep.lock       held by the one sweep that may run at a time, host-wide
 #   sweep.again      a sweep that found the lock busy asks the holder to rerun
@@ -109,7 +110,7 @@ write_mode_for() {
     root="${entry%%|*}"; pat="${entry#*|}"; pat="${pat%%|*}"
     case "$1" in "$root"|"$root"/*) ;; *) continue ;; esac
     # shellcheck disable=SC2254
-    case "$(basename "$1")" in ${pat:-*}) printf '%s' "${entry##*|}"; return 0 ;; esac
+    case "${1##*/}" in ${pat:-*}) printf '%s' "${entry##*|}"; return 0 ;; esac
   done
   printf 'rename'
 }
@@ -403,25 +404,26 @@ scrub_one() {
   return 1
 }
 
-# candidates: files newer than the stamp under every root, plus the deferred
+# candidates [full]: files newer than the stamp (full: all files) under every root, plus the deferred
 # set. One absolute path per line; the caller deduplicates. A WAL-mode
 # database commits into its -wal sibling and the main file's mtime moves only
 # at checkpoint, so a -wal newer than the stamp also makes its database a
 # candidate (the -wal itself is never a candidate).
 candidates() {
-  local entry root pat
+  local entry root pat stamp="$STATE/stamp"
+  [ "${1:-}" = full ] && stamp=""
   for entry in "${ROOTS[@]}"; do
     root="${entry%%|*}"; pat="${entry#*|}"; pat="${pat%%|*}"
     if [ -f "$root" ]; then
-      if [ -e "$STATE/stamp" ]; then
-        { find "$root" -newer "$STATE/stamp" 2>/dev/null
-          [ -f "$root-wal" ] && [ "$root-wal" -nt "$STATE/stamp" ] && printf '%s\n' "$root"; }
+      if [ -e "$stamp" ]; then
+        { find "$root" -newer "$stamp" 2>/dev/null
+          [ -f "$root-wal" ] && [ "$root-wal" -nt "$stamp" ] && printf '%s\n' "$root"; }
       else printf '%s\n' "$root"; fi
       continue
     fi
     [ -n "$pat" ] && [ -d "$root" ] || continue
-    if [ -e "$STATE/stamp" ]; then
-      find "$root" -type f \( -name "$pat" -o -name "$pat-wal" \) -newer "$STATE/stamp" 2>/dev/null | sed 's/-wal$//'
+    if [ -e "$stamp" ]; then
+      find "$root" -type f \( -name "$pat" -o -name "$pat-wal" \) -newer "$stamp" 2>/dev/null | sed 's/-wal$//'
     else
       find "$root" -type f -name "$pat" 2>/dev/null
     fi
@@ -434,8 +436,26 @@ candidates() {
 # later (a WAL-mode writer touches only the -wal between checkpoints).
 newest_mtime() { { stat -c '%Y' "$1" "$1-wal" 2>/dev/null || echo 0; } | sort -n | tail -1; }
 
+# A full rescan can outlast the time its hook gets. Each file it handled is
+# recorded as "size inode mtime path" under the fingerprint it ran with, so the
+# next sweep goes on from there; a file changed since then no longer matches. A
+# store with a -wal is never recorded: its own signature does not show writes.
+declare -A RESCANNED=() SIG=()
+rescan_load() {
+  local line
+  RESCANNED=() SIG=()
+  if [ "$(head -n 1 "$STATE/rescan.$HOST" 2>/dev/null)" = "$FP" ]; then
+    while IFS= read -r line; do RESCANNED["$line"]=1; done < <(tail -n +2 "$STATE/rescan.$HOST")
+  else
+    printf '%s\n' "$FP" > "$STATE/rescan.$HOST"
+  fi
+  while IFS= read -r line; do
+    SIG["${line#* * * }"]="$line"
+  done < <(printf '%s\n' "$1" | tr '\n' '\0' | xargs -0 -r stat -c "%s %i %.9Y %n" -- 2>/dev/null)
+}
+
 sweep_pass() {
-  local start f age now inspected=0 done=0 deferred=0 list fp full=0 rebuild
+  local start f age now inspected=0 done=0 deferred=0 list fp full=0 rebuild resumed=0 note=""
   start="$(date +%s)"
   load_rules || exit 3
     # No secrets file means no rules: nothing to scrub, and the stamp must
@@ -450,18 +470,21 @@ sweep_pass() {
   # it is kept per host name because the salt differs per container.
   fp="$(fingerprint_rules)"
   if [ "$(cat "$STATE/rules.fp.$HOST" 2>/dev/null)" != "$fp" ]; then
-    rm -f "$STATE/stamp"
     full=1
     log "rules changed: full rescan (rule set or roots differ from the stamp)"
   fi
   FP="$fp"; offsets_load
-  list="$(candidates | sort -u)"
+  if [ "$full" = 1 ]; then list="$(candidates full | sort -u)"; rescan_load "$list"
+  else list="$(candidates | sort -u)"; fi
   # A sweep killed mid-run (hook timeout) leaves its deferred.next behind.
   find "$STATE" -maxdepth 1 -name 'deferred.next.*' -mmin +60 -delete 2>/dev/null
   : > "$STATE/deferred.next.$$"
   now="$(date +%s)"
   while IFS= read -r f; do
     [ -n "$f" ] && [ -f "$f" ] || continue
+    if [ "$full" = 1 ] && [ -n "${SIG[$f]:-}" ] && [ -n "${RESCANNED[${SIG[$f]}]:-}" ]; then
+      resumed=$(( resumed + 1 )); continue
+    fi
     inspected=$(( inspected + 1 ))
     age=$(( now - $(newest_mtime "$f") ))
     if [ "$age" -lt "$QUIET" ]; then
@@ -470,7 +493,11 @@ sweep_pass() {
     # A store written since the last sweep was deferred first (quiet period).
     rebuild="$full"
     case "$f" in *.db) grep -qxF -- "$f" "$STATE/deferred" 2>/dev/null && rebuild=1 ;; esac
-    if REDACT_SQLITE_REBUILD="$rebuild" scrub_one "$f"; then done=$(( done + 1 ))
+    if REDACT_SQLITE_REBUILD="$rebuild" scrub_one "$f"; then
+      done=$(( done + 1 ))
+      if [ "$full" = 1 ] && [ -n "${SIG[$f]:-}" ] && [ ! -e "$f-wal" ]; then
+        printf '%s\n' "${SIG[$f]}" >> "$STATE/rescan.$HOST"
+      fi
     else printf '%s\n' "$f" >> "$STATE/deferred.next.$$"; deferred=$(( deferred + 1 )); fi
   done <<< "$list"
   mv -f "$STATE/deferred.next.$$" "$STATE/deferred"
@@ -478,8 +505,10 @@ sweep_pass() {
   # written in the same second as this sweep started is seen next time.
   touch -d "@$(( start - 1 ))" "$STATE/stamp" 2>/dev/null || touch "$STATE/stamp"
   printf '%s\n' "$fp" > "$STATE/rules.fp.$HOST"
+  rm -f "$STATE/rescan.$HOST"
   offsets_compact
-  log "sweep inspected=$inspected done=$done deferred=$deferred container=$HOST"
+  [ "$resumed" -eq 0 ] || note=" resumed=$resumed"
+  log "sweep inspected=$inspected done=$done deferred=$deferred$note container=$HOST"
   return 0
 }
 
