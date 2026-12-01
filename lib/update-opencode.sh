@@ -53,7 +53,7 @@ _aicoding_opencode_target_cache_read() {
   now=$(date +%s)
   [ "$((now - mtime))" -lt "$AICODING_OPENCODE_TARGET_CACHE_TTL" ] || return 1
   IFS= read -r version < "$file" || [ -n "$version" ] || return 1
-  printf '%s\n' "$version" | grep -qE '^2\.[0-9]+\.[0-9]+$' || return 1
+  grep -qE '^2\.[0-9]+\.[0-9]+$' <<<"$version" || return 1
   printf '%s\n' "$version"
 }
 
@@ -158,7 +158,7 @@ aicoding_update_opencode() {
     printf 'opencode: release lookup failed, using the cached target %s from the last successful lookup\n' "$target" >&2
     # The cache can predate the active release (another state dir): never go backwards.
     active=$(jq -r '.components.opencode.successful_version // empty' "$AICODING_RESULTS_FILE" 2>/dev/null || true)
-    if printf '%s\n' "$active" | grep -qE '^2\.[0-9]+\.[0-9]+$' \
+    if grep -qE '^2\.[0-9]+\.[0-9]+$' <<<"$active" \
         && [ "$(printf '%s\n%s\n' "$target" "$active" | sort -V | tail -n1)" = "$active" ]; then
       target=$active
     fi

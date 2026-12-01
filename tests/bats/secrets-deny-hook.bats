@@ -1488,3 +1488,40 @@ $command
   denied
   [[ "$output" == *SG-PROTECTED-PATH* && "$output" != *DO_NOT_REFLECT* ]]
 }
+
+# `producer | grep -q` under pipefail failed on a real match once the producer
+# had more than a pipe buffer to write (SIGPIPE), so a denied pattern near the
+# start of a very long command slipped through. The padding goes through a
+# file because a single argument has a size limit.
+long_bash_hook() {  # long_bash_hook <command> [padding bytes]
+  { printf '%s\n' "$1"; head -c "${2:-300000}" /dev/zero | tr '\0' x | fold -w 100; } > "$TMPDIR/long.cmd"
+  hook "$(jq -nc --rawfile c "$TMPDIR/long.cmd" '{tool_name:"Bash",tool_input:{command:$c}}')"
+}
+
+# One case per predicate that used a pipe. The rule is asserted because the
+# env filter case is also caught, later, by SG-ENV-DUMP.
+@test "Bash: a denied command followed by 300 KB of padding is denied by the same rule" {
+  local rule cmd
+  while IFS=$'\t' read -r rule cmd; do
+    long_bash_hook "$cmd"
+    echo "case: $rule: $cmd"; echo "$output" | head -c 300
+    denied
+    [[ "$output" == *"$rule"* ]]
+  done <<'CASES'
+SG-PROCESS-CMDLINE	cat /proc/1234/cmdline
+SG-CREDENTIAL-COMMAND	gh auth token
+SG-CREDENTIAL-EXPANSION	echo $GH_TOKEN
+SG-ENV-FILTER	printenv | grep -i token
+CASES
+}
+
+# Less padding here: the heredoc parser walks the command line by line and
+# 300 KB takes it most of a minute. 90 KB is still past the pipe size.
+@test "Bash: a shell-fed heredoc is still recognised when padding follows it" {
+  long_bash_hook "$(printf "bash <<'EOF'\ngh auth token\nEOF")" 90000
+  denied
+  [[ "$output" == *SG-CREDENTIAL-COMMAND* ]]
+  # The same body fed to a non-shell stays prose and is allowed.
+  long_bash_hook "$(printf "cat <<'EOF'\ngh auth token\nEOF")" 90000
+  if denied; then false; fi
+}
