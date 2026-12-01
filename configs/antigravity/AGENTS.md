@@ -179,11 +179,12 @@ size:
 1. **Finish what you find.** A defect, gap or review finding in the repo you
    are working in is fixed in this session when it takes under about an
    hour. Do not file it, list it or offer it.
-2. **A leftover ticket names its reason** in the first line of its body: an
-   answer from the owner or a third party; an authorization or paid action;
-   another live session owns the files; or separate work of more than an
-   hour, with the estimate. Nits and wording never become tickets. A ticket
-   the owner asks for needs no reason.
+2. **A leftover ticket names its reason**, in the `reason` field of
+   `create_ticket` or else in the first line of its body: an answer from the
+   owner or a third party; an authorization or paid action; another live
+   session owns the files; or separate work of more than an hour, with the
+   estimate. Nits and wording never become tickets. A ticket the owner asks
+   for says so (`owner_requested`).
 3. **One open PR per session and repo.** Later work goes onto that branch
    until it merges, and several tickets may close in one PR. Docs, comments
    and renames that come up along the way ride along; they never get their

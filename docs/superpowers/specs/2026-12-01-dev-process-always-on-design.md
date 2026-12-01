@@ -1,7 +1,8 @@
 # Dev process: an always-on core and review tiers
 
-Date: 2026-12-01. Status: approved by the owner on 2026-12-01. Phase 1 ships
-in the PR that adds this file; phases 2 and 3 are planned.
+Date: 2026-12-01. Status: approved by the owner on 2026-12-01. Phase 1
+shipped in aiCodingBaseSetup#317. Phases 2 and 3 shipped on 2026-12-02,
+except the first measurement, which is due on 2026-12-22 (section 6).
 
 ## 1. Summary
 
@@ -331,23 +332,27 @@ Two tooling fixes for the 26 failed launches:
   `check.sh`, which has no board access. It moves to the kanban server in
   phase 2.
 
-## 6. Phases 2 and 3 (planned)
+## 6. Phases 2 and 3
 
 Text alone has a weak record: the finish-in-the-run rule has existed since
 2026-09-17 and was ignored inside invoked runs on 2026-12-01.
 
-1. **Ticket gate, in the kanban server.** `create_ticket` requires a `reason`
-   field: `planned`, `owner_requested`, or one of the four deferral reasons;
-   the "larger work" reason also needs an estimate above one hour. A
-   rejection answers with rule 1. Server-side covers every harness at once,
-   and the board then shows why each ticket exists.
+1. **Ticket gate, in the kanban server. Shipped** in vossiman/kanban#50.
+   `create_ticket` takes a `reason`: `planned`, `owner_requested`,
+   `owner_answer`, `authorization`, `foreign_session` or `larger_work`, the
+   last with `estimate_hours` above 1. The reason is enforced in the tool
+   but stays optional in its schema: a session that loaded the tool before
+   the field existed cannot pass it, and states the reason as the first line
+   of the body (`Deferred: ...`) instead. A call with neither is refused with
+   rule 1. The board shows the reason and can filter by it.
 2. **PR and merge gate, as a hook. Shipped** as
    `configs/claude/hooks/dev-process-gate.sh` for Claude Code, Codex, Cursor,
    OpenCode, Antigravity and pi. On PR creation: if this session already
    has an open PR in the repo, block and point at it, unless the new body
    has a `Separate PR:` line with the owner's reason. On merge: refuse when
    the tier is single or council and no review is recorded for the head or
-   an ancestor of it. The owner's waiver is written into the PR body.
+   an ancestor of it. The owner's waiver is written into the PR body. A repo
+   with its own `docs/DEV_PROCESS.md` is left alone.
    Limits: it does not check that commits after the reviewed one only fix
    findings. It sees `gh pr create`, `gh pr merge` and the T3 Code tools, not
    the GitHub API, the website or a command inside a script file. It rates a
@@ -361,7 +366,9 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
 3. **Repos opt in or out.** `"docs": "main"` where CI does not test docs and
    a push to `main` deploys nothing. `"merge": "ask"` where the owner wants to
    be asked. A repo whose own instructions still say "ask before merging"
-   stays opted out until that line is removed.
+   stays opted out until that line is removed. The owner had the line
+   removed from aiCodingBaseSetup (#318) and devMachine (#61) on 2026-12-01;
+   no repo has asked for docs straight to `main` yet.
 4. **Measure.** Shipped as `skills/dev-process-lite/metrics/metrics.py`,
    built from the audit's scripts. Its `README.md` has the definitions and the
    steps for the 2026-12-22 checkpoint:
