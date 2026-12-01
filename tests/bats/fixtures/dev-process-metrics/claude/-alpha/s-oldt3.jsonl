@@ -1,0 +1,2 @@
+{"type": "user", "timestamp": "2026-11-10T08:00:00.000Z", "sessionId": "s-oldt3", "cwd": "/home/u/local_dev/alpha", "entrypoint": "sdk-ts", "message": {"role": "user", "content": "first"}}
+{"type": "user", "timestamp": "2026-11-10T09:00:00.000Z", "sessionId": "s-oldt3", "cwd": "/home/u/local_dev/alpha", "entrypoint": "sdk-ts", "message": {"role": "user", "content": "second"}}

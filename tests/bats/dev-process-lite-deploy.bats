@@ -26,11 +26,13 @@ teardown() {
   local rel
   for rel in dev-process-lite/SKILL.md dev-process-lite/policy.md \
              dev-process-lite/detect.sh dev-process-lite/routes.sh \
-             dev-process-lite/routes.default.json assess-run/SKILL.md; do
+             dev-process-lite/routes.default.json assess-run/SKILL.md \
+             dev-process-lite/metrics/metrics.py dev-process-lite/metrics/README.md; do
     cmp -s "$BLUEPRINT_ROOT/skills/$rel" "$HOME/.claude/skills/$rel"
   done
   [ -x "$HOME/.claude/skills/dev-process-lite/detect.sh" ]
   [ -x "$HOME/.claude/skills/dev-process-lite/routes.sh" ]
+  [ -x "$HOME/.claude/skills/dev-process-lite/metrics/metrics.py" ]
 }
 
 @test "deploy: the deployed routes.sh finds its deployed default table" {
@@ -58,4 +60,14 @@ teardown() {
                <(ls "$be/.claude/skills" "$be/.agents/skills" | grep -v ':$' | grep -v '^$' | sort -u)
   [ "$status" -eq 0 ]
   [ -z "$output" ]
+}
+
+@test "deploy: the deployed metrics.py finds its deployed default table" {
+  mkdir -p "$TMPDIR/bin"
+  printf '#!/usr/bin/env bash\necho "[]"\n' > "$TMPDIR/bin/gh"
+  chmod +x "$TMPDIR/bin/gh"
+  PATH="$TMPDIR/bin:$PATH" run python3 "$HOME/.claude/skills/dev-process-lite/metrics/metrics.py" \
+    prs --since 2026-11-10 --until 2026-11-13
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .prs <<<"$output")" = "[]" ]
 }
