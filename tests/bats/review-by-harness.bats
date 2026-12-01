@@ -471,15 +471,21 @@ GH
   REVIEW_GH_REPO=owner/repo run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
   [ "$status" -eq 0 ]
   [ "$(grep -c . "$GH_LOG")" -ge 3 ]
-  [ "$(grep -c -- '--repo owner/repo' "$GH_LOG")" = "$(grep -c . "$GH_LOG")" ]
+  [ "$(grep -c -- '--repo github.com/owner/repo' "$GH_LOG")" = "$(grep -c . "$GH_LOG")" ]
+  : > "$GH_LOG"
+  REVIEW_GH_REPO=ghe.example.com/owner/repo run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 0 ]
+  [ "$(grep -c -- '--repo ghe.example.com/owner/repo' "$GH_LOG")" = "$(grep -c . "$GH_LOG")" ]
 }
 
-@test "a PR's own post-checkout hook does not run when a symlinked instruction file is restored" {
+@test "a PR's own git hooks do not run during a review or its cleanup" {
   git -C "$REPO" config core.hooksPath .githooks
   ( cd "$TMPDIR/seed"
     mkdir .githooks
-    printf '#!/bin/sh\ntouch "%s"\n' "$TMPDIR/hook-ran" > .githooks/post-checkout
-    chmod +x .githooks/post-checkout
+    for h in post-checkout post-index-change; do
+      printf '#!/bin/sh\necho %s >> "%s"\n' "$h" "$TMPDIR/hook-ran" > ".githooks/$h"
+      chmod +x ".githooks/$h"
+    done
     printf 'project rules\n' > CLAUDE.md; ln -s CLAUDE.md AGENTS.md
     git add .githooks CLAUDE.md AGENTS.md; git commit -qm hook )
   push_pr
@@ -487,6 +493,18 @@ GH
   [ "$status" -eq 0 ]
   [ -L "$WT/AGENTS.md" ]
   [ ! -e "$TMPDIR/hook-ran" ]
+  run "$SKILL/cleanup.sh" 1 "$REPO" --harness stub --discard
+  [ ! -e "$WT" ]
+  [ ! -e "$TMPDIR/hook-ran" ]
+}
+
+@test "a PR that un-ignores the scratch directory does not make a clean review fail" {
+  ( cd "$TMPDIR/seed"; printf '!/.review-round/\n!/.review-round/**\n' > .gitignore
+    git add .gitignore; git commit -qm unignore )
+  push_pr
+  run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'verified worktree unchanged'* ]]
 }
 
 @test "a review branch checked out in another worktree is not moved" {
@@ -517,27 +535,40 @@ GH
   [ ! -e "$WT/.review-round/fix-started" ]
 }
 
-@test "Cursor fix pass is refused when the PR changes agent configuration" {
+@test "Cursor fix pass is refused when the checkout has Cursor or Claude hook configuration" {
   cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/cursor.sh"
-  local cw="$REPO/.claude/worktrees/review-pr1-cursor" dir
+  local cw="$REPO/.claude/worktrees/review-pr1-cursor" path
   printf 'REVIEW_APPROVAL=--force\n' > "$TMPDIR/cfg.env"
-  for dir in .cursor sub/.Claude; do
+  for path in .cursor/hooks.json .Cursor/mcp.json .claude/settings.json .claude/settings.local.json; do
     ( cd "$TMPDIR/seed"
       git reset -q --hard origin/main; echo change >> src.txt
-      mkdir -p "$dir"; echo '{}' > "$dir/hooks.json"
-      git add -A; git commit -qm config )
+      mkdir -p "$(dirname "$path")"; echo '{}' > "$path"
+      git add -A -f; git commit -qm config )
     push_pr
     REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor
     [ "$status" -eq 1 ]
     [[ "$output" == *'refusing the Cursor fix pass'* ]]
-    [[ "$output" == *"$dir/hooks.json"* ]]
+    [[ "$output" == *"!!!   ${path%%/*}"* ]]
     [ ! -e "$cw/.review-round/review.md" ]
     REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor --review-only
     [ "$status" -eq 0 ]
   done
 }
 
-@test "Cursor fix pass still runs for a PR that leaves agent configuration alone" {
+@test "Cursor fix pass is refused for configuration the PR did not change" {
+  cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/cursor.sh"
+  printf 'REVIEW_APPROVAL=--force\n' > "$TMPDIR/cfg.env"
+  ( cd "$TMPDIR/seed"
+    git switch -q main; mkdir .cursor; echo '{}' > .cursor/hooks.json
+    git add .cursor; git commit -qm 'base has hooks'; git push -q origin main
+    git switch -q feat; git rebase -q main )
+  push_pr
+  REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'refusing the Cursor fix pass'* ]]
+}
+
+@test "Cursor fix pass still runs when the checkout has no such configuration" {
   cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/cursor.sh"
   printf 'REVIEW_APPROVAL=--force\n' > "$TMPDIR/cfg.env"
   REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor

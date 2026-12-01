@@ -36,6 +36,7 @@ teardown() {
   PATH="$TMPDIR/bin:$PATH" run bash "$BLUEPRINT_ROOT/skills/review-by-harness/harnesses/codex.sh" review "$TMPDIR/wt" abc123 "$TMPDIR/out"
   [ "$status" -eq 0 ]
   grep -qx -- '--ignore-user-config' "$TMPDIR/args"
+  grep -qx -- '--ignore-rules' "$TMPDIR/args"
   grep -qxF 'sandbox_mode="read-only"' "$TMPDIR/args"
   grep -qxF 'approval_policy="never"' "$TMPDIR/args"
   grep -qxF "projects={ \"$(cd "$TMPDIR/wt" && pwd -P)\" = { trust_level = \"untrusted\" } }" "$TMPDIR/args"
@@ -45,6 +46,7 @@ teardown() {
   PATH="$TMPDIR/bin:$PATH" run bash "$BLUEPRINT_ROOT/skills/review-by-harness/harnesses/codex.sh" fix "$TMPDIR/wt" "$TMPDIR/out"
   [ "$status" -eq 0 ]
   grep -qx -- '--ignore-user-config' "$TMPDIR/args"
+  grep -qx -- '--ignore-rules' "$TMPDIR/args"
   grep -qxF "projects={ \"$(cd "$TMPDIR/wt" && pwd -P)\" = { trust_level = \"untrusted\" } }" "$TMPDIR/args"
   grep -qx 'workspace-write' "$TMPDIR/args"
   if grep -qxF 'sandbox_mode="read-only"' "$TMPDIR/args"; then false; fi

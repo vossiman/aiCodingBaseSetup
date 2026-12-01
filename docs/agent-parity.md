@@ -140,7 +140,8 @@ Claude review exposes only Read/Glob/Grep, with MCP tools excluded and
 `dontAsk` permission mode. Codex review runs in a read-only sandbox, and both
 Codex passes ignore the user configuration and mark the worktree untrusted.
 Cursor review runs in a temporary workspace with a copy of the tracked files,
-and its fix pass is refused when the PR changes agent configuration. The
+and its fix pass is refused when the checkout has Cursor or Claude hook
+configuration. The driver turns git hooks off for the whole run. The
 driver verifies that review left the worktree unchanged, ignored files
 included, also before a fix pass. PR metadata is read from the repository
 behind `origin`. PR-controlled `.review-round` paths are refused before any report

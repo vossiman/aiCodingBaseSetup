@@ -21,8 +21,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # A worktree of a repository the user trusts inherits that trust, and with it
 # the PR's own .codex/ configuration (hooks, MCP servers). Mark the worktree
 # untrusted for this invocation only. --ignore-user-config also keeps the
-# user's MCP servers, sandbox mode and review model out; managed hooks stay.
-isolate=(--ignore-user-config
+# user's MCP servers, sandbox mode and review model out, and --ignore-rules
+# the saved command approvals that run outside the sandbox. Managed hooks stay.
+isolate=(--ignore-user-config --ignore-rules
          -c "projects={ $(jq -n --arg p "$wt" '$p') = { trust_level = \"untrusted\" } }")
 
 case "$verb" in

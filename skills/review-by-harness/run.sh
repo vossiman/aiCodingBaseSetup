@@ -185,6 +185,9 @@ cd "$REPO_DIR"
 GH_REPO_ID=${REVIEW_GH_REPO:-$(git remote get-url origin 2>/dev/null \
     | sed -nE 's#^(https://|ssh://)?(git@)?(ssh\.)?github\.com(:443)?[:/]([^/]+/[^/]+)$#\5#p' \
     | sed 's/\.git$//')}
+# Host-qualified, so gh's default host cannot stand in for github.com.
+case "$GH_REPO_ID" in ""|*/*/*) ;; *) GH_REPO_ID="github.com/$GH_REPO_ID" ;; esac
+[ -n "$GH_REPO_ID" ] || echo "### note: origin is not a github.com URL; PR metadata comes from gh's own default repository (set REVIEW_GH_REPO to pin it)"
 pr_field() {  # pr_field <json field>
     if [ -n "$GH_REPO_ID" ]; then gh pr view "$PR" --repo "$GH_REPO_ID" --json "$1" -q ".$1"
     else gh pr view "$PR" --json "$1" -q ".$1"; fi
@@ -359,9 +362,7 @@ restore_agents() {
         if [ -L "$OUT/$f.orig" ] || [ -e "$OUT/$f.orig" ]; then
             # Was a symlink: put the link back, tracked from git, untracked from the copy.
             rm -f "$WT/$f"
-            # No hooks: git resolves a relative core.hooksPath inside the
-            # worktree here, so the PR's own post-checkout would run.
-            if [ "$kind" = tracked ]; then git -C "$WT" -c core.hooksPath=/dev/null checkout --quiet -- "$f"
+            if [ "$kind" = tracked ]; then git -C "$WT" checkout --quiet -- "$f"
             else cp -P "$OUT/$f.orig" "$WT/$f"; fi
             # The backup came from the validated original. Still detect any
             # harness tampering with it before allowing another pass/handback.
@@ -398,16 +399,16 @@ if git -C "$WT" diff --no-ext-diff --quiet "origin/$BASE...HEAD"; then
     exit 1
 fi
 
-# cursor-agent runs hooks from the checkout it works in, and its fix pass has
-# to work in the checkout. Files the PR did not touch are the repository
-# owner's own, so only a PR that changes agent configuration is refused.
+# cursor-agent runs hooks and starts MCP servers from the root of the checkout
+# it works in, and its fix pass has to work in the checkout. A hook the PR did
+# not touch can still call a script the PR changed, so the fix pass is refused
+# whenever such configuration exists at all.
 if [ "$HARNESS" = cursor ] && [ "$REVIEW_ONLY" -eq 0 ]; then
-    PR_AGENT_CONFIG=$(git -C "$WT" diff --no-ext-diff --no-textconv --name-only "origin/$BASE...HEAD" \
-        | grep -iE '(^|/)[._](cursor|claude|codex|agents?)(/|$)' || true)
-    if [ -n "$PR_AGENT_CONFIG" ]; then
-        echo "!!! refusing the Cursor fix pass: this PR changes agent configuration that"
-        echo "!!! cursor-agent would run from the checkout:"
-        printf '!!!   %s\n' $PR_AGENT_CONFIG
+    CURSOR_ROOT_CONFIG=$(find "$WT" -maxdepth 2 \( -ipath "$WT/.cursor" -o -ipath "$WT/.claude/settings*.json" \) -print | sort)
+    if [ -n "$CURSOR_ROOT_CONFIG" ]; then
+        echo "!!! refusing the Cursor fix pass: cursor-agent would load this from the checkout"
+        echo "!!! and run its hooks or MCP servers on this machine:"
+        while IFS= read -r line; do echo "!!!   ${line#"$WT/"}"; done <<<"$CURSOR_ROOT_CONFIG"
         echo "!!! Use --review-only, or run the fix pass with claude or codex."
         exit 1
     fi
@@ -420,7 +421,8 @@ review_changed_worktree() {
     [ "$RESTORE_UNSAFE" -eq 0 ] || return 0
     [ "$(git -C "$WT" rev-parse HEAD)" = "$START_HEAD" ] || return 0
     extra=$(git -C "$WT" status --porcelain --ignored --untracked-files=all) || return 0
-    extra=$(grep -v '^!! \.review-round/' <<<"$extra" || true)
+    # A PR's .gitignore can un-ignore the scratch directory, hence both forms.
+    extra=$(grep -vE '^(!!|\?\?) \.review-round/' <<<"$extra" || true)
     [ -n "$extra" ]
 }
 
