@@ -32,7 +32,7 @@ The scripts and the policy sit beside this file, in
    `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> <role> --review-args`:
    role `reviewer` for a single review, `council-1` and `council-2` for a
    council. By hand that is the route as `--harness` and `--model`, plus
-   `--effort` only when the reviewer harness is claude, codex or antigravity, and `--review-only` when it is antigravity. Fix verified
+   `--effort` only when the reviewer harness is claude, codex or antigravity, and `--review-only` when it is antigravity or a council seat. Fix verified
    findings on the open branch (policy section 2). Once the fixes are
    committed there, run, once per reviewer,
    `bash ~/.claude/skills/review-by-harness/cleanup.sh <N> --harness <reviewer harness> --archive .claude/dev-process-runs/<session>/reviews --discard`.

@@ -140,7 +140,7 @@ tier `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, the
 `reviewer` route, or the `council-1` and `council-2` routes side by side
 (that skill has the council rules). `routes.sh <entry> <role> --review-args`
 prints each reviewer's arguments; by hand, pass the route as `--harness` and
-`--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity, and `--review-only` when it is antigravity. Every
+`--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity, and `--review-only` when it is antigravity or a council seat. Every
 reviewer is from another vendor than the entry harness.
 
 **Integration.** Worker branches never open their own PRs. The overseer

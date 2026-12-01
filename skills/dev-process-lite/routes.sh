@@ -85,6 +85,12 @@ case "$role" in
   *) other_role="" ;;
 esac
 if [ -n "$other_role" ]; then
+  # One vendor per harness, so two harnesses are two vendors. Cursor serves
+  # several vendors' models and cannot hold a seat.
+  case "$harness" in
+    codex|claude|antigravity) ;;
+    *) block "$entry.$role names harness '$harness'; a council seat runs on codex, claude or antigravity" ;;
+  esac
   [ "$harness" != "$entry" ] || block "$entry.$role names the entry harness; a council seat is another vendor"
   other=$(jq -c --arg r "$other_role" '.[$r] // empty' <<<"$table")
   [ -n "$other" ] || other=$(jq -c --arg e "$entry" --arg r "$other_role" '.routes[$e][$r] // empty' "$default_file")
@@ -216,6 +222,10 @@ case "$harness" in
   antigravity) resolve_antigravity ;;
   *) block "harness '$harness' in $entry.$role is not one of claude, codex, cursor, antigravity" ;;
 esac
+
+if [ -n "$other_role" ] && [ "$harness" = antigravity ] && [[ "$resolved_model" != gemini-* ]]; then
+  block "$entry.$role resolves to '$resolved_model'; an antigravity council seat runs a gemini model"
+fi
 
 if [ "$format" = --review-args ]; then
   # Cursor carries the effort in its model selector; agy is review-only.

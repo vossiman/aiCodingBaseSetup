@@ -8,9 +8,9 @@
     "council_lines": 800,
     "sensitive_council_lines": 200,
     "sensitive": ["*auth*", "*secret*", "*credential*", "*redact*", "*hook*", "*migration*", "*install*", "*release*", "*deploy*"],
-    "docs": ["*.md", "*.mdx", "*.rst", "*.adoc", "LICENSE*", "NOTICE*"],
-    "docs_as_code": ["*CLAUDE.md", "*AGENTS.md", "*AGENTS.override.md", "*SKILL.md", "*.tpl", "skills/*", "*/skills/*", "prompts/*", "*/prompts/*", ".claude/*", ".codex/*", ".cursor/*", ".agents/*"],
-    "docs_review": ["specs/*", "*/specs/*", "plans/*", "*/plans/*", "*-spec.md", "*-design.md", "*-plan.md", "*privacy*", "*terms*", "*legal*", "*imprint*", "*impressum*", "*datenschutz*", "*store*", "*listing*"],
+    "docs": ["*.md", "*.mdx", "*.rst", "*.adoc"],
+    "docs_as_code": ["*CLAUDE.md", "*AGENTS.md", "*AGENTS.override.md", "*SKILL.md", "*SHIP_CHECK.md", "*REQUIREMENTS.md", "*.tpl", "skills/*", "*/skills/*", "prompts/*", "*/prompts/*", ".claude/*", ".codex/*", ".cursor/*", ".agents/*"],
+    "docs_review": ["specs/*", "*/specs/*", "plans/*", "*/plans/*", "*-spec.md", "*-design.md", "*-plan.md", "*privacy*", "*terms*", "*legal*", "*imprint*", "*impressum*", "*datenschutz*", "*license*", "*notice*", "*store-listing*", "*/play/listing*"],
     "ignore": ["*.lock", "*-lock.json", "*-lock.yaml", "go.sum", "*/go.sum", "*.min.js", "*.min.css", "*.snap", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.ico", "*.pdf", "*.woff", "*.woff2", "*.ttf", "*.zip", "*.gz", "*.mp3", "*.mp4"]
   },
   "routes": {

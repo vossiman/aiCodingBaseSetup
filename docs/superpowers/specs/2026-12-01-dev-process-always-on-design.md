@@ -66,9 +66,10 @@ applies, though it feels heavy for this" (lean-iptv, 2026-11-16).
   open to merge: 4 minutes for micro, 8 for tiny.
 - 15% are docs-only (87 PRs). The policy already says a Markdown change never
   gets its own PR.
-- 25% are follow-ups to a PR merged in the previous 24 hours (143 PRs in 92
-  chains; worst: nine PRs in 27 hours in holidays).
-- 56 of 98 PR-opening desktop sessions opened two or more PRs, 36 opened
+- 25% are flagged as follow-ups (143 PRs: 136 share files with a PR merged
+  in the previous 24 hours, 7 by title or branch only). The 92 chains hold
+  228 PRs with their parents; the worst is nine PRs in 27 hours in holidays.
+- 56 of the 94 desktop sessions that opened a PR opened two or more, 36 opened
   three or more. An invoked overseer run still averages 3.0 PRs.
 - 95 of 161 lean-iptv PRs carry a ticket key: one ticket, one branch, one PR.
 - Review after merge creates fix PRs: aiCodingBaseSetup #282 to #292 were
@@ -99,7 +100,7 @@ mostly gpt-6.1-sol, which finds far less (1.4 findings per PR against 7.9).
   choice, not a zero-finding result.
 - Effort is mismatched: 29% of docs-only PRs were reviewed (25 full reviews,
   some on 5-line files), while 28% of large PRs and 36% of medium PRs record
-  no review. In the last three weeks 23 of 137 merged PRs of 200 lines or
+  no review. In the last three weeks 23 of 137 merged non-docs PRs of 200 lines or
   more show no review.
 - Findings get fixed when the review runs before merge: 250 of 290 (86%)
   fixed on the branch, 3 deferred.
@@ -170,8 +171,9 @@ Antigravity) now holds five rules that bind every session:
 3. One open PR per session and repo. Docs, comments and renames ride along.
 4. Review once, before merge, on the finished head, at the tier a script
    prints.
-5. Done means merged. Merge your own PR when every P1 and P2 is settled and
-   CI is green, unless the repo says to ask.
+5. Done means merged. Merge your own PR when every finding above P3 is
+   settled and CI is green, unless the repo says to ask: `"merge": "ask"` in
+   its routes file, or a line in its instructions on the target branch.
 
 The single-ticket exemption is gone. The `dev-process-lite` skill is now the
 overseer mode: it adds the log, the routes and the worker rules when a
@@ -183,8 +185,8 @@ its own work with the owner present keeps no log.
 `skills/wrapup/SKILL.md` now tells the session to fix each leftover, and to
 file a ticket only with one of the four reasons, named in the ticket's first
 line. The verdict gains a "Filed" group. Wrap-up may merge the session's own
-PR when the merge mode is `auto`, the review of its tier ran on the current
-head, every P1 and P2 is settled and CI is green.
+PR when the merge mode is `auto`, the review of its tier ran, every finding
+above P3 is settled, later commits only fix its findings and CI is green.
 
 ### C. Loopholes closed
 
@@ -202,13 +204,14 @@ head, every P1 and P2 is settled and CI is green.
 
 `skills/review-by-harness/tier.sh [--base REF] [repo-dir]` prints the tier of
 the change on HEAD from its diff against the merge base. It talks to no model
-and not to GitHub. `--since REV` counts from a reviewed commit instead, for
-work added after a review.
+and not to GitHub. `--since REV` counts what the change's own files gained
+after a reviewed commit, for work added after a review; a merge of the
+target branch in between is not charged to the change.
 
 | Tier | When | Reviewers | Share of PRs in the window |
 |---|---|---|---|
 | `none` | Docs only. Code of 10 lines or fewer outside sensitive paths. | CI only | about 23% |
-| `single` | Code of 11 to 799 lines. A design spec, plan or public text. Any change on a sensitive path. | the `reviewer` route (Codex Sol; Claude Opus from Codex) | about 59% |
+| `single` | Code of 11 to 799 lines. A design spec, plan or public text. Any change on a sensitive path. | the `reviewer` route (Codex Sol from Claude, Claude Opus from Codex, Codex Astra from Cursor) | about 59% |
 | `council` | 800 lines or more, or 200 or more on sensitive paths, or the owner asks | the `council-1` and `council-2` routes | about 18% |
 
 Why these cuts: no P1 under 50 lines in 30 reviews; P1s start at about 200
@@ -220,9 +223,12 @@ How it counts:
   types are not counted. A pure rename counts zero, and takes the stronger
   class of its two paths.
 - Git attributes are read from the target branch (`git --attr-source`, git
-  2.40 or newer) and content that only looks binary is counted (`-a`), so a
-  change cannot hide its lines by calling a file binary. A failing
-  `git diff` blocks.
+  2.41 or newer) and content that only looks binary is counted (`-a`), so a
+  change cannot hide its lines by calling a file binary. Submodule pins
+  always show. A failing `git diff` blocks.
+- A spec, plan or public text gets its single review in any file format. In
+  a docs format its lines are not counted; in a page format (`privacy.html`)
+  they count as code.
 - Plain docs are not counted. Agent instructions (`CLAUDE.md`, `AGENTS.md`,
   skills, prompts, templates) count as code, because they change behaviour.
 - Sensitive paths by default: auth, secrets, credentials, redaction, hooks,
@@ -253,8 +259,8 @@ explicit override gets one standing exception: a council seat.
 Council rules, in `skills/review-by-harness/SKILL.md`:
 
 1. Both seats review the same head at the same time, read-only. Neither sees
-   the other's report. `routes.sh` refuses seats that share a harness or
-   name the entry harness.
+   the other's report. `routes.sh` refuses seats that share a harness, name
+   the entry harness, or run on Cursor, which serves several vendors.
 2. The session verifies each finding as its report arrives and edits nothing
    while a seat is still reading.
 3. No substitutes. When a seat cannot run, the review goes on with the other
@@ -262,10 +268,10 @@ Council rules, in `skills/review-by-harness/SKILL.md`:
 4. A council is one round. A second round only under the existing rule (a
    finding that changes the design), with one seat. Never a third.
 
-The gate is the same at every tier: merge when every P1 and P2 is fixed or
-declined with one line of reason. The PR body records it, one row per
-reviewer and round (round, reviewer, head, P1, P2, P3, open). That table is
-the score. Commits after the reviewed head that only fix its findings need
+The gate is the same at every tier: merge when every finding above P3 is
+fixed or declined with one line of reason. The PR body records it, one row
+per reviewer and round (round, reviewer, head, P0/P1, P2, P3, open). That
+table is the score. Commits after the reviewed head that only fix its findings need
 no new review; other work added after it does.
 
 Two tooling fixes for the 26 failed launches:
@@ -278,7 +284,7 @@ Two tooling fixes for the 26 failed launches:
 
 - Severities stay P1, P2 and P3. Codex emits them natively and all past data
   uses them. The draft's blocker, should and nit names and its `VERDICT`
-  line are dropped; the gate is "no open P1 or P2".
+  line are dropped; the gate is "no open finding above P3".
 - `tier.sh` works on a git range, not a PR number, so a session can run it
   before the PR exists.
 - The check that a filed ticket carries a reason is not in wrap-up's
@@ -297,8 +303,9 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    and the board then shows why each ticket exists.
 2. **PR and merge gate, as a hook.** On PR creation: if this session already
    has an open PR in the repo, block and point at it. On merge: refuse when
-   the tier is single or council and no review of the current head is
-   recorded. The owner's waiver is written into the PR body.
+   the tier is single or council and no review is recorded for the head, or
+   for an ancestor whose later commits `tier.sh --since` rates `none` or the
+   PR body lists as fixes. The owner's waiver is written into the PR body.
 3. **Repos opt in or out.** `"docs": "main"` where CI does not test docs and
    a push to `main` deploys nothing. `"merge": "ask"` where the owner wants to
    be asked. A repo whose own instructions still say "ask before merging"

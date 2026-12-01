@@ -32,14 +32,22 @@ branch, pass `--base origin/<that branch>`.
 |---|---|---|
 | `none` | plain docs; lockfiles and images; or 10 lines or fewer outside sensitive paths | CI only |
 | `single` | 11 to 799 lines; a design spec, plan or public text; any change on a sensitive path | the `reviewer` route |
-| `council` | 800 lines or more; or 200 or more on sensitive paths; or the owner asks | the `council-1` and `council-2` routes |
+| `council` | 800 lines or more; or 200 or more on sensitive paths | the `council-1` and `council-2` routes |
+
+The owner can ask for a higher tier than the script prints. The PR body then
+records both: the printed tier and the tier the owner asked for.
 
 The thresholds and path lists are the `review` block of
 `dev-process-lite/routes.default.json`. A repo overrides single keys in its
 `.dev-process/routes.json`, which is read from the target branch, never from
 the change: a change cannot lower its own tier or switch its own merge mode,
-and nothing it says in `.gitattributes` hides its lines. Where `docs: main`,
-only a change with `docs-only: yes` at tier `none` goes straight to `main`.
+and nothing it says in `.gitattributes` hides its lines (git 2.41 or newer).
+A spec, plan or public text gets its review in any file format, a privacy
+page in HTML as much as one in Markdown. Where `docs: main`, only a change
+with `docs-only: yes` at tier `none` goes straight to `main`. `merge: auto`
+covers the settings file only: a repo whose instructions on the target
+branch say "ask before merging" is still asked, also by the PR that removes
+that line.
 
 The cuts come from the first review rounds of November 2026. In the 30 PRs
 under 50 lines that the spec's tables cover, none had a P1; one older
@@ -62,11 +70,11 @@ Council rules:
 4. A council is one round. A second round follows the rule under "How many
    rounds" and uses one seat.
 
-The gate is the same at every tier: merge when every P1 and P2 is fixed or
-declined with one line of reason. Record it in the PR body, one row per
-reviewer and round:
+The gate is the same at every tier: merge when every finding above P3 (P0,
+P1 and P2) is fixed or declined with one line of reason. Record it in the PR
+body, one row per reviewer and round:
 
-| round | reviewer | head | P1 | P2 | P3 | open |
+| round | reviewer | head | P0/P1 | P2 | P3 | open |
 |---|---|---|---|---|---|---|
 
 A P3 is fixed when it takes minutes, else dropped. No finding becomes a
@@ -95,7 +103,7 @@ with `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer --review
 which prints the arguments ready to pass, or take it from the table below.
 Never pass the JSON that `routes.sh` prints without that option as
 `--model`; `run.sh` refuses it. **Fable and Astra require an explicit user
-override**, except as a council seat; do not upgrade based on task complexity or inherit either from
+override**; the one exception is Astra as a council seat. Do not upgrade based on task complexity or inherit either from
 the caller or machine default. Pass `--harness` and `--model` explicitly,
 plus `--effort` for Claude, Codex and Antigravity. Respect any explicit user selection,
 including a different harness.
@@ -229,7 +237,7 @@ At most two, and usually one (owner rule, 2026-09-29):
 3. **Never a third round.** The cap limits reviews, not fixes: what round 2
    finds and you verify is fixed on the branch, without another review. Only
    a question about the design goes to the user. A run that ends its rounds
-   with an open P1 or P2 is not approved.
+   with an open finding above P3 is not approved.
 
 The same cap applies to a design spec reviewed outside a PR. Evidence: a spec
 reviewed ten times on 2026-09-29 changed its design only in rounds 1 and 2;

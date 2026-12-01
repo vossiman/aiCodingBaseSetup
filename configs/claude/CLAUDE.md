@@ -191,11 +191,14 @@ size:
    at tier `none`, the change goes straight to `main`.
 4. **Review once, before merge, on the finished head**, at the tier that
    `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, single or
-   council. No review after merge unless the owner asks.
-5. **Done means merged.** Merge your own PR once every P1 and P2 finding is
+   council. Fetch first, and add `--base origin/<branch>` when the PR targets
+   another branch than the default. No review after merge unless the owner
+   asks.
+5. **Done means merged.** Merge your own PR once every finding above P3 is
    fixed or declined with a reason and CI is green. When `tier.sh` prints
-   `merge: ask`, or the repo's own instructions say to ask, hand it over
-   with one question instead. Never end on a list of offers.
+   `merge: ask`, or the repo's own instructions on the target branch say to
+   ask, hand it over with one question instead. Never end on a list of
+   offers.
 
 The `dev-process-lite` skill adds the overseer log, the routes table and the
 worker rules when a session delegates implementation to workers or runs
@@ -271,9 +274,9 @@ resolve the exact id with
 which prints the arguments ready to pass (today `gpt-6.2-sol` and the `opus`
 alias). Fable and Astra require an explicit user override; task complexity or
 machine defaults do not authorize an upgrade. The one standing exception is
-the council tier: when `tier.sh` prints `council`, run the `council-1` and
-`council-2` routes (today Codex Astra and Antigravity Neon) side by side on
-the same head. Outside a council, Antigravity is a review-only reader with
+Astra as a council seat: when `tier.sh` prints `council`, run the `council-1`
+and `council-2` routes (today Codex Astra and Antigravity Neon) side by side
+on the same head. Outside a council, Antigravity is a review-only reader with
 `--harness antigravity --model gemini-4-neon --effort high --review-only`
 (the Neon family leads there); choose it when the user asks for it.
 

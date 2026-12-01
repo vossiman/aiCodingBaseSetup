@@ -387,3 +387,17 @@ project_repo() {
   [ "$status" -eq 2 ]
   [[ "$stderr" == "blocked: unknown option '--json'"* ]]
 }
+
+@test "resolver: a council seat runs on codex, claude or antigravity with that vendor's model" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"council-1":{"harness":"cursor","family":"grok","effort":"xhigh"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude council-1
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"a council seat runs on codex, claude or antigravity" ]]
+  project_repo "$TMPDIR/repo2" '{"version":1,"routes":{"codex":{"council-2":{"harness":"antigravity","model":"claude-opus-5-5","effort":"high"}}}}'
+  cd "$TMPDIR/repo2"
+  run --separate-stderr bash "$R" codex council-2 --review-args
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"an antigravity council seat runs a gemini model" ]]
+}

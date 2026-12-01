@@ -294,3 +294,63 @@ field() { sed -n "s/^$1: //p" <<<"$output"; }
     and .review.sensitive_council_lines == 200' "$f"
   [ "$status" -eq 0 ]
 }
+
+@test "tier: a file is not a doc because its name starts like a licence or a notice" {
+  local path
+  for path in license_check.py notices/build.sh; do
+    fresh "b-${path//\//-}"
+    commit_file "$path" 800
+    tier
+    [ "${lines[0]}" = "tier: council" ]
+    [ "$(field docs-only)" = "no" ]
+  done
+  fresh licence-text
+  commit_file LICENSE.md 20
+  tier
+  [ "${lines[0]}" = "tier: single" ]
+}
+
+@test "tier: public text is reviewed in any file format" {
+  local path
+  for path in privacy.html web/terms.txt src/pages/en/app/privacy.astro; do
+    fresh "b-${path//\//-}"
+    commit_file "$path" 1
+    tier
+    [ "${lines[0]}" = "tier: single" ]
+    [ "$(field reason)" = "a design spec, plan or public text changed" ]
+    [[ "$output" == *"counted: 1 lines in 1 files"* ]]
+  done
+}
+
+@test "tier: files a hook injects into sessions count as code" {
+  commit_file docs/SHIP_CHECK.md 30
+  tier
+  [ "${lines[0]}" = "tier: single" ]
+  fresh north-star
+  commit_file docs/REQUIREMENTS.md 30
+  tier
+  [ "${lines[0]}" = "tier: single" ]
+}
+
+@test "tier: a submodule pin is never hidden by the repo's diff settings" {
+  git config diff.ignoreSubmodules all
+  commit_file notes.md 5
+  git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),vendor/lib"
+  git commit -q -m "pin a submodule"
+  tier
+  [ "$status" -eq 0 ]
+  [ "$(field docs-only)" = "no" ]
+  [[ "$output" == *"in 1 files"* ]]
+}
+
+@test "tier: --since does not charge a merge of the target to the change" {
+  commit_file src/big.py 900
+  local reviewed
+  reviewed=$(git rev-parse HEAD)
+  git switch -q main; commit_file other.py 500; git switch -q feat
+  git merge -q --no-edit main
+  commit_file src/fix.py 4
+  tier --since "$reviewed"
+  [ "${lines[0]}" = "tier: none" ]
+  [[ "$output" == *"counted: 4 lines in 1 files"* ]]
+}
