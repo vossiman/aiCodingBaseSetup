@@ -13,7 +13,8 @@ orchestration_v2_* tables instead: its projection_* tables are only the
 one-time import and never change. V2 enums: OrchestrationV2RunStatus,
 OrchestrationV2RuntimeRequest, OrchestrationV2Subagent,
 OrchestrationV2ProviderTurn, OrchestrationV2ExecutionNode and
-ProviderSessionStatus in packages/contracts.
+OrchestrationV2ProviderSession in packages/contracts/src/orchestrationV2.ts
+(not ProviderSessionStatus in provider.ts).
 """
 import datetime as dt
 import sqlite3
@@ -50,8 +51,8 @@ V2_STATUS = {
     "nodes": ({"pending", "running", "waiting"},
               {"idle", "pending", "running", "waiting", "completed", "interrupted",
                "failed", "cancelled", "rolled_back"}),
-    "provider_sessions": ({"connecting", "running"},
-                          {"connecting", "ready", "running", "error", "closed"}),
+    "provider_sessions": ({"starting", "running", "waiting"},
+                          {"starting", "ready", "running", "waiting", "stopped", "error"}),
 }
 V2_TIMESTAMPS = [
     ("orchestration_v2_events", "occurred_at"),
