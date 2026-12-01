@@ -17,12 +17,15 @@ T3_STOP_GRACE="${T3_STOP_GRACE:-30}"
 T3_CONTROL_WAIT="${T3_CONTROL_WAIT:-60}"
 T3_BOOT_RETRY_INTERVAL="${T3_BOOT_RETRY_INTERVAL:-30}"
 T3_BOOT_RETRY_MAX="${T3_BOOT_RETRY_MAX:-60}"
+T3_BOOT_ATTEMPTS="${T3_BOOT_ATTEMPTS:-5}"
+T3_BOOT_ATTEMPT_WAIT="${T3_BOOT_ATTEMPT_WAIT:-60}"
+T3_DIE_RC=1 T3_BOOT=""
 T3_NPM_INSTALL_TIMEOUT="${T3_NPM_INSTALL_TIMEOUT:-300}"
 T3_NPM_VIEW_TIMEOUT="${T3_NPM_VIEW_TIMEOUT:-30}"
 T3_FETCH_TIMEOUT="${T3_FETCH_TIMEOUT:-600}"
 export PYTHONDONTWRITEBYTECODE=1
 
-t3_die() { printf 't3: %s\n' "$*" >&2; exit 1; }
+t3_die() { printf 't3: %s\n' "$*" >&2; exit "${T3_DIE_RC:-1}"; }
 t3_say() { printf 't3: %s\n' "$*" >&2; }
 
 t3_valid_version() { [[ "${1:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
