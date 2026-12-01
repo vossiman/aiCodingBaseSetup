@@ -213,7 +213,11 @@ one exception: it removes nothing of that component on that run, but a stamp
 made at least an hour before the process started stays. A process takes its
 release through `current` when it starts, so it cannot use a version that was
 already unused then. A recurring sandboxed run (for example a Codex review in
-`bwrap`) therefore does not keep old versions for good. The hour covers clock
+`bwrap`) therefore does not keep old versions for good. A dot segment in a
+multi-line argument that also names the component (for example the script text
+in a sandboxed run's arguments) is treated the same way, since such text is not
+one path; in a single-line argument it still deletes every stamp of the
+component. The hour covers clock
 steps. With several such processes the earliest start counts, and a start time
 that cannot be read deletes every stamp of the component. Versions that are
 referenced, named, mounted into or leased still lose their stamp. Stamps of versions that no

@@ -764,6 +764,31 @@ codex_tree() {
   [ -e "$S/1.2.0" ]
 }
 
+@test "dot segments in multi-line script text block removal but keep the window" {
+  codex_tree
+  stamp_age codex 1.0.0 $((6 * 86400))
+  stamp_age codex 1.1.0 $((8 * 86400))
+  local before script
+  before=$(stat -c %Y "$S/1.0.0")
+  script=$(printf 'export PATH=%s\ncd ../elsewhere && cat a/../b\n' "$D/current/codex/bin:/usr/bin")
+  sandboxed_codex 4911 600
+  printf '%s\0' bwrap "$script" > "$TEST_ROOT/proc/4911/cmdline"
+  run aicoding_version_retention
+  [ "$status" -eq 0 ]
+  [ "$(stat -c %Y "$S/1.0.0")" = "$before" ]
+  [ -d "$D/versions/codex/1.1.0" ]
+  # Removal stays blocked even when the process holds its own release.
+  ln -sfn "$D/versions/codex/1.3.0" "$TEST_ROOT/proc/4911/fd/9"
+  run aicoding_version_retention
+  [ "$(stat -c %Y "$S/1.0.0")" = "$before" ]
+  [ -d "$D/versions/codex/1.1.0" ]
+  # One line may be a single path that leads elsewhere: every stamp goes.
+  printf '%s\0' bwrap "$D/current/codex/../../x" > "$TEST_ROOT/proc/4911/cmdline"
+  run aicoding_version_retention
+  [ ! -e "$S/1.0.0" ]
+  [ -d "$D/versions/codex/1.1.0" ]
+}
+
 @test "preview with an unknown-release process changes no stamp" {
   codex_tree
   stamp_age codex 1.0.0 $((8 * 86400))
