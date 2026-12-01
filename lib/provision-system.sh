@@ -238,7 +238,7 @@ ensure_locales() {
   local need_gen=false
   for loc in "de_AT.UTF-8" "en_US.UTF-8"; do
     local short="${loc%.UTF-8}.utf8"
-    if ! locale -a 2>/dev/null | grep -qi "^${short}$"; then
+    if ! grep -qi "^${short}$" <<<"$(locale -a 2>/dev/null || true)"; then
       $SUDO sed -i "s/^# *${loc}/${loc}/" /etc/locale.gen 2>/dev/null || warn "could not uncomment $loc in /etc/locale.gen (non-fatal)"
       need_gen=true
     fi
@@ -701,7 +701,7 @@ ensure_lfs_autopull_safe() {
     info "Skipping git lfs pull (AICODINGSETUP_SKIP_NETWORK)"
     return 0
   fi
-  if git lfs ls-files --name-only 2>/dev/null | grep -q .; then
+  if [[ -n "$(git lfs ls-files --name-only 2>/dev/null || true)" ]]; then
     info "Fetching git lfs artifacts directly"
     git lfs pull || warn "git lfs pull failed — run it manually in the workspace"
   fi
@@ -734,7 +734,7 @@ auto_install_prereqs() {
   # Modern terminal terminfos so tmux works for kitty/alacritty/wezterm users.
   # Check for the xterm-kitty terminfo file directly — `infocmp` returns
   # inconsistent exit codes across distro versions.
-  if ! ls /usr/share/terminfo/x/xterm-kitty /etc/terminfo/x/xterm-kitty 2>/dev/null | grep -q .; then
+  if [[ ! -e /usr/share/terminfo/x/xterm-kitty && ! -e /etc/terminfo/x/xterm-kitty ]]; then
     info "Installing kitty-terminfo"
     apt_install kitty-terminfo
   fi

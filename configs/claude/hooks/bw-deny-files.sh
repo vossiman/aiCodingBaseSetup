@@ -766,7 +766,7 @@ GIT_ALIAS_AWK='
 '
 
 is_process_cmdline_listing() {
-  printf '%s' "$1" | grep -qE '/proc/[^[:space:]]*/cmdline' && return 0
+  grep -qE '/proc/[^[:space:]]*/cmdline' <<<"$1" && return 0
   # Quote-aware: a quoted argument stays attached to its command (`ps -o
   # "pid,args"`), and every quoted chunk is queued and scanned again as a
   # command of its own, so `ssh host 'ps aux'` and `bash -c '...'` count.
@@ -1493,7 +1493,7 @@ case "$TOOL_NAME" in
     HEREDOC_STRIPPED="$(strip_heredoc_bodies "$CMD")"
     HEREDOC_SHELL_FED=0
     if [[ "$CMD" != "$HEREDOC_STRIPPED" ]] \
-       && echo "$HEREDOC_STRIPPED" | grep -qE '(^|[[:space:]/;&|])(bash|sh|zsh|dash|ksh|eval|source)([[:space:]<]|$)'; then
+       && grep -qE '(^|[[:space:]/;&|])(bash|sh|zsh|dash|ksh|eval|source)([[:space:]<]|$)' <<<"$HEREDOC_STRIPPED"; then
       HEREDOC_SHELL_FED=1
     fi
 
@@ -1514,21 +1514,21 @@ case "$TOOL_NAME" in
     ORACLE_RULE=SG-CREDENTIAL-COMMAND
     ORACLE_DETAIL='Bash: credential-command signature matched.'
     for secret_pattern in "${SECRET_COMMAND_PATTERNS[@]}"; do
-      if echo "$ORACLE_NAMES" | grep -qE "$secret_pattern"; then
+      if grep -qE "$secret_pattern" <<<"$ORACLE_NAMES"; then
         deny_secret_command
       fi
     done
     ORACLE_RULE=SG-CREDENTIAL-EXPANSION
     ORACLE_DETAIL='Bash: shell expansion of a credential variable detected.'
     for secret_pattern in "${SECRET_EXPANSION_PATTERNS[@]}"; do
-      if echo "$ORACLE_EXPANSIONS" | grep -qE "$secret_pattern"; then
+      if grep -qE "$secret_pattern" <<<"$ORACLE_EXPANSIONS"; then
         deny_secret_command
       fi
     done
     ORACLE_RULE=SG-ENV-FILTER
     ORACLE_DETAIL='Bash: environment dump filtered for credential names detected.'
     for secret_pattern in "${SECRET_COMMAND_PATTERNS_I[@]}"; do
-      if echo "$ORACLE_NAMES" | grep -qiE "$secret_pattern"; then
+      if grep -qiE "$secret_pattern" <<<"$ORACLE_NAMES"; then
         deny_secret_command
       fi
     done

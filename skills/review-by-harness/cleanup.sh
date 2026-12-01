@@ -218,8 +218,9 @@ for pr in $PRS; do
         *) echo "### pr$pr: $state, left alone" ;;
     esac
 done
+worktrees=$(git worktree list --porcelain)
 for br in $(git for-each-ref --format='%(refname:short)' 'refs/heads/review-pr*'); do
-    git worktree list --porcelain | grep -qxF "branch refs/heads/$br" && continue
+    grep -qxF "branch refs/heads/$br" <<<"$worktrees" && continue
     echo "### $br: branch without a review worktree, left for manual cleanup"
 done
 exit "$status"
