@@ -2,11 +2,21 @@
 # line: result <state> <reason> <version|-> <detail|->. Everything else goes
 # to stderr, which the updater appends to its t3 log.
 
+# The same pass began with a boot start (_sync_t3_boot). Giving up on it would
+# cost the update a whole interval, so a start in progress is waited out.
+t3_scheduled_lock() {
+  t3_control_lock && return 0
+  case "$(cat "$T3_STATE/control.holder" 2>/dev/null)" in
+    *" t3-start "*) t3_say "waiting for a start in progress"; t3_control_lock "$T3_START_WAIT" ;;
+    *) return 1 ;;
+  esac
+}
+
 t3_cmd_scheduled() {
   local cur latest
   t3_env
   [ -f "$T3_STATE/enabled" ] || { echo "result current t3_not_enabled - -"; return 0; }
-  t3_control_lock || { echo "result blocked t3_lock_busy - control-lock-held"; return 1; }
+  t3_scheduled_lock || { echo "result blocked t3_lock_busy - control-lock-held"; return 1; }
   t3_recover_if_needed
   t3_set_up || { echo "result blocked t3_not_set_up - -"; return 1; }
   t3_projects_restore

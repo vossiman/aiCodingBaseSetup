@@ -113,6 +113,37 @@ else
 fi
 docker rm -f -v "$tmp_cid" >/dev/null 2>&1 || true
 
+echo "-- active runtime's on-start.sh at every container start (image/container-start.sh) --"
+check "docker-init.sh calls container-start.sh" 'grep -q "^setsid -f /usr/local/share/aicoding/container-start.sh " /usr/local/share/docker-init.sh && [ -x /usr/local/share/aicoding/container-start.sh ]'
+cs_fixture='set -e; d=$HOME/.local/share/aicoding; mkdir -p "$d/current" "$d/versions/aicoding/smoke"
+  echo "echo \"\$(id -un) \$HOME \$USER \$DEVPOD_WORKSPACE_ID \$(readlink /proc/self/fd/0)\" >> \$HOME/started" > "$d/versions/aicoding/smoke/on-start.sh"
+  ln -s ../versions/aicoding/smoke "$d/current/aicoding"'
+cs_started() { # N: the hook has run exactly N times, each time as codespace
+  for _ in $(seq 1 30); do
+    [ "$(docker exec --user codespace "$cs_cid" bash -c 'wc -l < ~/started' 2>/dev/null)" = "$1" ] && break
+    sleep 1
+  done
+  [ "$(docker exec --user codespace "$cs_cid" bash -c 'sort -u ~/started; wc -l < ~/started' 2>/dev/null)" \
+    = "$(printf 'codespace /home/codespace codespace smoke-ws /dev/null\n%s' "$1")" ]
+}
+for cs_user in codespace root; do
+  cs_cid="$(docker run -d --privileged --user "$cs_user" -e HOME=/home/codespace -e DEVPOD_WORKSPACE_ID=smoke-ws \
+    -v /var/lib/docker -v /var/lib/containerd "$IMG" /usr/local/share/docker-init.sh sleep infinity)"
+  for _ in $(seq 1 90); do [ "$(docker exec "$cs_cid" cat /proc/1/comm)" = sleep ] && break; sleep 1; done
+  sleep 3
+  if docker exec "$cs_cid" test ! -e /home/codespace/.cache/aicoding/container-start.log \
+     && docker exec --user codespace "$cs_cid" bash -c "$cs_fixture" \
+     && docker restart "$cs_cid" >/dev/null && cs_started 1 \
+     && docker restart "$cs_cid" >/dev/null && cs_started 2; then
+    echo "ok:   started as $cs_user: nothing without a runtime, one hook run per start with one"
+  else
+    echo "FAIL: container-start hook (started as $cs_user)" >&2
+    docker logs "$cs_cid" 2>&1 | tail -n 30 >&2
+    fail=1
+  fi
+  docker rm -f -v "$cs_cid" >/dev/null 2>&1 || true
+done
+
 size_bytes=$(docker image inspect "$IMG" --format '{{.Size}}')
 echo "image size: $((size_bytes / 1024 / 1024)) MB"
 if [ "$size_bytes" -gt $((4 * 1024 * 1024 * 1024)) ]; then

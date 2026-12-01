@@ -49,7 +49,13 @@ if [[ "$(basename -- "$0")" == bash || ! -r "$0" ]]; then
     exec env -u 'BASH_FUNC_nvs%%' -u 'BASH_FUNC_nvsudo%%' -u 'BASH_FUNC_nvm%%' \
       _NVS_STRIPPED=1 bash "$legacy_hook" "$@" </dev/null
   fi
-  echo "WARN: legacy curl start hook and no verified runtime enrolled; migrate postStartCommand to the template form" >&2
+  legacy_warning="WARN: legacy curl start hook and no verified runtime enrolled; migrate postStartCommand to the template form"
+  echo "$legacy_warning" >&2
+  # The hook's stderr is gone after startup. The first updater pass starts T3
+  # once it has activated a runtime (_sync_t3_boot in lib/sync.sh).
+  { mkdir -p "$HOME/.cache/aicoding" </dev/null \
+      && printf '%s %s\n' "$(date -u +%FT%TZ </dev/null)" "$legacy_warning" >> "$HOME/.cache/aicoding/t3-boot.log"
+  } 2>/dev/null || true
   exit 0
 fi
 if [[ "${_NVS_STRIPPED:-}" != 1 ]]; then
@@ -117,8 +123,9 @@ fi
 if [ -z "${AICODINGSETUP_SKIP_NETWORK:-}" ] \
     && [ -f "$t3_envs/${DEVPOD_WORKSPACE_ID:-.none}/aicoding/enabled" ] \
     && command -v t3-start >/dev/null 2>&1; then
-  mkdir -p "$HOME/.cache/aicoding"
-  nohup setsid t3-start --boot </dev/null >>"$HOME/.cache/aicoding/t3-boot.log" 2>&1 &
+  t3_log="$HOME/.cache/aicoding/t3-boot.log"
+  { mkdir -p "${t3_log%/*}" && : >>"$t3_log"; } 2>/dev/null || t3_log=/dev/null
+  nohup setsid t3-start --boot </dev/null >>"$t3_log" 2>&1 &
   echo "INFO: T3 Code boot start dispatched in background"
 fi
 

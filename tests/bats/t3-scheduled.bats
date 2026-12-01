@@ -121,6 +121,36 @@ pass() { "$B/t3-update" --scheduled 2>>"$TMP/pass.log"; }
   [ "$(t3_owner version)" = 0.0.50 ]
 }
 
+@test "scheduled: waits out a start in progress instead of losing the update" {
+  t3_fake_setup 0.0.42
+  : > "$(S)/enabled"
+  export T3_CONTROL_WAIT=1 T3_READY_SETTLE=4 T3_READY_TIMEOUT=15
+  "$B/t3-start" --boot &
+  t3_wait_for 10 'grep -q " t3-start " "$(S)/control.holder"'
+  run pass
+  wait
+  [ "$status" -eq 0 ]
+  [ "$output" = "result updated t3_switched 0.0.50 -" ]
+  grep -q 'waiting for a start in progress' "$TMP/pass.log"
+  [ "$(t3_owner version)" = 0.0.50 ]
+}
+
+@test "scheduled: the wait for a start ends, and another command's lock is not waited out" {
+  t3_fake_setup 0.0.42
+  : > "$(S)/enabled"
+  local who
+  for who in t3-start t3-update; do
+    rm -f "$TMP/held"
+    ( exec 8>>"$(S)/control.lock"; flock 8; echo "1 $who now" > "$(S)/control.holder"; : > "$TMP/held"; exec sleep 5 ) &
+    t3_wait_for 5 '[ -e "$TMP/held" ]'
+    T3_CONTROL_WAIT=1 T3_START_WAIT=1 run pass
+    [ "$status" -eq 1 ]
+    [ "$output" = "result blocked t3_lock_busy - control-lock-held" ]
+    wait
+  done
+  [ "$(grep -c 'waiting for a start' "$TMP/pass.log")" -eq 1 ]
+}
+
 @test "component: selected only where enabled, and records a catalogued reason" {
   export AICODING_STATE_DIR="$TMP/state" AICODING_DATA_DIR="$TMP/data"
   export AICODING_RESULTS_FILE="$TMP/state/update-results.json"

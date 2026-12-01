@@ -2,10 +2,12 @@
 
 t3_owner_field() { t3_json_get "$T3_STATE/owner.json" ".$1"; }
 
+# The probe is a shared lock, so two probes never mistake each other for a
+# server; the supervisor's own lock is exclusive and waits a probe out.
 t3_running() {
   local fd
   exec {fd}>>"$T3_STATE/owner.lock" || return 1
-  if flock -n "$fd"; then flock -u "$fd"; exec {fd}>&-; return 1; fi
+  if flock -s -n "$fd"; then flock -u "$fd"; exec {fd}>&-; return 1; fi
   exec {fd}>&-
   return 0
 }
@@ -175,7 +177,12 @@ t3_boot_entry() {
   for ((i = 0; i < T3_BOOT_RETRY_MAX; i++)); do
     [ -f "$T3_STATE/enabled" ] || return 1
     t3_running && return 1
-    if t3_control_lock "$T3_BOOT_RETRY_INTERVAL"; then t3_recover_if_needed; return 0; fi
+    if t3_control_lock "$T3_BOOT_RETRY_INTERVAL"; then
+      # the command that held the lock may have been t3-stop
+      [ -f "$T3_STATE/enabled" ] || return 1
+      t3_recover_if_needed
+      return 0
+    fi
   done
   t3_record start failed lock_busy "boot gave up waiting for the control lock"
   return 1
@@ -204,6 +211,23 @@ t3_wait_detached_parent() {
   for ((i = 0; i < 100; i++)); do kill -0 "$T3_DETACH_PARENT" 2>/dev/null || return 0; sleep 0.05; done
 }
 
+# At container start the network may not be up yet, so a start that failed
+# (75) is tried again a few times. Every attempt takes the lock anew and stops
+# when the server runs or was disabled; orphans and attention end it at once.
+t3_boot_start() {
+  local i rc=0
+  for ((i = 1; i <= T3_BOOT_ATTEMPTS; i++)); do
+    rc=0
+    ( t3_boot_entry || exit 0
+      { t3_set_up && [ -n "$(t3_selected_version)" ]; } || exit 0
+      T3_BOOT=1
+      t3_start_locked ) || rc=$?
+    [ "$rc" = 75 ] && [ "$i" -lt "$T3_BOOT_ATTEMPTS" ] || return "$rc"
+    t3_say "boot start $i of $T3_BOOT_ATTEMPTS failed; next try in ${T3_BOOT_ATTEMPT_WAIT}s"
+    sleep "$T3_BOOT_ATTEMPT_WAIT"
+  done
+}
+
 t3_cmd_start() {
   local boot=0 dir=""
   while [ $# -gt 0 ]; do
@@ -214,17 +238,22 @@ t3_cmd_start() {
     esac
   done
   if [ "$boot" = 1 ]; then
-    t3_boot_entry || exit 0
-    { t3_set_up && [ -n "$(t3_selected_version)" ]; } || exit 0
-  else
-    t3_entry
+    [ -z "$dir" ] || t3_die "--boot takes no --dir; run t3-start --dir PATH once, it is remembered"
+    t3_boot_start
+    return
   fi
+  t3_entry
   t3_set_up || t3_die "not set up; run t3-setup (new) or t3-adopt (existing state)"
   [ -n "$(t3_selected_version)" ] || t3_die "no version.json; run t3-setup or t3-adopt"
   if [ -n "$dir" ]; then
     [ -d "$dir" ] || t3_die "no such directory: $dir"
     t3_write_file "$T3_STATE/serve-dir" "$(readlink -f "$dir")"
   fi
+  t3_start_locked
+}
+
+# Caller holds the control lock and checked that the workspace is set up.
+t3_start_locked() {
   t3_projects_restore
   if t3_running; then t3_say "already running (supervisor $(t3_owner_field pid))"; return 0; fi
   t3_orphans
@@ -232,6 +261,7 @@ t3_cmd_start() {
     t3_die "a previous server left processes behind: ${T3_ORPHANS_TOKEN[*]} ${T3_ORPHANS_SESSION[*]}. Inspect them, then run t3-stop --orphans."
   fi
   if declare -F t3_pending_apply >/dev/null && t3_pending_apply; then return 0; fi
+  [ -n "${T3_BOOT:-}" ] && T3_DIE_RC=75
   t3_start_selected
 }
 

@@ -15,6 +15,15 @@ Purpose-built base image replacing `devcontainers/universal:6`
   patch keeps `/tmp` on disk and empties it once per container start, so
   restart behaviour is unchanged. The build fails if upstream changes the
   block it replaces.
+- `container-start.sh` + `container-start-install.sh` (same second pass):
+  `docker-init.sh` ends by starting `container-start.sh` detached, which runs
+  the active runtime's `on-start.sh` as `codespace`. This covers the starts
+  for which DevPod runs no `postStartCommand` (starting a stopped container, a
+  docker restart). Without an activated runtime it does nothing; the last
+  start that reached a runtime's hook is logged in
+  `~/.cache/aicoding/container-start.log`. A workspace that adds the
+  docker-in-docker feature again keeps both patches: its installer (2.17.0)
+  exits when `docker-init.sh` already exists.
 - `smoke-test.sh <ref>` — contract assertions incl. a privileged dind boot.
 
 ## Build & release

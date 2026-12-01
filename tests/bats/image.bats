@@ -60,6 +60,113 @@ SH
   [[ "$output" == *"upstream changed"* ]]
 }
 
+# container-start.sh against a runtime whose hook records how it was started
+container_start_home() {
+  export HOME="$BATS_TEST_TMPDIR/home"
+  DATA="$HOME/.local/share/aicoding"
+  mkdir -p "$DATA/current" "$DATA/versions/aicoding/rel1"
+  cat > "$DATA/versions/aicoding/rel1/on-start.sh" <<'SH'
+printf '%s\n' "$0" "$PWD" "$USER" "$SHELL" "$DEVPOD_WORKSPACE_ID" "${_NVS_STRIPPED:-unset}" > "$HOME/hook"
+for fd in /proc/$$/fd/*; do readlink "$fd"; done > "$HOME/hook-fds"
+echo "hook says hi"
+SH
+}
+
+container_start() {
+  run env -u AICODING_DATA_DIR _NVS_STRIPPED=1 DEVPOD_WORKSPACE_ID=ws bash "$IMAGE_DIR/container-start.sh" </dev/null
+}
+
+@test "image: container-start runs the active runtime's on-start.sh, with login variables and no inherited descriptor" {
+  container_start_home
+  ln -s ../versions/aicoding/rel1 "$DATA/current/aicoding"
+  exec 71>"$BATS_TEST_TMPDIR/caller.lock"
+  container_start
+  exec 71>&-
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  mapfile -t got < "$HOME/hook"
+  [ "${got[0]}" = "$(readlink -f "$DATA/versions/aicoding/rel1/on-start.sh")" ]
+  [ "${got[1]}" = "$HOME" ]
+  [ "${got[2]}" = "$(id -un)" ]
+  [ -n "${got[3]}" ]
+  [ "${got[4]}" = ws ]
+  [ "${got[5]}" = unset ]
+  if grep -qF caller.lock "$HOME/hook-fds"; then false; fi
+  grep -q 'hook says hi' "$HOME/.cache/aicoding/container-start.log"
+  # an unusable log never skips the hook
+  rm "$HOME/hook"; rm -rf "$HOME/.cache"; mkdir -p "$HOME/.cache/aicoding/container-start.log"
+  container_start
+  [ "$status" -eq 0 ] && [ -e "$HOME/hook" ]
+  rm "$HOME/hook"; rm -rf "$HOME/.cache"; : > "$HOME/.cache"
+  container_start
+  [ "$status" -eq 0 ] && [ -e "$HOME/hook" ]
+}
+
+@test "image: container-start does nothing without an activated release" {
+  container_start_home
+  local case
+  for case in none directory dangling outside unsafe release-symlink escaping-hook; do
+    rm -rf "$DATA/current" "$DATA/versions/aicoding/link" "$DATA/versions/aicoding/esc"
+    mkdir -p "$DATA/current" "$BATS_TEST_TMPDIR/else"
+    cp "$DATA/versions/aicoding/rel1/on-start.sh" "$BATS_TEST_TMPDIR/else/"
+    case "$case" in
+      none) ;;
+      directory) cp -r "$DATA/versions/aicoding/rel1" "$DATA/current/aicoding" ;;
+      dangling) ln -s ../versions/aicoding/gone "$DATA/current/aicoding" ;;
+      outside) ln -s "$BATS_TEST_TMPDIR/else" "$DATA/current/aicoding" ;;
+      unsafe) ln -s ../versions/aicoding/rel1/../rel1 "$DATA/current/aicoding" ;;
+      release-symlink)
+        ln -s "$BATS_TEST_TMPDIR/else" "$DATA/versions/aicoding/link"
+        ln -s ../versions/aicoding/link "$DATA/current/aicoding" ;;
+      escaping-hook)
+        mkdir "$DATA/versions/aicoding/esc"
+        ln -s "$BATS_TEST_TMPDIR/else/on-start.sh" "$DATA/versions/aicoding/esc/on-start.sh"
+        ln -s ../versions/aicoding/esc "$DATA/current/aicoding" ;;
+    esac
+    container_start
+    [ "$status" -eq 0 ] || { echo "$case: status $status"; false; }
+    [ ! -e "$HOME/hook" ] && [ ! -e "$HOME/.cache" ] || { echo "$case ran or logged"; false; }
+  done
+}
+
+@test "image: docker-init.sh starts container-start detached as its last step, once" {
+  init="$BATS_TEST_TMPDIR/docker-init.sh"
+  printf '#!/bin/sh\nset -e\necho docker up\nexec "$@"\n' > "$init"
+  CONTAINER_START_INIT="$init" run bash "$IMAGE_DIR/container-start-install.sh"
+  [ "$status" -eq 0 ]
+  CONTAINER_START_INIT="$init" run bash "$IMAGE_DIR/container-start-install.sh"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c container-start.sh "$init")" -eq 1 ]
+  [[ "$(tail -n 2 "$init")" == 'setsid -f /usr/local/share/aicoding/container-start.sh </dev/null >/dev/null 2>&1 || :'$'\n''exec "$@"' ]]
+  # the hook missing or failing never fails the container's start
+  run sh "$init" echo main
+  [ "$status" -eq 0 ]
+  [ "$output" = $'docker up\nmain' ]
+  # a slow hook neither holds the start nor its pipes
+  printf '#!/bin/sh\nsleep 5\n' > "$BATS_TEST_TMPDIR/slow"; chmod +x "$BATS_TEST_TMPDIR/slow"
+  sed -i "s#/usr/local/share/aicoding/container-start.sh#$BATS_TEST_TMPDIR/slow#" "$init"
+  local start=$SECONDS
+  run sh "$init" echo main
+  [ "$status" -eq 0 ]
+  [ $((SECONDS - start)) -lt 4 ]
+}
+
+@test "image: container-start-install fails the build when upstream's ending changes" {
+  init="$BATS_TEST_TMPDIR/docker-init.sh"
+  printf '#!/bin/sh\nexec "$@"\necho more\n' > "$init"
+  CONTAINER_START_INIT="$init" run bash "$IMAGE_DIR/container-start-install.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"upstream changed"* ]]
+}
+
+@test "image: the second build pass installs container-start, and the smoke test proves it" {
+  grep -qE '^COPY --chmod=0755 container-start.sh container-start-install.sh /usr/local/share/aicoding/$' "$IMAGE_DIR/Dockerfile.tmp-on-disk"
+  grep -qE '^RUN .*container-start-install.sh$' "$IMAGE_DIR/Dockerfile.tmp-on-disk"
+  [ -x "$IMAGE_DIR/container-start.sh" ]
+  bash -n "$IMAGE_DIR/container-start.sh"
+  grep -qF 'cs_started 2' "$IMAGE_DIR/smoke-test.sh"
+}
+
 @test "image: build devcontainer.json keeps user codespace (mount contract)" {
   run jq -r '.remoteUser + " " + .containerUser' "$IMAGE_DIR/devcontainer.json"
   [ "$status" -eq 0 ]

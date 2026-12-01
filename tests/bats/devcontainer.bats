@@ -92,6 +92,20 @@ DEVCONTAINER="$BLUEPRINT_ROOT/devcontainer.json"
   run env HOME="$scratch" AICODING_DATA_DIR="$scratch/data" bash -c "$command"
   [ "$status" -eq 0 ]
   [[ "$output" == *"not enrolled"* ]]
+  grep -q 'not enrolled' "$scratch/.cache/aicoding/t3-boot.log"
+  # an unwritable log changes neither the warning nor the status
+  local sh
+  for sh in bash sh; do
+    rm -rf "$scratch/.cache"; mkdir -p "$scratch/.cache/aicoding/t3-boot.log"
+    run env HOME="$scratch" AICODING_DATA_DIR="$scratch/data" "$sh" -c "$command"
+    [ "$status" -eq 0 ]
+    [ "$output" = "WARN: persistent tooling is not enrolled; verified bootstrap enrollment required" ]
+    rm -rf "$scratch/.cache"; : > "$scratch/.cache"
+    run env HOME="$scratch" AICODING_DATA_DIR="$scratch/data" "$sh" -c "$command"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"not enrolled"* ]]
+  done
+  rm -f "$scratch/.cache"
   mkdir -p "$scratch/data/versions/aicoding/fixture" "$scratch/data/current"
   printf 'printf "%%s\\n" "$0" > "$HOME/startup-path"\n' \
     > "$scratch/data/versions/aicoding/fixture/on-start.sh"

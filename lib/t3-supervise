@@ -17,7 +17,7 @@ for _fd in /proc/$$/fd/*; do
 done
 unset _fd
 exec 9>>"$state/owner.lock" || exit 70
-flock -n 9 || exit 75
+flock -w 3 9 || exit 75
 t3_stat $$ || exit 70
 my_sid=$T3S_SID my_start=$T3S_START
 t3_stat 1 && init_start=$T3S_START || init_start=""
