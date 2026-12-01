@@ -5,7 +5,8 @@
 # model. Success: exit 0, one JSON object on stdout. Blocked: exit 2, one
 # "blocked: ..." line on stderr. Never substitutes another family or harness.
 # With --review-args, print one line of review-by-harness/run.sh arguments
-# instead of JSON, so nobody has to pick the model out of the object.
+# instead of JSON, so nobody has to pick the model out of the object. The
+# line always ends in --review-only.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -231,8 +232,9 @@ if [ "$format" = --review-args ]; then
   # Cursor carries the effort in its model selector; agy is review-only.
   args="--harness $harness --model $resolved_model"
   [ "$harness" = cursor ] || args="$args --effort $effort"
-  # agy can only review, and a council seat never runs a fix pass.
-  if [ "$harness" = antigravity ] || [ -n "$other_role" ]; then args="$args --review-only"; fi
+  # A review the tier asks for is read-only: the session verifies and fixes.
+  # The harness's own fix pass is something the owner asks for by hand.
+  args="$args --review-only"
   printf '%s\n' "$args"
   exit 0
 fi

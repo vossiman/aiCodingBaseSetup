@@ -18,20 +18,24 @@ A script decides, not the session. Run it on the finished, committed head,
 before the review and again before the merge:
 
 ```bash
-bash ~/.claude/skills/review-by-harness/tier.sh [--base REF] [--since REV] [repo-dir]
+bash ~/.claude/skills/review-by-harness/tier.sh [--base REF] [repo-dir]
 ```
 
 It prints `tier:`, the `roles:` to resolve, and the repo's `merge:` and
-`docs:` modes. It counts changed lines against the merge base, leaving out
-lockfiles, images and plain docs. Agent instructions (`CLAUDE.md`,
-`AGENTS.md`, skills, prompts) count as code. Fetch first: the base is
-origin's default branch as your clone has it. For a PR that targets another
-branch, pass `--base origin/<that branch>`.
+`docs:` modes. It counts changed lines against the merge base and fails
+safe. Only files on the plain-docs list (READMEs, changelogs, prose under
+`docs/`) are left out; any other file is code, Markdown included, so agent
+instructions and whatever the lists do not know are counted. Lockfiles and
+images are not counted. A sensitive path, a spec, plan or public text, and a
+file git cannot count each need a review at any size. Fetch first: the base
+is origin's default branch as your clone has it, and the script blocks when
+that is not set. For a PR that targets another branch, pass
+`--base origin/<that branch>`.
 
 | tier | when | reviewers |
 |---|---|---|
 | `none` | plain docs; lockfiles and images; or 10 lines or fewer outside sensitive paths | CI only |
-| `single` | 11 to 799 lines; a design spec, plan or public text; any change on a sensitive path | the `reviewer` route |
+| `single` | 11 to 799 lines; a design spec, plan or public text; any change on a sensitive path; a file git cannot count | the `reviewer` route |
 | `council` | 800 lines or more; or 200 or more on sensitive paths | the `council-1` and `council-2` routes |
 
 The owner can ask for a higher tier than the script prints. The PR body then
@@ -40,7 +44,7 @@ records both: the printed tier and the tier the owner asked for.
 The thresholds and path lists are the `review` block of
 `dev-process-lite/routes.default.json`. A repo overrides single keys in its
 `.dev-process/routes.json`, which is read from the target branch, never from
-the change: a change cannot lower its own tier or switch its own merge mode,
+the change, and a setting it does not know blocks: a change cannot lower its own tier or switch its own merge mode,
 and nothing it says in `.gitattributes` hides its lines (git 2.41 or newer).
 A spec, plan or public text gets its review in any file format, a privacy
 page in HTML as much as one in Markdown. Where `docs: main`, only a change
@@ -54,8 +58,9 @@ session that sometimes takes the easy path. It must never print `none` or
 `merge: auto` by accident, so a failing git, a mistyped setting and a wrong
 base block or rate up. It never takes its settings from the change it rates.
 It does not try to stop a session that sets out to evade it: such a session
-can simply not run it, and enforcement belongs to the merge hook, which runs
-outside the session's control. When this script is reviewed, an honest
+can simply not run it. Enforcement will belong to the merge hook planned as
+phase 2, which runs outside the session's control; until that exists the
+gate is a procedure, not a lock. When this script is reviewed, an honest
 session getting a wrong answer is a P1, and a way to evade it on purpose is
 a P3.
 
@@ -92,8 +97,8 @@ ticket unless the global Dev process rules allow it. The owner can waive a
 review ("merge without review"); write the waiver into the PR body.
 
 After the last round, commits that only fix its findings need no new
-review. Work added after it that is not such a fix does:
-`tier.sh --since <reviewed head>` prints its tier.
+review. Work added after it that is not such a fix does: run `tier.sh`
+again and review at the tier it prints.
 
 ## Running it
 

@@ -165,6 +165,9 @@ change (commit a7b7b83).
    change it rates. Deliberate evasion is out of its scope and rates P3 in a
    review; enforcement belongs to the merge hook of phase 2. The hardening
    already built stays, and no more is added.
+8. After the third round (6, 5 and 6 verified P1s) the owner chose to
+   simplify `tier.sh` instead of patching it again: it fails safe, and the
+   `--since` mode added during the review is dropped.
 
 ## 5. Phase 1: what this change does
 
@@ -216,14 +219,13 @@ above P3 is settled, later commits only fix its findings and CI is green.
 
 `skills/review-by-harness/tier.sh [--base REF] [repo-dir]` prints the tier of
 the change on HEAD from its diff against the merge base. It talks to no model
-and not to GitHub. `--since REV` counts what the change's own files gained
-after a reviewed commit, for work added after a review; a merge of the
-target branch in between is not charged to the change.
+and not to GitHub. It fails safe: what it does not recognize is rated up or
+blocks.
 
 | Tier | When | Reviewers | Share of PRs in the window |
 |---|---|---|---|
-| `none` | Docs only. Code of 10 lines or fewer outside sensitive paths. | CI only | about 23% |
-| `single` | Code of 11 to 799 lines. A design spec, plan or public text. Any change on a sensitive path. | the `reviewer` route (Codex Sol from Claude, Claude Opus from Codex, Codex Astra from Cursor) | about 59% |
+| `none` | Plain docs only. Code of 10 lines or fewer outside sensitive paths. | CI only | about 23% |
+| `single` | Code of 11 to 799 lines. A design spec, plan or public text. Any change on a sensitive path. A file git cannot count. | the `reviewer` route (Codex Sol from Claude, Claude Opus from Codex, Codex Astra from Cursor) | about 59% |
 | `council` | 800 lines or more, or 200 or more on sensitive paths, or the owner asks | the `council-1` and `council-2` routes | about 18% |
 
 Why these cuts: no P1 under 50 lines in 30 reviews; P1s start at about 200
@@ -231,28 +233,36 @@ lines; from 800 lines roughly one PR in three has a P1.
 
 How it counts:
 
+- Plain docs are a list of paths, not a file type: READMEs, changelogs and
+  prose under `docs/`. Only those are left out of the count. Any other file
+  is code, Markdown included, so agent instructions (`CLAUDE.md`,
+  `AGENTS.md`, skills, prompts, agent definitions) and files the lists do
+  not know are counted. A missing pattern then costs a review too many, not
+  one too few.
 - Lockfiles, minified files, snapshots and common image, font and archive
   types are not counted. A pure rename counts zero, and takes the stronger
   class of its two paths.
+- Three things need a review at any size and in any file format: a sensitive
+  path (by default auth, secrets, credentials, redaction, hooks, migrations,
+  install, release, deploy), a spec, plan or public text, and a file git
+  cannot count (binary content, UTF-16 text).
 - Git attributes are read from the target branch (`git --attr-source`, git
-  2.41 or newer) and content that only looks binary is counted (`-a`), so a
-  change cannot hide its lines by calling a file binary. Submodule pins
-  always show. A failing `git diff` blocks.
-- A spec, plan or public text gets its single review in any file format. In
-  a docs format its lines are not counted; in a page format (`privacy.html`)
-  they count as code.
-- Plain docs are not counted. Agent instructions (`CLAUDE.md`, `AGENTS.md`,
-  skills, prompts, templates) count as code, because they change behaviour.
-- Sensitive paths by default: auth, secrets, credentials, redaction, hooks,
-  migrations, install, release, deploy.
+  2.41 or newer), so a change cannot call its own file binary. Submodule
+  pins always show. A failing `git diff` blocks.
+- The base is origin's default branch as the clone records it. The script
+  does not guess it and blocks when it is not set.
+
+The share column of the table was measured with the first classification
+(any Markdown is docs). With the plain-docs list the `single` share will be
+higher; phase 3 measures it.
 
 Settings live in `skills/dev-process-lite/routes.default.json`: `merge`
 (`auto` or `ask`), `docs` (`pr` or `main`) and a `review` block with the
 thresholds and the path lists. A repo overrides single keys in its
 `.dev-process/routes.json`. `tier.sh` reads that file from the target
 branch, so a change cannot lower its own tier or switch its own merge mode,
-and an opt-out that landed after the branch was cut still counts. A present
-key with a wrong value blocks. A change to that file or to `.gitattributes`
+and an opt-out that landed after the branch was cut still counts. An unknown
+key or a wrong value blocks. A change to that file or to `.gitattributes`
 counts as sensitive. `routes.sh` accepts a repo file that holds only
 settings, and takes a role the repo file lacks from the default table.
 
@@ -303,6 +313,12 @@ Two tooling fixes for the 26 failed launches:
   change's own review, round 1 had 6 P1s (Astra) and 2 (Neon), and round 2
   still had 5 (Astra), most of them in text round 1 had read. A cap of two
   would have merged the fixes for those five unread.
+- `tier.sh` changed design in review. It first treated any Markdown as docs
+  and listed exceptions; rounds 2 and 3 kept finding missing exceptions, each
+  one a change rated `none` by mistake. Now only a list of plain-docs paths
+  is left out and everything else counts. The `--since` mode, added in round
+  1 for work after a review, drew a P1 in round 3 and is gone: such work is
+  rated by running `tier.sh` on the whole change again.
 - The check that a filed ticket carries a reason is not in wrap-up's
   `check.sh`, which has no board access. It moves to the kanban server in
   phase 2.
@@ -320,8 +336,8 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
 2. **PR and merge gate, as a hook.** On PR creation: if this session already
    has an open PR in the repo, block and point at it. On merge: refuse when
    the tier is single or council and no review is recorded for the head, or
-   for an ancestor whose later commits `tier.sh --since` rates `none` or the
-   PR body lists as fixes. The owner's waiver is written into the PR body.
+   for an ancestor whose later commits the PR body lists as fixes. The
+   owner's waiver is written into the PR body.
 3. **Repos opt in or out.** `"docs": "main"` where CI does not test docs and
    a push to `main` deploys nothing. `"merge": "ask"` where the owner wants to
    be asked. A repo whose own instructions still say "ask before merging"

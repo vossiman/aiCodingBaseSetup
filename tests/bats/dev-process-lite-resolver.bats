@@ -318,7 +318,7 @@ project_repo() {
 @test "resolver: --review-args prints run.sh arguments on one line" {
   run --separate-stderr bash "$R" claude reviewer --review-args
   [ "$status" -eq 0 ]
-  [ "$output" = "--harness codex --model gpt-6.2-sol --effort high" ]
+  [ "$output" = "--harness codex --model gpt-6.2-sol --effort high --review-only" ]
   run --separate-stderr bash "$R" claude council-1 --review-args
   [ "$output" = "--harness codex --model gpt-6.2-astra --effort high --review-only" ]
   run --separate-stderr bash "$R" claude council-2 --review-args
@@ -374,7 +374,7 @@ project_repo() {
   cd "$TMPDIR/repo"
   run --separate-stderr bash "$R" claude reviewer --review-args
   [ "$status" -eq 0 ]
-  [[ "$output" == "--harness cursor --model "*"-xhigh" ]]
+  [[ "$output" == "--harness cursor --model "*"-xhigh --review-only" ]]
   [[ "$output" != *"--effort"* ]]
 }
 

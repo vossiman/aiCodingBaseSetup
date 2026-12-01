@@ -201,7 +201,10 @@ size:
    offers.
 
 Antigravity is never its own reviewer: for rule 4 a single review uses Codex
-with its Sol family, and a council uses Codex Astra plus Claude Opus.
+with its Sol family, and a council uses Codex Astra plus Claude Opus. Their
+arguments come from
+`bash ~/.claude/skills/dev-process-lite/routes.sh claude council-1 --review-args`
+(Codex Astra) and the same with `codex council-1` (Claude Opus).
 Antigravity cannot start a `dev-process-lite` run: start runs that delegate
 implementation to workers or run unattended from Claude, Codex or Cursor.
 

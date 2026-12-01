@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "_comment": "Defaults for dev-process-lite. A repo pins its own in .dev-process/routes.json. A route names a family (resolved to the newest installed model by routes.sh) or an exact model, which wins. merge, docs and review are read by review-by-harness/tier.sh; a repo file may set any of them.",
+  "_comment": "Defaults for dev-process-lite. A repo pins its own in .dev-process/routes.json. A route names a family (resolved to the newest installed model by routes.sh) or an exact model, which wins. merge, docs and review are read by review-by-harness/tier.sh; a repo file may set any of them, and may hold nothing else. review.docs is a list of plain-docs paths, not of file types: a file it does not name counts as code.",
   "merge": "auto",
   "docs": "pr",
   "review": {
@@ -8,9 +8,9 @@
     "council_lines": 800,
     "sensitive_council_lines": 200,
     "sensitive": ["*auth*", "*secret*", "*credential*", "*redact*", "*hook*", "*migration*", "*install*", "*release*", "*deploy*"],
-    "docs": ["*.md", "*.mdx", "*.rst", "*.adoc"],
-    "docs_as_code": ["*CLAUDE.md", "*AGENTS.md", "*AGENTS.override.md", "*SKILL.md", "*SHIP_CHECK.md", "*REQUIREMENTS.md", "*.tpl", "skills/*", "*/skills/*", "prompts/*", "*/prompts/*", ".claude/*", ".codex/*", ".cursor/*", ".agents/*"],
-    "docs_review": ["specs/*", "*/specs/*", "plans/*", "*/plans/*", "*-spec.md", "*-design.md", "*-plan.md", "*privacy*", "*terms*", "*legal*", "*imprint*", "*impressum*", "*datenschutz*", "*license*", "*notice*", "*store-listing*", "*/play/listing*"],
+    "docs": ["*README.md", "*README.rst", "*CHANGELOG.md", "*CONTRIBUTING.md", "*TODO.md", "docs/*.md", "docs/*.mdx", "docs/*.rst", "docs/*.adoc", "*/docs/*.md", "*/docs/*.mdx", "*/docs/*.rst", "*/docs/*.adoc"],
+    "docs_as_code": ["*CLAUDE.md", "*AGENTS.md", "*AGENTS.override.md", "*SKILL.md", "*SHIP_CHECK.md", "*REQUIREMENTS.md", "*DEV_PROCESS.md", "*.tpl", "skills/*", "*/skills/*", "prompts/*", "*/prompts/*", "*/agents/*", ".claude/*", ".codex/*", ".cursor/*", ".agents/*"],
+    "docs_review": ["specs/*", "*/specs/*", "plans/*", "*/plans/*", "*spec.md", "*spec.rst", "*design.md", "*design.rst", "*plan.md", "*plan.rst", "*privacy*", "*terms*", "*legal*", "*imprint*", "*impressum*", "*datenschutz*", "*license*", "*notice*", "*store-listing*", "*/play/listing*"],
     "ignore": ["*.lock", "*-lock.json", "*-lock.yaml", "go.sum", "*/go.sum", "*.min.js", "*.min.css", "*.snap", "*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.ico", "*.pdf", "*.woff", "*.woff2", "*.ttf", "*.zip", "*.gz", "*.mp3", "*.mp4"]
   },
   "routes": {
