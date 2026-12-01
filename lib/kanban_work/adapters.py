@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from .events import EventIngestor, network_allowed
+from .queue import SUPERVISOR_MAX_AGE
 from .schema import CLAIM_TOOL, BridgeError, qualified_client_version
 from .store import Execution, MAX_OPAQUE, Store
 from .transport import fetch_instructions
@@ -494,8 +495,13 @@ class ClaudeCodexAdapter:
                 "status": "deferred_active_work", "handle": execution.handle,
                 "run_generation": execution.run_generation,
             })
-        if (self.store.has_active_tool_operations(execution.handle, execution.run_generation)
-                or self.store.active_child_executions(harness, execution.native_session_id)):
+        # Past the supervisor's age an unclosed operation or child is a leak,
+        # not work: nothing renews it, so it must not suppress every later Stop.
+        since = self.now() - SUPERVISOR_MAX_AGE
+        if (self.store.has_active_tool_operations(
+                    execution.handle, execution.run_generation, since)
+                or self.store.active_child_executions(
+                    harness, execution.native_session_id, since)):
             return AdapterResult({}, {
                 "status": "deferred_active_work", "handle": execution.handle,
                 "run_generation": execution.run_generation,
@@ -687,8 +693,8 @@ class CursorAdapter(ClaudeCodexAdapter):
 
     def _subagent_stop(self, harness: str, payload: dict) -> AdapterResult:
         # Cursor's documented event has no subagent_id. Summaries, task text,
-        # status and transcript paths are not stable identities, so keep both
-        # child and parent live until an exact native correlation exists.
+        # status and transcript paths are not stable identities, so the child
+        # stays live; it holds the parent's Stop for SUPERVISOR_MAX_AGE at most.
         return AdapterResult({}, {"status": "unsupported_child_correlation"})
 
     def _precompact(self, payload: dict) -> AdapterResult:
@@ -992,7 +998,9 @@ class OpenCodeAdapter:
         event_id = _bounded(payload.get("eventID"), "eventID")
         instance_id = self._instance(payload)
         active_children = []
-        for child in self.store.active_child_executions("opencode", payload["sessionID"]):
+        since = self.now() - SUPERVISOR_MAX_AGE
+        for child in self.store.active_child_executions(
+                "opencode", payload["sessionID"], since):
             if child.subagent_id is None:
                 continue
             captured = self._execution_from_start_id(self._child_start_id(
@@ -1000,7 +1008,8 @@ class OpenCodeAdapter:
             ))
             if captured is not None and captured[0].handle == child.handle:
                 active_children.append(child)
-        if (self.store.has_active_tool_operations(execution.handle, execution.run_generation)
+        if (self.store.has_active_tool_operations(
+                    execution.handle, execution.run_generation, since)
                 or active_children):
             return AdapterResult({}, {
                 "status": "deferred_active_work", "handle": execution.handle,

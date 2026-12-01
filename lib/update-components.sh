@@ -76,7 +76,7 @@ _aicoding_mcp_selected() {
   _aicoding_command_is_linux "$command_name" && return 0
   if _aicoding_command_is_linux claude; then
     registration=$(timeout "${AICODING_PROBE_TIMEOUT:-15}" claude mcp get "$name" </dev/null 2>/dev/null) || registration=""
-    printf '%s\n' "$registration" | grep -q '^[[:space:]]*Command:[[:space:]]*' && return 0
+    grep -q '^[[:space:]]*Command:[[:space:]]*' <<< "$registration" && return 0
   fi
   case "$name" in
     context7)
@@ -320,7 +320,7 @@ _aicoding_claude_mcp_selected() {
   local name=$1 plugin registration
   _aicoding_command_is_linux claude || return 1
   registration=$(_aicoding_claude_mcp_get "$name") || registration=""
-  printf '%s\n' "$registration" | grep -q '^[[:space:]]*Command:[[:space:]]*' && return 0
+  grep -q '^[[:space:]]*Command:[[:space:]]*' <<< "$registration" && return 0
   plugin="${name}@claude-plugins-official"
   jq -e --arg p "$plugin" '.enabledPlugins[$p] == true' "$HOME/.claude/settings.json" >/dev/null 2>&1
 }

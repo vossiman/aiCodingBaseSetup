@@ -880,3 +880,27 @@ PYEOF
   "$RS" --now "$f"
   if grep -q "$V1" "$f"; then false; fi
 }
+
+@test "sweep: a search index is rebuilt on a full rescan and after a deferral, then left alone" {
+  local f="$HOME/.gemini/antigravity-cli/conversation_summaries.db"; mkdir -p "$(dirname "$f")"
+  stale() {
+    python3 - "$f" "$V1" <<'PYEOF'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("create table if not exists conversation_summaries(conversation_id text primary key, preview text)")
+c.execute("create virtual table if not exists conversations_fts using fts5(conversation_id unindexed, title)")
+c.execute("insert into conversations_fts values('a', ?)", (sys.argv[2],)); c.commit()
+c.execute("update conversations_fts set title='plain'"); c.commit()
+PYEOF
+  }
+  stale; old "$f"; grep -qa "$V1" "$f"
+  "$RS" --sweep
+  if grep -qa "$V1" "$f"; then false; fi
+  stale; "$RS" --sweep
+  grep -qxF "$f" "$STATE/deferred"
+  old "$f"; "$RS" --sweep
+  if grep -qa "$V1" "$f"; then false; fi
+  old "$f"; local before; before="$(stat -c '%Y' "$f")"
+  "$RS" --sweep
+  [ "$(stat -c '%Y' "$f")" = "$before" ]
+}
