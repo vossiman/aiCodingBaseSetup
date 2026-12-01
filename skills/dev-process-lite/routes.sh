@@ -42,9 +42,11 @@ root=$(git rev-parse --show-toplevel 2>/dev/null || true)
 if [ -n "$root" ] && [ -f "$root/.dev-process/routes.json" ]; then
   source_file="$root/.dev-process/routes.json"
   # A file may hold only settings (merge, docs, review) and no routes at all.
-  jq -e 'type == "object" and ((has("routes") | not) or
+  jq -e 'type == "object"
+      and ((keys - ["_comment", "docs", "merge", "review", "routes", "version"]) == [])
+      and ((has("routes") | not) or
       ((.routes | type == "object") and all(.routes[]; type == "object") and all(.routes[][]; type == "object")))' \
-    "$source_file" >/dev/null 2>&1 || block "$source_file is not valid JSON with routes.<entry>.<role> objects"
+    "$source_file" >/dev/null 2>&1 || block "$source_file is not valid JSON with routes.<entry>.<role> objects, or has a key that is not known"
 fi
 table=$(jq -c --arg e "$entry" '(.routes // {})[$e] // empty' "$source_file")
 if [ -z "$table" ]; then

@@ -401,3 +401,12 @@ project_repo() {
   [ -z "$output" ]
   [[ "$stderr" == *"an antigravity council seat runs a gemini model" ]]
 }
+
+@test "resolver: a misspelled top-level key blocks instead of selecting the defaults" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routs":{"claude":{"reviewer":{"harness":"codex","model":"gpt-6.1-sol","effort":"high"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude reviewer --review-args
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == "blocked: "*".dev-process/routes.json"*"a key that is not known" ]]
+}

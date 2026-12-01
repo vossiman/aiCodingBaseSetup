@@ -48,15 +48,18 @@ the change, and a setting it does not know blocks: a change cannot lower its own
 and nothing it says in `.gitattributes` hides its lines (git 2.41 or newer).
 A spec, plan or public text gets its review in any file format, a privacy
 page in HTML as much as one in Markdown. Where `docs: main`, only a change
-with `docs-only: yes` at tier `none` goes straight to `main`. `merge: auto`
+with `docs-only: yes` at tier `none` goes straight to `main`, and only when
+it was rated against the default branch. `merge: auto`
 covers the settings file only: a repo whose instructions on the target
 branch say "ask before merging" is still asked, also by the PR that removes
 that line.
 
 What the script holds up against (owner decision, 2026-12-01): an honest
 session that sometimes takes the easy path. It must never print `none` or
-`merge: auto` by accident, so a failing git, a mistyped setting and a wrong
-base block or rate up. It never takes its settings from the change it rates.
+`merge: auto` by accident, so a failing git, a mistyped setting and a base
+it would have to guess all block. It cannot tell a wrong `--base` from the
+right one: before a merge, compare its `base:` and `head:` lines with the
+PR's own base and head. It never takes its settings from the change it rates.
 It does not try to stop a session that sets out to evade it: such a session
 can simply not run it. Enforcement will belong to the merge hook planned as
 phase 2, which runs outside the session's control; until that exists the

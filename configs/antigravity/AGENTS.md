@@ -187,8 +187,9 @@ size:
 3. **One open PR per session and repo.** Later work goes onto that branch
    until it merges, and several tickets may close in one PR. Docs, comments
    and renames that come up along the way ride along; they never get their
-   own PR or ticket. Where `tier.sh` prints `docs: main` and `docs-only: yes`
-   at tier `none`, the change goes straight to `main`.
+   own PR or ticket. Where `tier.sh`, run against the default branch, prints
+   `docs: main` and `docs-only: yes` at tier `none`, the change goes straight
+   to that branch.
 4. **Review before merge, on the finished head**, at the tier that
    `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, single or
    council. Fetch first, and add `--base origin/<branch>` when the PR targets
@@ -204,7 +205,8 @@ Antigravity is never its own reviewer: for rule 4 a single review uses Codex
 with its Sol family, and a council uses Codex Astra plus Claude Opus. Their
 arguments come from
 `bash ~/.claude/skills/dev-process-lite/routes.sh claude council-1 --review-args`
-(Codex Astra) and the same with `codex council-1` (Claude Opus).
+(Codex Astra) and the same with `codex council-1` (Claude Opus). If either
+line names `--harness antigravity`, stop and ask the owner.
 Antigravity cannot start a `dev-process-lite` run: start runs that delegate
 implementation to workers or run unattended from Claude, Codex or Cursor.
 

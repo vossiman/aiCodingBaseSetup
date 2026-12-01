@@ -197,8 +197,9 @@ size:
 3. **One open PR per session and repo.** Later work goes onto that branch
    until it merges, and several tickets may close in one PR. Docs, comments
    and renames that come up along the way ride along; they never get their
-   own PR or ticket. Where `tier.sh` prints `docs: main` and `docs-only: yes`
-   at tier `none`, the change goes straight to `main`.
+   own PR or ticket. Where `tier.sh`, run against the default branch, prints
+   `docs: main` and `docs-only: yes` at tier `none`, the change goes straight
+   to that branch.
 4. **Review before merge, on the finished head**, at the tier that
    `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, single or
    council. Fetch first, and add `--base origin/<branch>` when the PR targets

@@ -40,7 +40,9 @@ base=""
 repo="."
 while [ $# -gt 0 ]; do
   case "$1" in
-    --base) base="${2:?--base needs a ref}"; shift 2 ;;
+    --base)
+      [ $# -ge 2 ] && [ -n "$2" ] || block "--base needs a ref"
+      base=$2; shift 2 ;;
     -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) block "unknown option '$1'" ;;
     *) repo="$1"; shift ;;
@@ -65,8 +67,11 @@ start=$(git merge-base "$base_sha" HEAD 2>/dev/null) || block "no merge base bet
 # --- Settings, from the target branch -------------------------------------------
 repo_json='{}'
 config_source="defaults"
-if git cat-file -e "$base_sha:$config_path" 2>/dev/null; then
-  repo_json=$(git show "$base_sha:$config_path") || block "cannot read $config_path on $base"
+# Absent means the tree does not list it. A listed file that cannot be read
+# (a partial clone, offline) blocks: it may hold the repo's opt-out.
+listed=$(git ls-tree "$base_sha" -- "$config_path" 2>/dev/null) || block "cannot list $base"
+if [ -n "$listed" ]; then
+  repo_json=$(git show "$base_sha:$config_path" 2>/dev/null) || block "cannot read $config_path on $base"
   config_source="$config_path on $base (${base_sha:0:7})"
   # An unknown key or a wrong value blocks; neither ever becomes a default.
   jq -e '
@@ -204,15 +209,13 @@ while IFS= read -r -d '' record; do
   case "$file_class" in
     0) ignored_files=$((ignored_files + 1)) ;;
     1) docs_files=$((docs_files + 1)) ;;
-    3)
-      code_lines=$((code_lines + lines))
-      code_files=$((code_files + 1))
-      if [ "$file_sensitive" -eq 1 ]; then
-        sensitive_lines=$((sensitive_lines + lines))
-        sensitive_files=$((sensitive_files + 1))
-      fi
-      ;;
+    3) code_lines=$((code_lines + lines)); code_files=$((code_files + 1)) ;;
   esac
+  # A sensitive path counts toward the council in any format, docs included.
+  if [ "$file_sensitive" -eq 1 ] && [ "$file_class" -ne 0 ]; then
+    sensitive_lines=$((sensitive_lines + lines))
+    sensitive_files=$((sensitive_files + 1))
+  fi
 done < "$numstat"
 
 # Plain docs and nothing else, none of them a spec, public text or sensitive.
@@ -266,6 +269,7 @@ printf 'not counted: %s docs files, %s ignored files\n' "$docs_files" "$ignored_
 printf 'needs a review at any size: %s files\n' "$review_files"
 printf 'docs-only: %s\n' "$docs_only"
 printf 'base: %s (%s), counted from %s\n' "$base" "${base_sha:0:7}" "${start:0:7}"
+printf 'head: %s\n' "$(git rev-parse --short=7 HEAD)"
 printf 'merge: %s\n' "$merge_mode"
 printf 'docs: %s\n' "$docs_mode"
 printf 'settings: %s\n' "$config_source"

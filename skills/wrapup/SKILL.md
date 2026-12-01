@@ -104,10 +104,10 @@ The owner's explicit invocation authorizes these, for work that is mine:
   `bash ~/.claude/skills/review-by-harness/tier.sh` prints `merge: auto` (after
   a fetch, and with `--base origin/<branch>` when the PR targets another branch
   than the default), the repo's instructions on the target branch do not say to
-  ask, CI is green, and, unless the tier is `none` or the owner waived the
-  review, the review rounds are over as the `review-by-harness` skill counts
-  them, every finding above P3 is fixed or declined with a reason and the
-  commits after the last reviewed head only fix its findings
+  ask, CI is green, and every known finding above P3 is fixed or declined with
+  a reason. Unless the tier is `none` or the owner waived the review, the
+  review rounds must also be over as the `review-by-harness` skill counts them,
+  with only fixes for its findings after the last reviewed head
 - delete this session's merged worktrees and local branches
 - stop processes this session started
 - the kanban and wiki writes above

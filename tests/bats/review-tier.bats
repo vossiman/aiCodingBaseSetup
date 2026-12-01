@@ -372,3 +372,46 @@ field() { sed -n "s/^$1: //p" <<<"$output"; }
   [ "$(field docs-only)" = "no" ]
   [[ "$output" == *"in 1 files"* ]]
 }
+
+@test "tier: a plan is a plan in any docs format, MDX is code, a test spec is not a spec" {
+  commit_file docs/PLAN.adoc 20
+  tier
+  [ "${lines[0]}" = "tier: single" ]
+  [ "$(field docs-only)" = "no" ]
+  fresh mdx
+  commit_file docs/tutorial.mdx 800
+  tier
+  [ "${lines[0]}" = "tier: council" ]
+  fresh test-spec
+  commit_file src/app/login.spec.ts 5
+  tier
+  [ "${lines[0]}" = "tier: none" ]
+}
+
+@test "tier: sensitive lines count toward the council in a docs format too" {
+  commit_file docs/DEPLOY.md 200
+  tier
+  [ "${lines[0]}" = "tier: council" ]
+  [[ "$output" == *"200 lines on sensitive paths"* ]]
+}
+
+@test "tier: a settings file the target lists but git cannot read blocks" {
+  commit_file src/a.py 5
+  local bad
+  git update-index --add --cacheinfo 100644,1111111111111111111111111111111111111111,.dev-process/routes.json
+  bad=$(git commit-tree "$(git write-tree --missing-ok)" -p main -m "config blob missing")
+  git reset -q
+  run --separate-stderr bash "$T" --base "$bad"
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == "blocked: cannot read .dev-process/routes.json on "* ]]
+}
+
+@test "tier: --base without a value blocks, and the head is printed" {
+  commit_file src/a.py 5
+  run --separate-stderr bash "$T" --base
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == "blocked: --base needs a ref" ]]
+  tier
+  [ "$(field head)" = "$(git rev-parse --short=7 HEAD)" ]
+}

@@ -69,8 +69,9 @@ applies, though it feels heavy for this" (lean-iptv, 2026-11-16).
 - 25% are flagged as follow-ups (143 PRs: 136 share files with a PR merged
   in the previous 24 hours, 7 by title or branch only). The 92 chains hold
   228 PRs with their parents; the worst is nine PRs in 27 hours in holidays.
-- 56 of the 94 desktop sessions that opened a PR opened two or more, 36 opened
-  three or more. An invoked overseer run still averages 3.0 PRs.
+- Of the 94 desktop sessions that opened a PR, 48 opened two or more and 29
+  opened three or more (56 and 36 by PR-create calls, retries included). An
+  invoked overseer run still averages 3.0 PRs.
 - 95 of 161 lean-iptv PRs carry a ticket key: one ticket, one branch, one PR.
 - Review after merge creates fix PRs: aiCodingBaseSetup #282 to #292 were
   followed by #293 and #294; the retention mechanism took five PRs in eight
@@ -299,7 +300,8 @@ new review; other work added after it does.
 Two tooling fixes for the 26 failed launches:
 
 - `routes.sh <entry> <role> --review-args` prints `run.sh` arguments on one
-  line, for example `--harness codex --model gpt-6.2-sol --effort high`.
+  line, for example
+  `--harness codex --model gpt-6.2-sol --effort high --review-only`.
 - `run.sh` refuses a `--model` that is not a model id and names that option.
 
 ### Where this differs from the draft the owner approved
@@ -348,7 +350,7 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
 |---|---|---|
 | Wrap-up sessions that file a ticket | 38 of 75 | under 10%, each with a reason |
 | Tickets closed within 48 h by a PR of 50 lines or fewer | 47 | under 5 |
-| Agent PRs per week | about 100 | about 50 |
+| PRs per week (bots and release PRs left out) | about 100 | about 50 |
 | PRs of 50 lines or fewer | 32% | under 15% |
 | Docs-only PRs | 15% | under 5% |
 | Follow-up PRs within 24 h | 25% | under 10% |
