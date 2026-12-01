@@ -15,8 +15,15 @@ SANDBOX="${REVIEW_SANDBOX:--s workspace-write}"
 # The reviewer prompt inlines whole diffs; keep it out of the memory router.
 export MEMORY_HINT=off
 verb="$1"
-wt="$2"
+wt="$(cd "$2" && pwd -P)"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# A worktree of a repository the user trusts inherits that trust, and with it
+# the PR's own .codex/ configuration (hooks, MCP servers). Mark the worktree
+# untrusted for this invocation only. --ignore-user-config also keeps the
+# user's MCP servers, sandbox mode and review model out; managed hooks stay.
+isolate=(--ignore-user-config
+         -c "projects={ $(jq -n --arg p "$wt" '$p') = { trust_level = \"untrusted\" } }")
 
 case "$verb" in
   review)
@@ -28,8 +35,11 @@ case "$verb" in
     prompt="Review the changes from $base to HEAD in this repository (run \`git diff $base...HEAD\` to see them).
 
 $(cat "$here/../prompts/review.md")"
-    ( cd "$wt" && codex exec review \
+    # codex exec review takes no -s, and without these it inherits the user's
+    # sandbox: workspace-write on a host, full access in a devpod container.
+    ( cd "$wt" && codex exec review "${isolate[@]}" \
         -m "$MODEL" -c model_reasoning_effort="$EFFORT" \
+        -c 'sandbox_mode="read-only"' -c 'approval_policy="never"' \
         --json -o "$out/review.md" \
         "$prompt" \
         </dev/null >"$out/review.jsonl" 2>"$out/review.err" )
@@ -37,7 +47,7 @@ $(cat "$here/../prompts/review.md")"
   fix)
     out="$3"
     # shellcheck disable=SC2086  # SANDBOX is deliberately word-split.
-    ( cd "$wt" && codex exec $SANDBOX \
+    ( cd "$wt" && codex exec $SANDBOX "${isolate[@]}" \
         -m "$MODEL" -c model_reasoning_effort="$EFFORT" \
         -o "$out/fix.md" \
         "$(cat "$here/../prompts/fix.md")" \

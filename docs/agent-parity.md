@@ -137,8 +137,13 @@ Antigravity honours `REVIEW_MODEL` but takes its effort only from `--effort`.
 It reviews in `agy --mode plan`, started outside the checkout with session rules that allow reading the checkout and deny shell, MCP, writes and web access, and is review-only: `--review-only` is required.
 
 Claude review exposes only Read/Glob/Grep, with MCP tools excluded and
-`dontAsk` permission mode. The driver verifies that review left the worktree
-unchanged. PR-controlled `.review-round` paths are refused before any report
+`dontAsk` permission mode. Codex review runs in a read-only sandbox, and both
+Codex passes ignore the user configuration and mark the worktree untrusted.
+Cursor review runs in a temporary workspace with a copy of the tracked files,
+and its fix pass is refused when the PR changes agent configuration. The
+driver verifies that review left the worktree unchanged, ignored files
+included, also before a fix pass. PR metadata is read from the repository
+behind `origin`. PR-controlled `.review-round` paths are refused before any report
 write. Instruction paths must resolve to regular files inside the worktree.
 Replacement is atomic and retains existing file modes. Cleanup restores
 valid instruction files on handled termination; unsafe harness changes are

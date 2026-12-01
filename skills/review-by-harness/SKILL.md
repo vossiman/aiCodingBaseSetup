@@ -86,18 +86,24 @@ selector (including bracket parameters on supported models); a separate
 for older scripts, but skill-driven runs should always make the choice explicit.
 
 - `--harness auto` (default) chooses Claude when called from Codex and Codex
-  when called from Claude. Pass `--caller codex` or `--caller claude` when the
-  runtime marker is unavailable. Explicit `--harness` always wins.
+  when called from Claude. A Codex session started from Claude Code carries
+  both runtime markers and counts as Codex. Pass `--caller codex` or
+  `--caller claude` when the marker is unavailable. Explicit `--harness`
+  always wins.
 - `--harness claude`: the Opus family (`opus` alias) at high effort.
   Review has only Read/Glob/Grep tools and no MCP tools. Fix uses native
   sandboxing where available; the existing `REVIEW_SANDBOX='-s danger-full-access'` opt-in
   applies where user namespaces are unavailable. Cursor's `--force` is not
   a Claude opt-in. User and managed hooks remain active.
 - `--harness codex`: the Sol family (`gpt-6.2-sol` today) at high reasoning, via `codex exec
-  review`. Has a real built-in review mode.
+  review`. Has a real built-in review mode. The review runs in a read-only
+  sandbox. Both passes ignore your Codex user configuration (so none of your
+  MCP servers) and mark the worktree untrusted; managed hooks still run.
 - `--harness cursor`: Grok 4.7 high, via `cursor-agent`. No built-in review
   mode, so the diff is handed to it with `prompts/review.md`. The review
-  runs in a temporary copy of the checkout without its `.cursor` directories.
+  runs in a temporary workspace that holds the diff and a copy of the tracked
+  files one level down. The fix pass is refused when the PR changes agent
+  configuration.
 - `--harness antigravity`: the Neon family (`gemini-4-neon`) at high effort,
   via `agy --mode plan`, started in an empty directory with session rules
   that allow reading the checkout and deny shell, MCP, file writes and web
@@ -107,7 +113,13 @@ for older scripts, but skill-driven runs should always make the choice explicit.
   unfamiliar repo.
 
 Each run makes a fresh worktree at `.claude/worktrees/review-pr<N>-<harness>`,
-reset to the PR head. It never commits and never pushes. The PR must not
+reset to the PR head. It never commits and never pushes. PR metadata comes
+from the repository behind `origin`, like the fetched head, whatever
+`GH_REPO` or `gh repo set-default` say (`REVIEW_GH_REPO` names it
+explicitly). A run refuses to start while the same review branch is checked
+out in another checkout of the repo: reviews of one PR and harness belong
+to one checkout. After the review pass the driver checks that the worktree
+is unchanged, ignored files included, and it does so before a fix pass too. The PR must not
 contain `.review-round`: the driver refuses any pre-existing scratch path
 before writing reports, including directories containing symlinks. Instruction
 paths must be regular files or symlinks resolving to regular files inside the
@@ -182,8 +194,9 @@ are incorporated, that is, verified fixes are committed on the PR branch:
   handback as `handback.diff` (binary-safe, against the reviewed commit)
   plus `handback-untracked.tar` for new files and `out/` files. When the
   reviewed commit is unknown it also holds `handback.bundle`, a git bundle
-  of the commits on the worktree's HEAD that no remote or fetched PR ref
-  has (none when there are no such commits). A second archive of the same
+  of the commits on the worktree's HEAD that the default branch does not
+  hold (all remote-tracking refs when `origin/HEAD` is unset; none when
+  there are no such commits). A second archive of the same
   review gets a `-2` suffix. Nothing is written inside the worktree, and a
   `.review-round` the PR itself tracks is never copied. If any archive step
   fails, the worktree is kept and cleanup exits 1.
@@ -199,7 +212,8 @@ are incorporated, that is, verified fixes are committed on the PR branch:
 - Cleanup asks GitHub about the repo behind `origin` (https, scp-style or
   SSH-over-443 URLs), so `GH_REPO` or a `gh repo set-default` pointing
   elsewhere cannot mark the wrong PR merged. An origin it cannot resolve
-  makes every state `UNKNOWN`, which leaves reviews alone; `REVIEW_GH_REPO`
+  makes every state `UNKNOWN`: `--prune` then skips the review, and an
+  explicit cleanup still keeps a worktree with a handback. `REVIEW_GH_REPO`
   names the repo explicitly. It finds reviews made from any checkout of the
   repo, and only those `run.sh` made (with its `.review-round/run.json`): a
   lookalike worktree is reported, never removed.
@@ -258,8 +272,8 @@ reach for:
 | | review | fix |
 |---|---|---|
 | **claude** | file-reading tools only | native sandbox, or existing full-access opt-in |
-| **codex** | works out of the box | native sandbox (setuid bwrap in the devpod image) |
-| **cursor** | works out of the box | works with `REVIEW_APPROVAL=--force` |
+| **codex** | read-only sandbox | native sandbox (setuid bwrap in the devpod image) |
+| **cursor** | works out of the box | works with `REVIEW_APPROVAL=--force`; refused when the PR changes agent configuration |
 | **antigravity** | plan mode, read-only | none: review-only |
 
 Antigravity has no fix pass because its headless default mode is unconfined:
@@ -267,10 +281,10 @@ it ran shell commands and wrote files without a prompt. The review does not
 rely on plan mode alone. agy runs hooks and plugins from a `.agents/`
 directory in its workspace, and the checkout is PR-controlled, so the adapter
 starts agy in an empty directory and never adds the checkout as a workspace.
-It passes session `--settings` that allow `read_file` for the checkout
-and its report directory only, and deny `command(*)`, `mcp(*)`,
-`write_file(*)`, `read_url(*)` and
-`execute_url(*)`. Deny outranks allow in agy, so an allow rule in your own
+It passes session `--settings` that grant `read_file` for the checkout and
+its report directory (agy can read its workspace and the temp directories
+anyway, so this is a grant, not a boundary), and deny `command(*)`,
+`mcp(*)`, `write_file(*)`, `read_url(*)` and `execute_url(*)`. Deny outranks allow in agy, so an allow rule in your own
 settings does not widen the review. The checkout's `AGENTS.md` is not loaded;
 the session rules travel in the prompt. These are the CLI's own permission
 rules, not an OS sandbox, and the run header says `sandbox: none`.
@@ -347,31 +361,44 @@ are a human's call:
 
 ## The PR's own agent configuration is not trusted
 
-A pull request can carry agent configuration, and three of the four CLIs
-run commands from it without asking. Measured 2026-11-30 with a checkout
-that held hook files touching a marker:
+A pull request can carry agent configuration, and every one of the four
+CLIs runs commands from it under some condition. Measured 2026-11-30 and
+2026-12-01 with checkouts that held hook files touching a marker:
 
 | harness | what the checkout could run | what the adapter does |
 |---|---|---|
 | **claude** | hooks in `.claude/settings.json` (all four tried ran) | `--setting-sources user` in both passes: project and local settings are not loaded, your own and managed hooks stay |
-| **cursor** | hooks in `.cursor/hooks.json` (three of five tried ran; the adapter passes `--trust`) | the review runs in a temporary copy of the checkout with every `.cursor` directory removed |
+| **cursor** | hooks in `.cursor/hooks.json`, and Claude-format hooks in `.claude/settings.json`, both from the workspace root (the adapter passes `--trust`) | the review gets a temporary workspace with the diff and a copy of the tracked files in `checkout/`; nothing at the copy's root is at the workspace root, and neither hook file ran from there |
 | **antigravity** | hooks in `.agents/hooks.json` | the review starts in an empty directory, under session deny rules |
-| **codex** | nothing: codex 0.172.0 printed "Untrusted project-local configuration is disabled" and ran no hook from `.codex/hooks.json` | nothing |
+| **codex** | nothing while the project is untrusted. A worktree of a repository you trust inherits that trust: with the main checkout trusted, a hook in the worktree's `.codex/hooks.json` ran (0.172.0) | both passes pass `-c 'projects={ "<worktree>" = { trust_level = "untrusted" } }'`, which brought the "Untrusted project-local configuration is disabled" warning back, plus `--ignore-user-config` |
 
-Two limits. The cursor fix pass still runs inside the checkout, because it
-has to edit there, so do not run a cursor fix pass on a PR you do not
-trust. And codex is safe only while the project is not trusted: `codex exec
---trust` saves trust for a project, which enables its project configuration
-and MCP commands (it does not override a project marked untrusted). Hooks
-have a separate trust, granted per hook in the `/hooks` browser. Whether a
-review worktree inherits a trusted repo's project trust was not measured,
-and a project-level `.codex/config.toml` was not tested.
+The Codex review pass also had no sandbox of its own: `codex exec review`
+takes no `-s` and inherited the user's `sandbox_mode`, which is
+`workspace-write` on a host and `danger-full-access` on the container
+profile. A review created a file in a probe. The adapter now passes
+`sandbox_mode="read-only"`, and the same probe could not write.
 
-Side effect for claude and antigravity: the checkout's `CLAUDE.md` and
-`AGENTS.md` are no longer loaded automatically. Their prompts tell the
+The driver has two guards of its own. Git resolves a relative
+`core.hooksPath` inside the worktree for commands run there, so the one
+checkout the driver does in the worktree (restoring a symlinked instruction
+file) runs with hooks off. And the adapters write their diffs with
+`--no-ext-diff --no-textconv`, so a PR's `.gitattributes` cannot pick a
+configured diff program.
+
+What is left: a cursor fix pass has to work inside the checkout, where
+those hooks run. The driver therefore refuses it when the PR itself changes
+anything under `.cursor`, `.claude`, `.codex` or `.agents` (any case, any
+depth); configuration the PR did not touch is the repository owner's own.
+A fix pass of any harness also runs the PR's tests when it follows the fix
+prompt, inside whatever sandbox that harness has, so keep fix passes for
+PRs you trust. Not tested: a project-level `.codex/config.toml` (the
+secrets guard refuses to write a file of that name), and any of this on
+macOS or in a devpod container.
+
+Side effect: the checkout's `CLAUDE.md` and `AGENTS.md` are not loaded
+automatically by claude, cursor and antigravity. Their prompts tell the
 reviewer to read those files as background, and the session rules below
-reach claude through the system prompt and antigravity through the prompt.
-The cursor copy keeps `AGENTS.md`, so cursor loads it as before.
+reach claude through the system prompt and the other two through the prompt.
 
 ## The harness gets session rules, not just a prompt
 

@@ -13,7 +13,7 @@ setup() {
 printf '%s\n' "$@" > "$LOG"
 pwd > "$LOG.cwd"
 find . -name .git -prune -o -print | sort > "$LOG.tree"
-cat .review-round/diff.patch > "$LOG.diff" 2>/dev/null
+cat diff.patch > "$LOG.diff" 2>/dev/null
 eval "last=\${$#}"
 printf '%s' "$last" > "$LOG.last"
 echo 'Adapter report'
@@ -37,7 +37,7 @@ STUB
 }
 teardown() { rm -rf "$TEST_DIR"; }
 
-@test "cursor review runs in a copy of the checkout and removes the copy" {
+@test "cursor review runs in a temporary workspace and removes it" {
   run "$ADAPTER" review "$REPO" HEAD~1 "$OUT"
   [ "$status" -eq 0 ]
   local cwd; cwd=$(cat "$LOG.cwd")
@@ -47,21 +47,29 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ "$(cat "$OUT/review.md")" = 'Adapter report' ]
 }
 
-@test "cursor review copy holds the source and untracked rules but no .cursor directory" {
-  run "$ADAPTER" review "$REPO" HEAD~1 "$OUT"
+@test "cursor workspace root holds only the diff and a nested copy of tracked files" {
+  mkdir "$REPO/.Cursor"; echo x > "$REPO/.Cursor/hooks.json"
+  git -C "$REPO" add .Cursor
+  git -C "$REPO" -c user.name=t -c user.email=t@t commit -qm case
+  run "$ADAPTER" review "$REPO" HEAD~2 "$OUT"
   [ "$status" -eq 0 ]
-  grep -qx ./src.txt "$LOG.tree"
-  grep -qx ./sub/kept.txt "$LOG.tree"
-  grep -qx ./AGENTS.md "$LOG.tree"
-  if grep -q '\.cursor' "$LOG.tree"; then false; fi
+  [ "$(grep -c -E '^\./[^/]+$' "$LOG.tree")" -eq 2 ]
+  grep -qx ./checkout "$LOG.tree"
+  grep -qx ./diff.patch "$LOG.tree"
+  grep -qx ./checkout/src.txt "$LOG.tree"
+  grep -qx ./checkout/sub/kept.txt "$LOG.tree"
+  if grep -qi '\.cursor' "$LOG.tree"; then false; fi
+  if grep -q 'review-round' "$LOG.tree"; then false; fi
   [ -e "$REPO/.cursor/hooks.json" ]
 }
 
-@test "cursor review is read-only and finds the diff inside its workspace" {
+@test "cursor review is read-only, carries the session rules and points at the copy" {
   run "$ADAPTER" review "$REPO" HEAD~1 "$OUT"
   [ "$status" -eq 0 ]
   [ "$(grep -A1 -x -- --mode "$LOG" | tail -n 1)" = ask ]
-  grep -q '.review-round/diff.patch (base: HEAD~1)' "$LOG.last"
+  grep -q 'diff.patch (base: HEAD~1)' "$LOG.last"
+  grep -q 'checkout/' "$LOG.last"
+  grep -q 'never call the kanban MCP write tools' "$LOG.last"
   grep -qF "$(head -n 1 "$BLUEPRINT_ROOT/skills/review-by-harness/prompts/review.md")" "$LOG.last"
   grep -q '+change' "$LOG.diff"
   grep -q '+change' "$OUT/diff.patch"
