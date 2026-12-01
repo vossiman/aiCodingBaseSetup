@@ -314,3 +314,34 @@ project_repo() {
   [ "$status" -eq 2 ]
   [[ "$stderr" == *"is not one of claude, codex, cursor, antigravity" ]]
 }
+
+@test "resolver: --review-args prints run.sh arguments on one line" {
+  run --separate-stderr bash "$R" claude reviewer --review-args
+  [ "$status" -eq 0 ]
+  [ "$output" = "--harness codex --model gpt-6.2-sol --effort high" ]
+  run --separate-stderr bash "$R" claude council-1 --review-args
+  [ "$output" = "--harness codex --model gpt-6.2-astra --effort high" ]
+  run --separate-stderr bash "$R" claude council-2 --review-args
+  [ "$output" = "--harness antigravity --model gemini-4-neon --effort high --review-only" ]
+  run --separate-stderr bash "$R" codex council-1 --review-args
+  [ "$output" = "--harness claude --model opus --effort high" ]
+}
+
+@test "resolver: --review-args leaves the effort out for cursor" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"reviewer":{"harness":"cursor","family":"grok","effort":"xhigh"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude reviewer --review-args
+  [ "$status" -eq 0 ]
+  [[ "$output" == "--harness cursor --model "*"-xhigh" ]]
+  [[ "$output" != *"--effort"* ]]
+}
+
+@test "resolver: --review-args needs a role, and other options block" {
+  run --separate-stderr bash "$R" claude "" --review-args
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == "blocked: --review-args needs a role" ]]
+  run --separate-stderr bash "$R" claude reviewer --json
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == "blocked: unknown option '--json'"* ]]
+}

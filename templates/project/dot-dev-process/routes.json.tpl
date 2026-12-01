@@ -1,27 +1,45 @@
 {
   "version": 1,
-  "_comment": "Defaults for dev-process-lite. A repo pins its own in .dev-process/routes.json. A route names a family (resolved to the newest installed model by routes.sh) or an exact model, which wins.",
+  "_comment": "Defaults for dev-process-lite. A repo pins its own in .dev-process/routes.json. A route names a family (resolved to the newest installed model by routes.sh) or an exact model, which wins. merge, docs and review are read by review-by-harness/tier.sh; a repo file may set any of them.",
+  "merge": "auto",
+  "docs": "pr",
+  "review": {
+    "none_max_lines": 10,
+    "council_lines": 800,
+    "sensitive_council_lines": 200,
+    "sensitive": ["*auth*", "*secret*", "*credential*", "*redact*", "*hook*", "*migration*", "*install*", "*release*", "*deploy*"],
+    "docs": ["*.md", "*.mdx", "*.txt", "*.rst", "docs/*", "LICENSE*"],
+    "docs_as_code": ["*CLAUDE.md", "*AGENTS.md", "*SKILL.md", "*.tpl", "skills/*", "*/skills/*", "*/prompts/*", ".claude/*", ".codex/*", ".cursor/*"],
+    "docs_review": ["*/specs/*", "*/plans/*", "*-spec.md", "*-design.md", "*-plan.md", "*privacy*", "*terms*", "*legal*", "*imprint*", "*impressum*", "*datenschutz*"],
+    "ignore": ["*.lock", "*-lock.json", "*-lock.yaml", "go.sum", "*.min.js", "*.min.css", "*.snap"]
+  },
   "routes": {
     "claude": {
       "overseer": { "harness": "claude", "family": "opus", "effort": "high" },
       "implementer": { "harness": "claude", "family": "sonnet", "effort": "low", "note": "low since 2026-10-03: phase 1 low/medium pairs were byte-identical for plans that carry the code; use medium when the brief leaves design to the implementer." },
       "complex-implementer": { "harness": "claude", "family": "opus", "effort": "high" },
       "reviewer": { "harness": "codex", "family": "sol", "effort": "high" },
-      "assessor": { "harness": "claude", "family": "opus", "effort": "high" }
+      "assessor": { "harness": "claude", "family": "opus", "effort": "high" },
+      "council-1": { "harness": "codex", "family": "astra", "effort": "high" },
+      "council-2": { "harness": "antigravity", "family": "neon", "effort": "high" }
     },
     "codex": {
       "overseer": { "harness": "codex", "family": "sol", "effort": "high" },
       "implementer": { "harness": "codex", "family": "luna", "effort": "medium", "note": "Owner choice as the Sonnet-level counterpart; unproven, revisit with own evals." },
       "complex-implementer": { "harness": "codex", "family": "sol", "effort": "high" },
       "reviewer": { "harness": "claude", "family": "opus", "effort": "high" },
-      "assessor": { "harness": "codex", "family": "sol", "effort": "high" }
+      "assessor": { "harness": "codex", "family": "sol", "effort": "high" },
+      "council-1": { "harness": "claude", "family": "opus", "effort": "high" },
+      "council-2": { "harness": "antigravity", "family": "neon", "effort": "high" }
     },
     "cursor": {
       "overseer": { "harness": "cursor", "family": "grok", "effort": "xhigh" },
       "implementer": { "harness": "cursor", "family": "grok", "effort": "medium" },
       "complex-implementer": { "harness": "cursor", "family": "grok", "effort": "xhigh" },
       "reviewer": { "harness": "codex", "family": "astra", "effort": "high", "note": "Owner override 2026-10-03: the only frontier row. Alternative: harness claude, family fable." },
-      "assessor": { "harness": "cursor", "family": "grok", "effort": "xhigh" }
+      "assessor": { "harness": "cursor", "family": "grok", "effort": "xhigh" },
+      "council-1": { "harness": "codex", "family": "astra", "effort": "high" },
+      "council-2": { "harness": "antigravity", "family": "neon", "effort": "high" }
     }
   }
 }

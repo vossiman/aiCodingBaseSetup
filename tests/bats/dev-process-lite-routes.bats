@@ -8,15 +8,29 @@ setup() {
   F="$BLUEPRINT_ROOT/skills/dev-process-lite/routes.default.json"
 }
 
-@test "routes: version 1, three entries, five roles, valid fields" {
+@test "routes: version 1, three entries, seven roles, valid fields" {
   run jq -e '
     .version == 1
     and (.routes | keys) == ["claude", "codex", "cursor"]
-    and all(.routes[]; keys == ["assessor", "complex-implementer", "implementer", "overseer", "reviewer"])
+    and all(.routes[]; keys == ["assessor", "complex-implementer", "council-1", "council-2", "implementer", "overseer", "reviewer"])
+    and all(.routes[] | to_entries[];
+          (.key | startswith("council-")) or (.value.harness | IN("claude", "codex", "cursor")))
     and all(.routes[][];
-          (.harness | IN("claude", "codex", "cursor"))
+          (.harness | IN("claude", "codex", "cursor", "antigravity"))
           and (has("model") != has("family"))
           and (.effort | IN("low", "medium", "high", "xhigh", "max")))
+  ' "$F"
+  [ "$status" -eq 0 ]
+}
+
+@test "routes: council seats are two vendors, neither the entry harness" {
+  run jq -e '
+    all(.routes | to_entries[];
+      .value["council-1"].harness != .value["council-2"].harness
+      and .value["council-1"].harness != .key
+      and .value["council-2"].harness != .key)
+    and .routes.claude["council-1"] == {"harness": "codex", "family": "astra", "effort": "high"}
+    and .routes.claude["council-2"] == {"harness": "antigravity", "family": "neon", "effort": "high"}
   ' "$F"
   [ "$status" -eq 0 ]
 }
@@ -46,11 +60,12 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
-@test "routes: a frontier family appears only in cursor.reviewer, which must have one" {
+@test "routes: a frontier family appears only in cursor.reviewer and in council seats" {
   run jq -e '
     def frontier: ((.family // "") | test("fable|astra")) or ((.model // "") | test("fable|astra"));
     [.routes | to_entries[] | .key as $e | .value | to_entries[]
-      | select(.value | frontier) | "\($e).\(.key)"] == ["cursor.reviewer"]
+      | select(.value | frontier) | "\($e).\(.key)"]
+      == ["claude.council-1", "cursor.reviewer", "cursor.council-1"]
   ' "$F"
   [ "$status" -eq 0 ]
 }

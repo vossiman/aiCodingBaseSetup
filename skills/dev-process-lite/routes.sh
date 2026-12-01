@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Resolve a dev-process-lite route.
-#   routes.sh [entry] [role]
+#   routes.sh [entry] [role] [--review-args]
 # Without a role, print the entry's routes table. With a role, resolve it to a
 # model. Success: exit 0, one JSON object on stdout. Blocked: exit 2, one
 # "blocked: ..." line on stderr. Never substitutes another family or harness.
+# With --review-args, print one line of review-by-harness/run.sh arguments
+# instead of JSON, so nobody has to pick the model out of the object.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -14,6 +16,12 @@ block() { printf 'blocked: %s\n' "$*" >&2; exit 2; }
 # --- Entry -------------------------------------------------------------------
 entry=${1:-}
 role=${2:-}
+format=${3:-}
+case "$format" in
+  ""|--review-args) ;;
+  *) block "unknown option '$format'; the only one is --review-args" ;;
+esac
+[ -z "$format" ] || [ -n "$role" ] || block "--review-args needs a role"
 if [ -z "$entry" ]; then
   # Codex first: a Codex session started from Claude Code inherits CLAUDECODE.
   if [ -n "${CODEX_THREAD_ID:-}" ]; then entry=codex
@@ -183,6 +191,15 @@ case "$harness" in
   antigravity) resolve_antigravity ;;
   *) block "harness '$harness' in $entry.$role is not one of claude, codex, cursor, antigravity" ;;
 esac
+
+if [ "$format" = --review-args ]; then
+  # Cursor carries the effort in its model selector; agy is review-only.
+  args="--harness $harness --model $resolved_model"
+  [ "$harness" = cursor ] || args="$args --effort $effort"
+  [ "$harness" != antigravity ] || args="$args --review-only"
+  printf '%s\n' "$args"
+  exit 0
+fi
 
 jq -n --arg entry "$entry" --arg role "$role" --arg harness "$harness" \
   --arg family "$family" --arg effort "$effort" --arg model "$resolved_model" \

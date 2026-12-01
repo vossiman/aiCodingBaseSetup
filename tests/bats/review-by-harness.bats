@@ -593,3 +593,14 @@ GH
   [ "$status" -eq 0 ]
   [[ "$output" == *'stub fix report'* ]]
 }
+
+@test "a --model that is not a model id is refused before any worktree exists" {
+  run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only \
+    --model '{ "entry": "claude", "model": "gpt-6.2-sol" }'
+  [ "$status" -eq 2 ]
+  [[ "$output" == *'--model is not a model id'* ]]
+  [[ "$output" == *'--review-args'* ]]
+  [ ! -e "$WT" ]
+  run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only --model 'claude-opus-5-5[effort=high,fast=false]'
+  [ "$status" -eq 0 ]
+}
