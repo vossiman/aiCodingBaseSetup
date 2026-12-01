@@ -18,33 +18,43 @@ A script decides, not the session. Run it on the finished, committed head,
 before the review and again before the merge:
 
 ```bash
-bash ~/.claude/skills/review-by-harness/tier.sh [--base REF] [repo-dir]
+bash ~/.claude/skills/review-by-harness/tier.sh [--base REF] [--since REV] [repo-dir]
 ```
 
 It prints `tier:`, the `roles:` to resolve, and the repo's `merge:` and
 `docs:` modes. It counts changed lines against the merge base, leaving out
-lockfiles, binaries and plain docs. Agent instructions (`CLAUDE.md`,
-`AGENTS.md`, skills, prompts) count as code.
+lockfiles, images and plain docs. Agent instructions (`CLAUDE.md`,
+`AGENTS.md`, skills, prompts) count as code. Fetch first: the base is
+origin's default branch as your clone has it. For a PR that targets another
+branch, pass `--base origin/<that branch>`.
 
 | tier | when | reviewers |
 |---|---|---|
-| `none` | docs only; or 10 lines or fewer outside sensitive paths | CI only |
+| `none` | plain docs; lockfiles and images; or 10 lines or fewer outside sensitive paths | CI only |
 | `single` | 11 to 799 lines; a design spec, plan or public text; any change on a sensitive path | the `reviewer` route |
 | `council` | 800 lines or more; or 200 or more on sensitive paths; or the owner asks | the `council-1` and `council-2` routes |
 
 The thresholds and path lists are the `review` block of
 `dev-process-lite/routes.default.json`. A repo overrides single keys in its
-`.dev-process/routes.json`, which is read as it is at the merge base: a
-change cannot lower its own tier. The cuts come from 430 review runs
-(2026-11): no P1 under 50 lines, P1s from about 200 lines, and a P1 in
-roughly one of three PRs from 800 lines.
+`.dev-process/routes.json`, which is read from the target branch, never from
+the change: a change cannot lower its own tier or switch its own merge mode,
+and nothing it says in `.gitattributes` hides its lines. Where `docs: main`,
+only a change with `docs-only: yes` at tier `none` goes straight to `main`.
+
+The cuts come from the first review rounds of November 2026. In the 30 PRs
+under 50 lines that the spec's tables cover, none had a P1; one older
+`gpt-6.1-sol` review outside them did. P1s start at about 200 lines, and
+from 800 lines roughly one PR in three has one.
 
 Council rules:
 
 1. Both seats review the same head at the same time, with `--review-only`.
    Neither sees the other's report. Take the arguments from
    `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> council-1 --review-args`
-   and the same for `council-2`.
+   and the same for `council-2`; `routes.sh` refuses seats that share a
+   harness or name the entry harness. Note the head before the launch: each
+   run prints the commit it read (`@ <sha>` in its header), and a seat that
+   read another commit is run again.
 2. Verify each finding as its report arrives. Edit nothing while a seat is
    still reading.
 3. No substitutes. When a seat cannot run, go on with the other one and
@@ -62,6 +72,10 @@ reviewer and round:
 A P3 is fixed when it takes minutes, else dropped. No finding becomes a
 ticket unless the global Dev process rules allow it. The owner can waive a
 review ("merge without review"); write the waiver into the PR body.
+
+Commits after the reviewed head that only fix its findings need no new
+review. Work added after the review that is not such a fix does:
+`tier.sh --since <reviewed head>` prints its tier.
 
 ## Running it
 

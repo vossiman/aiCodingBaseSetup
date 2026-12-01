@@ -22,34 +22,44 @@ setup() {
 
 teardown() { case "${TMPDIR:-}" in */tmp.*) rm -rf "$TMPDIR" ;; esac }
 
-# lines <n>: n numbered lines on stdout.
-lines() { seq 1 "$1"; }
-
 # commit_file <path> <line-count>
 commit_file() {
   mkdir -p "$(dirname "$1")"
-  lines "$2" > "$1"
+  seq 1 "$2" > "$1"
   git add -- "$1"; git commit -q -m "add $1"
 }
 
-tier() { run --separate-stderr bash "$T" --base main; }
+# config_on_main <json>: the repo's routes file, committed on main.
+config_on_main() {
+  git switch -q main
+  mkdir -p .dev-process
+  printf '%s\n' "$1" > .dev-process/routes.json
+  git add .dev-process; git commit -q -m config
+}
+
+# fresh <branch>: a new branch from main.
+fresh() { git switch -q main; git switch -q -c "$1"; }
+
+tier() { run --separate-stderr bash "$T" --base main "$@"; }
 
 field() { sed -n "s/^$1: //p" <<<"$output"; }
 
-@test "tier: docs only is none" {
+@test "tier: docs only is none and says docs-only" {
   commit_file notes.md 400
-  commit_file docs/guide/setup.txt 50
+  commit_file docs/guide/setup.rst 50
   tier
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "tier: none" ]
   [ "$(field reason)" = "docs only" ]
   [ "$(field roles)" = "none" ]
+  [ "$(field docs-only)" = "yes" ]
 }
 
 @test "tier: code up to ten lines is none, eleven is single" {
   commit_file src/a.py 10
   tier
   [ "${lines[0]}" = "tier: none" ]
+  [ "$(field docs-only)" = "no" ]
   commit_file src/b.py 1
   tier
   [ "${lines[0]}" = "tier: single" ]
@@ -78,55 +88,136 @@ field() { sed -n "s/^$1: //p" <<<"$output"; }
   [[ "$(field reason)" == "200 changed lines on sensitive paths"* ]]
 }
 
-@test "tier: a design spec or public text gets a single review" {
+@test "tier: a design spec, a root plan or public text gets a single review" {
   commit_file docs/superpowers/specs/2026-12-01-thing-design.md 300
   tier
   [ "${lines[0]}" = "tier: single" ]
   [ "$(field reason)" = "a design spec, plan or public text changed" ]
-  git switch -q main; git switch -q -c legal
-  commit_file web/privacy.md 20
-  tier
-  [ "${lines[0]}" = "tier: single" ]
+  [ "$(field docs-only)" = "no" ]
+  local path
+  for path in web/privacy.md plans/rollout.md docs/play/store-listing.md; do
+    fresh "b-${path//\//-}"
+    commit_file "$path" 20
+    tier
+    [ "${lines[0]}" = "tier: single" ]
+  done
 }
 
 @test "tier: agent instructions count as code, not docs" {
   commit_file CLAUDE.md 30
   tier
   [ "${lines[0]}" = "tier: single" ]
+  local path
+  for path in AGENTS.override.md prompts/review.md .agents/rules/x.md; do
+    fresh "b-${path//\//-}"
+    commit_file "$path" 30
+    tier
+    [ "${lines[0]}" = "tier: single" ]
+  done
+  fresh big-skill
   commit_file skills/x/SKILL.md 800
   tier
   [ "${lines[0]}" = "tier: council" ]
 }
 
-@test "tier: lockfiles, binaries and pure renames are not counted" {
+@test "tier: build inputs and scripts under docs are code" {
+  local path
+  for path in requirements.txt CMakeLists.txt docs/conf.py; do
+    fresh "b-${path//\//-}"
+    commit_file "$path" 800
+    tier
+    [ "${lines[0]}" = "tier: council" ]
+  done
+}
+
+@test "tier: lockfiles, images and pure renames are not counted, and are not docs" {
   commit_file package-lock.json 5000
-  commit_file uv.lock 5000
-  printf '\000\001\002' > logo.bin; git add logo.bin; git commit -q -m bin
+  commit_file backend/go.sum 5000
+  printf '\000\001\002' > logo.png; git add logo.png; git commit -q -m image
   tier
   [ "${lines[0]}" = "tier: none" ]
-  [[ "$output" == *"3 ignored or binary files"* ]]
-  git switch -q main; lines 900 > old.py; git add old.py; git commit -q -m old
+  [[ "$(field reason)" == "no counted lines"* ]]
+  [[ "$output" == *"3 ignored files"* ]]
+  [ "$(field docs-only)" = "no" ]
+  git switch -q main; seq 1 900 > old.py; git add old.py; git commit -q -m old
   git switch -q -c move; git mv old.py new.py; git commit -q -m move
   tier
   [ "${lines[0]}" = "tier: none" ]
+  [[ "$(field reason)" == "no counted lines"* ]]
 }
 
-@test "tier: the repo file at the merge base sets thresholds and the merge mode" {
+@test "tier: a rename keeps the stronger class of its two paths" {
   git switch -q main
-  mkdir .dev-process
-  echo '{"merge":"ask","docs":"main","review":{"council_lines":50,"sensitive":["*payments*"]}}' > .dev-process/routes.json
-  git add .dev-process; git commit -q -m config
+  mkdir -p src/auth .dev-process
+  seq 1 40 > src/auth/guard.py
+  echo '{"merge":"ask"}' > .dev-process/routes.json
+  git add .; git commit -q -m base2
+  git switch -q -c moves
+  git mv src/auth/guard.py docs-guard.md; git commit -q -m "move out of auth"
+  tier
+  [ "${lines[0]}" = "tier: single" ]
+  [ "$(field reason)" = "a change on a sensitive path" ]
+  fresh drop-config
+  git mv .dev-process/routes.json old.json; git commit -q -m "move the config away"
+  tier
+  [ "${lines[0]}" = "tier: single" ]
+  [ "$(field merge)" = "ask" ]
+}
+
+@test "tier: git attributes cannot hide lines, and changing them is sensitive" {
+  commit_file src/a.py 900
+  echo '*.py -diff' > .gitattributes; git add .gitattributes; git commit -q -m attrs
+  tier
+  [ "${lines[0]}" = "tier: council" ]
+  fresh only-attrs
+  echo '*.py -diff' > .gitattributes; git add .gitattributes; git commit -q -m attrs
+  tier
+  [ "${lines[0]}" = "tier: single" ]
+  [ "$(field reason)" = "a change on a sensitive path" ]
+}
+
+@test "tier: a filename with a newline does not swallow the next file" {
+  local odd=$'\nodd.py'
+  seq 1 5 > "$odd"; git add -- "$odd"; git commit -q -m odd
+  commit_file src/auth/z.py 2
+  tier
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "tier: single" ]
+  [[ "$output" == *"counted: 7 lines in 2 files"* ]]
+}
+
+@test "tier: a failing git diff blocks instead of printing none" {
+  commit_file src/a.py 900
+  GIT_CONFIG_PARAMETERS="'diff.algorithm=bogus'" run --separate-stderr bash "$T" --base main
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == "blocked: git could not produce the diff"* ]]
+}
+
+@test "tier: the repo file on the target branch sets thresholds and the merge mode" {
+  config_on_main '{"merge":"ask","docs":"main","review":{"council_lines":50,"sensitive":["*payments*"]}}'
   git switch -q -c work
   commit_file src/a.py 60
   tier
   [ "${lines[0]}" = "tier: council" ]
   [ "$(field merge)" = "ask" ]
   [ "$(field docs)" = "main" ]
-  [[ "$(field settings)" == ".dev-process/routes.json at "* ]]
-  git switch -q main; git switch -q -c pay
+  [[ "$(field settings)" == ".dev-process/routes.json on main "* ]]
+  fresh pay
   commit_file src/payments/x.py 2
   tier
   [ "${lines[0]}" = "tier: single" ]
+}
+
+@test "tier: an opt-out that lands on the target after the branch was cut counts" {
+  commit_file src/a.py 20
+  tier
+  [ "$(field merge)" = "auto" ]
+  config_on_main '{"merge":"ask"}'
+  git switch -q feat
+  tier
+  [ "${lines[0]}" = "tier: single" ]
+  [ "$(field merge)" = "ask" ]
 }
 
 @test "tier: a change cannot lower its own tier, and touching the file is sensitive" {
@@ -138,7 +229,7 @@ field() { sed -n "s/^$1: //p" <<<"$output"; }
   [ "${lines[0]}" = "tier: council" ]
   [ "$(field merge)" = "auto" ]
   [ "$(field settings)" = "defaults" ]
-  git switch -q main; git switch -q -c only-config
+  fresh only-config
   mkdir .dev-process
   echo '{"merge":"ask"}' > .dev-process/routes.json
   git add .dev-process; git commit -q -m config
@@ -147,17 +238,23 @@ field() { sed -n "s/^$1: //p" <<<"$output"; }
   [ "$(field reason)" = "a change on a sensitive path" ]
 }
 
-@test "tier: invalid settings and a missing base block with exit 2" {
-  git switch -q main
-  mkdir .dev-process
-  echo '{"merge":"sometimes"}' > .dev-process/routes.json
-  git add .dev-process; git commit -q -m config
-  git switch -q -c work
+@test "tier: a present but invalid setting blocks, it never becomes a default" {
+  local bad
+  for bad in '{"merge":"sometimes"}' '{"merge":false}' '{"docs":null}' '{"review":"strict"}' \
+             '{"review":{"council_lines":0}}' '{"review":{"none_max_lines":-1}}' \
+             '{"review":{"sensitive":"*auth*"}}' '[]'; do
+    config_on_main "$bad"
+    git switch -q -C work main
+    commit_file src/a.py 5
+    tier
+    [ "$status" -eq 2 ]
+    [ -z "$output" ]
+    [[ "$stderr" == "blocked: merge, docs or review settings in "*" are invalid" ]]
+  done
+}
+
+@test "tier: a missing or wrong base blocks with exit 2" {
   commit_file src/a.py 5
-  tier
-  [ "$status" -eq 2 ]
-  [ -z "$output" ]
-  [[ "$stderr" == "blocked: merge, docs or review settings are invalid"* ]]
   run --separate-stderr bash "$T" --base nosuch
   [ "$status" -eq 2 ]
   [[ "$stderr" == "blocked: base 'nosuch' is not a commit" ]]
@@ -166,11 +263,27 @@ field() { sed -n "s/^$1: //p" <<<"$output"; }
   [[ "$stderr" == "blocked: no default branch on origin; pass --base REF" ]]
 }
 
+@test "tier: --since counts only the work added after a reviewed commit" {
+  commit_file src/big.py 900
+  local reviewed
+  reviewed=$(git rev-parse HEAD)
+  commit_file src/fix.py 4
+  tier
+  [ "${lines[0]}" = "tier: council" ]
+  tier --since "$reviewed"
+  [ "${lines[0]}" = "tier: none" ]
+  [[ "$output" == *"counted: 4 lines in 1 files"* ]]
+  git switch -q main; commit_file other.py 3; git switch -q feat
+  tier --since main
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == "blocked: --since 'main' is not an ancestor of HEAD" ]]
+}
+
 @test "tier: uncommitted work is not counted and says so" {
-  lines 900 > src.py
+  seq 1 900 > src.py
   tier
   [ "${lines[0]}" = "tier: none" ]
-  [ "$(field reason)" = "no committed change against main" ]
+  [[ "$(field reason)" == "no committed change since "* ]]
   [[ "$output" == *"note: uncommitted changes are not counted"* ]]
 }
 

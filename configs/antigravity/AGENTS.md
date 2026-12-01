@@ -147,7 +147,8 @@ best-effort layer, so do not treat a block as proof nothing else works.
   PR review, use `review-by-harness` with an explicit `--harness`, `--model`
   and `--effort`. Choose Codex at `high` effort unless the user chose
   otherwise, and resolve the id with
-  `bash ~/.claude/skills/dev-process-lite/routes.sh claude reviewer`.
+  `bash ~/.claude/skills/dev-process-lite/routes.sh claude reviewer --review-args`,
+  which prints the arguments ready to pass.
   Antigravity is not a `routes.sh` entry. The reviewer is another vendor
   (Codex by default, or Claude), never Antigravity itself: when the resolved
   route names harness `antigravity`, use Codex with its Sol family instead.
@@ -185,8 +186,9 @@ size:
    the owner asks for needs no reason.
 3. **One open PR per session and repo.** Later work goes onto that branch
    until it merges, and several tickets may close in one PR. Docs, comments
-   and renames ride along; they never get their own PR or ticket. Where
-   `tier.sh` prints `docs: main`, a docs-only change goes straight to `main`.
+   and renames that come up along the way ride along; they never get their
+   own PR or ticket. Where `tier.sh` prints `docs: main` and `docs-only: yes`
+   at tier `none`, the change goes straight to `main`.
 4. **Review once, before merge, on the finished head**, at the tier that
    `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, single or
    council. No review after merge unless the owner asks.
@@ -198,8 +200,7 @@ size:
 Antigravity is never its own reviewer: for rule 4 a single review uses Codex
 with its Sol family, and a council uses Codex Astra plus Claude Opus.
 Antigravity cannot start a `dev-process-lite` run: start runs that delegate
-implementation to workers, take a batch of tickets or run unattended from
-Claude, Codex or Cursor.
+implementation to workers or run unattended from Claude, Codex or Cursor.
 
 ## Worktree isolation and session coordination
 

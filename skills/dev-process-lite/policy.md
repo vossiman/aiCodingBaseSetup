@@ -1,15 +1,15 @@
 # dev-process-lite policy
 
-This policy applies when a session delegates implementation to workers,
-takes a batch of tickets or runs unattended, in a repo without
-`docs/DEV_PROCESS.md` (which wins where it exists). The five rules of the
-global Dev process section bind every session; this refines them for a run.
+This policy applies when a session delegates implementation to workers or
+runs unattended, in a repo without `docs/DEV_PROCESS.md` (which wins where it
+exists). The five rules of the global Dev process section bind every
+session; this refines them for a run.
 
 ## 1. Overseer log
 
-An overseer is a session that hands work to subagents or worker sessions, or
-runs unattended: it prepares the work, reads the diffs and decides what
-merges. A session that does its work itself keeps no log.
+An overseer hands work to subagents or worker sessions, or runs unattended:
+it prepares the work, reads the diffs and decides what merges. A session
+doing its own work with the owner present is not one and keeps no log.
 
 The overseer keeps `.claude/dev-process-runs/<session>/overseer.md`, written
 for a reader who did not watch the run. `<session>` is

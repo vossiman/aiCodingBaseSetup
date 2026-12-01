@@ -101,10 +101,11 @@ The owner's explicit invocation authorizes these, for work that is mine:
 
 - commit and push to this session's feature branch
 - merge this session's own PR, when all of these hold:
-  `bash ~/.claude/skills/review-by-harness/tier.sh` prints `merge: auto`, the
-  repo's instructions do not say to ask, the review of its tier ran on the
-  current head with every P1 and P2 fixed or declined with a reason, and CI is
-  green
+  `bash ~/.claude/skills/review-by-harness/tier.sh` prints `merge: auto` (after
+  a fetch, and with `--base origin/<branch>` when the PR targets another branch
+  than the default), the repo's instructions do not say to ask, the review of
+  its tier ran, every P1 and P2 is fixed or declined with a reason, the commits
+  after the reviewed head only fix its findings, and CI is green
 - delete this session's merged worktrees and local branches
 - stop processes this session started
 - the kanban and wiki writes above

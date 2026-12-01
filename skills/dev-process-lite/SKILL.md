@@ -1,6 +1,6 @@
 ---
 name: dev-process-lite
-description: Use when a session delegates implementation to workers, takes a batch of tickets or a multi-task plan, or runs unattended, in a repo that has no docs/DEV_PROCESS.md. Covers delegation, routes, review findings, board state and the overseer log. A session that does its work itself follows the five global Dev process rules without this skill. Not for repos with their own docs/DEV_PROCESS.md.
+description: Use when a session delegates implementation to workers or runs unattended (a batch of tickets handed to subagents, an overnight run), in a repo that has no docs/DEV_PROCESS.md. Covers delegation, routes, review findings, board state and the overseer log. A session that does its own work with the owner present follows the five global Dev process rules without this skill. Not for repos with their own docs/DEV_PROCESS.md.
 ---
 
 # dev-process-lite

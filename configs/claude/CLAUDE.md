@@ -186,8 +186,9 @@ size:
    the owner asks for needs no reason.
 3. **One open PR per session and repo.** Later work goes onto that branch
    until it merges, and several tickets may close in one PR. Docs, comments
-   and renames ride along; they never get their own PR or ticket. Where
-   `tier.sh` prints `docs: main`, a docs-only change goes straight to `main`.
+   and renames that come up along the way ride along; they never get their
+   own PR or ticket. Where `tier.sh` prints `docs: main` and `docs-only: yes`
+   at tier `none`, the change goes straight to `main`.
 4. **Review once, before merge, on the finished head**, at the tier that
    `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, single or
    council. No review after merge unless the owner asks.
@@ -197,9 +198,8 @@ size:
    with one question instead. Never end on a list of offers.
 
 The `dev-process-lite` skill adds the overseer log, the routes table and the
-worker rules when a session delegates implementation to workers, takes a
-batch of tickets or runs unattended. Assess a finished run from a fresh
-session with `assess-run`.
+worker rules when a session delegates implementation to workers or runs
+unattended. Assess a finished run from a fresh session with `assess-run`.
 
 ## Configuration scope
 

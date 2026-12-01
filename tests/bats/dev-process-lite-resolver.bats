@@ -320,11 +320,53 @@ project_repo() {
   [ "$status" -eq 0 ]
   [ "$output" = "--harness codex --model gpt-6.2-sol --effort high" ]
   run --separate-stderr bash "$R" claude council-1 --review-args
-  [ "$output" = "--harness codex --model gpt-6.2-astra --effort high" ]
+  [ "$output" = "--harness codex --model gpt-6.2-astra --effort high --review-only" ]
   run --separate-stderr bash "$R" claude council-2 --review-args
   [ "$output" = "--harness antigravity --model gemini-4-neon --effort high --review-only" ]
   run --separate-stderr bash "$R" codex council-1 --review-args
-  [ "$output" = "--harness claude --model opus --effort high" ]
+  [ "$output" = "--harness claude --model opus --effort high --review-only" ]
+}
+
+@test "resolver: a repo file with settings only resolves every role from the default table" {
+  project_repo "$TMPDIR/repo" '{"merge":"ask","review":{"council_lines":50}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude reviewer
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .model <<<"$output")" = "gpt-6.2-sol" ]
+  [ "$(jq -r .source <<<"$output")" = "$DEFAULT" ]
+  run --separate-stderr bash "$R" claude council-2 --review-args
+  [ "$output" = "--harness antigravity --model gemini-4-neon --effort high --review-only" ]
+}
+
+@test "resolver: a repo table from before the council takes the seats from the default" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"reviewer":{"harness":"codex","model":"gpt-6.1-sol","effort":"high"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude reviewer
+  [ "$(jq -r .model <<<"$output")" = "gpt-6.1-sol" ]
+  [ "$(jq -r .resolved <<<"$output")" = "pinned" ]
+  run --separate-stderr bash "$R" claude council-1
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .model <<<"$output")" = "gpt-6.2-astra" ]
+  [ "$(jq -r .source <<<"$output")" = "$DEFAULT" ]
+  [[ "$(jq -r .note <<<"$output")" == *"has no 'council-1' route for 'claude'"* ]]
+  run --separate-stderr bash "$R" claude janitor
+  [ "$status" -eq 2 ]
+}
+
+@test "resolver: council seats that share a harness or name the entry block" {
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"council-2":{"harness":"codex","family":"sol","effort":"high"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude council-1 --review-args
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"name the same harness 'codex'; a council is two vendors" ]]
+  run --separate-stderr bash "$R" claude council-2
+  [ "$status" -eq 2 ]
+  project_repo "$TMPDIR/repo2" '{"version":1,"routes":{"claude":{"council-1":{"harness":"claude","family":"opus","effort":"high"}}}}'
+  cd "$TMPDIR/repo2"
+  run --separate-stderr bash "$R" claude council-1
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"names the entry harness; a council seat is another vendor" ]]
 }
 
 @test "resolver: --review-args leaves the effort out for cursor" {

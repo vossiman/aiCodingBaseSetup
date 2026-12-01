@@ -20,7 +20,8 @@ mechanical gates and three weeks of measuring follow (phases 2 and 3).
 ## 2. Evidence
 
 Sources: 160 interactive sessions on the desktop (2026-11-02 to 12-01), 90 on
-vossisrv (2026-10-15 to 12-01), 567 agent PRs in 30 repos, 443 board tickets,
+vossisrv (2026-10-15 to 12-01), 567 PRs in 30 repos (dependency bots and
+release PRs left out; agent and owner PRs are not told apart), 443 board tickets,
 and about 430 Codex review runs with their reports. Section 9 says where the
 raw data is.
 
@@ -60,7 +61,7 @@ applies, though it feels heavy for this" (lean-iptv, 2026-11-16).
 
 ### 2.3 Micro PRs
 
-- 567 agent PRs in 6.5 weeks, about 100 a week since week 44.
+- 567 PRs in 6.5 weeks, about 100 a week since week 44.
 - 12% are 10 lines or fewer, 32% are 50 lines or fewer. Median time from
   open to merge: 4 minutes for micro, 8 for tiny.
 - 15% are docs-only (87 PRs). The policy already says a Markdown change never
@@ -88,11 +89,14 @@ mostly gpt-6.1-sol, which finds far less (1.4 findings per PR against 7.9).
 | 200 to 799 | 31 of 32 | 7 | 38 of 43 | 8 |
 | 800 and up | 32 of 32 | 12 | 26 of 28 | 8 |
 
-- Blocking defects start at about 200 lines. Under 50 lines: no P1 in 30
-  reviews.
+- Blocking defects start at about 200 lines. Under 50 lines: no P1 in the 30
+  first-round reviews of the table. One older `gpt-6.1-sol` review outside
+  the table did have one (aiCodingBaseSetup #279, 28 lines).
 - Docs-only findings come from two kinds of document: design specs and plans
   (spacegameTheThird #11: 13 findings, one P1) and public or legal text
-  (privacy page, store text). Records and notes return nothing.
+  (privacy page, store text). Records and notes rarely return anything:
+  `gpt-6.1-sol` found nothing on 15 of 20 such PRs. Skipping them is a
+  choice, not a zero-finding result.
 - Effort is mismatched: 29% of docs-only PRs were reviewed (25 full reviews,
   some on 5-line files), while 28% of large PRs and 36% of medium PRs record
   no review. In the last three weeks 23 of 137 merged PRs of 200 lines or
@@ -171,8 +175,8 @@ Antigravity) now holds five rules that bind every session:
 
 The single-ticket exemption is gone. The `dev-process-lite` skill is now the
 overseer mode: it adds the log, the routes and the worker rules when a
-session delegates implementation, takes a batch of tickets or runs
-unattended. A session that does its work itself keeps no log.
+session delegates implementation or runs unattended. A session that does
+its own work with the owner present keeps no log.
 
 ### B. Wrap-up fixes first
 
@@ -198,7 +202,8 @@ head, every P1 and P2 is settled and CI is green.
 
 `skills/review-by-harness/tier.sh [--base REF] [repo-dir]` prints the tier of
 the change on HEAD from its diff against the merge base. It talks to no model
-and not to GitHub.
+and not to GitHub. `--since REV` counts from a reviewed commit instead, for
+work added after a review.
 
 | Tier | When | Reviewers | Share of PRs in the window |
 |---|---|---|---|
@@ -211,8 +216,13 @@ lines; from 800 lines roughly one PR in three has a P1.
 
 How it counts:
 
-- Lockfiles, minified files, snapshots and binaries are not counted. A pure
-  rename counts zero.
+- Lockfiles, minified files, snapshots and common image, font and archive
+  types are not counted. A pure rename counts zero, and takes the stronger
+  class of its two paths.
+- Git attributes are read from the target branch (`git --attr-source`, git
+  2.40 or newer) and content that only looks binary is counted (`-a`), so a
+  change cannot hide its lines by calling a file binary. A failing
+  `git diff` blocks.
 - Plain docs are not counted. Agent instructions (`CLAUDE.md`, `AGENTS.md`,
   skills, prompts, templates) count as code, because they change behaviour.
 - Sensitive paths by default: auth, secrets, credentials, redaction, hooks,
@@ -221,9 +231,12 @@ How it counts:
 Settings live in `skills/dev-process-lite/routes.default.json`: `merge`
 (`auto` or `ask`), `docs` (`pr` or `main`) and a `review` block with the
 thresholds and the path lists. A repo overrides single keys in its
-`.dev-process/routes.json`. `tier.sh` reads that file as it is at the merge
-base, so a change cannot lower its own tier or switch its own merge mode,
-and a change to that file counts as sensitive.
+`.dev-process/routes.json`. `tier.sh` reads that file from the target
+branch, so a change cannot lower its own tier or switch its own merge mode,
+and an opt-out that landed after the branch was cut still counts. A present
+key with a wrong value blocks. A change to that file or to `.gitattributes`
+counts as sensitive. `routes.sh` accepts a repo file that holds only
+settings, and takes a role the repo file lacks from the default table.
 
 Council seats, per entry harness:
 
@@ -240,7 +253,8 @@ explicit override gets one standing exception: a council seat.
 Council rules, in `skills/review-by-harness/SKILL.md`:
 
 1. Both seats review the same head at the same time, read-only. Neither sees
-   the other's report.
+   the other's report. `routes.sh` refuses seats that share a harness or
+   name the entry harness.
 2. The session verifies each finding as its report arrives and edits nothing
    while a seat is still reading.
 3. No substitutes. When a seat cannot run, the review goes on with the other
@@ -251,7 +265,8 @@ Council rules, in `skills/review-by-harness/SKILL.md`:
 The gate is the same at every tier: merge when every P1 and P2 is fixed or
 declined with one line of reason. The PR body records it, one row per
 reviewer and round (round, reviewer, head, P1, P2, P3, open). That table is
-the score.
+the score. Commits after the reviewed head that only fix its findings need
+no new review; other work added after it does.
 
 Two tooling fixes for the 26 failed launches:
 
