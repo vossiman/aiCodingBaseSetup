@@ -113,7 +113,7 @@ the session's claim. There is no command-line fallback.
 - **dev-process-gate.sh**: checks the two countable events of the global Dev process rules. It blocks a
   second open PR of one session in one repo (unless the new body has a `Separate PR:` line with the
   owner's reason), and a merge whose tier from `review-by-harness/tier.sh` needs a review that the PR
-  body does not record (unless it has an `Owner waiver:` line). It leaves repos with their own
+  body does not record (unless it has an `Owner waiver: <their words>` line). It leaves repos with their own
   `docs/DEV_PROCESS.md` alone and allows, with one warning line, whatever it cannot find out. Wired
   into Claude Code, Codex (managed), Cursor, OpenCode, Antigravity and pi.
   Covered by `tests/bats/dev-process-gate.bats`.
