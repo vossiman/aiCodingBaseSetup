@@ -706,6 +706,18 @@ drop_unread_heredocs() {
       }
       return 0
     }
+    # A text filter that writes a file without a redirection: `sort -o FILE`,
+    # `uniq IN OUT`. The file could be run later, so the body stays.
+    function filter_writes_file(   k, n) {
+      if (W[d, 1] == "sort") {
+        for (k = 2; k <= NW[d]; k++) if (W[d, k] ~ /^(-[A-Za-z]*o|--output)/) return 1
+      } else if (W[d, 1] == "uniq") {
+        n = 0
+        for (k = 2; k <= NW[d]; k++) if (W[d, k] == "-" || W[d, k] !~ /^-/) n++
+        return n >= 2
+      }
+      return 0
+    }
     # One simple command is complete: file its heredocs under the pipeline.
     function end_cmd(   k) {
       end_word()
@@ -716,6 +728,7 @@ drop_unread_heredocs() {
         if (NW[d] != 1 || W[d, 1] != "cat" || assigned[d] || !nstdin[d]) bad[d] = 1
       } else {
         if (!nstdin[d] && !narg[d] && W[d, 1] !~ /^(head|tail|grep|egrep|fgrep|sort|uniq|wc|cut|tr|jq|cat|nl|column|fold)$/) bad[d] = 1
+        if (!nstdin[d] && !narg[d] && filter_writes_file()) bad[d] = 1
         if (nstdin[d] && !reads_stdin_itself()) bad[d] = 1
         if (narg[d] && !message_command()) bad[d] = 1
       }

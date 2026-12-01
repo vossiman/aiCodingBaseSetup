@@ -271,6 +271,7 @@ expect_allowed() {
   expect_allowed \
     $'python3 - <<\'EOF\'\n'"$body"$'\nEOF\nbash tests/bats/run.sh x 2>&1 | grep -v "^ok" | head -20; git diff --stat' \
     $'cd /tmp && python3 - <<\'EOF\' 2>&1 | head -5\n'"$body"$'\nEOF\nbash x.sh' \
+    $'python3 - <<\'EOF\' | sort -k 2 | uniq -c\n'"$body"$'\nEOF\nbash x.sh' \
     $'python3 <<\'END-X\'\n'"$body"$'\nEND-X\nif true; then bash x.sh; fi' \
     $'node - <<\'EOF\'\n'"$body"$'\nEOF\nsh x.sh' \
     $'git commit -F - <<\'EOF\'\nkill the process tree\nEOF\nbash x.sh' \
@@ -300,6 +301,9 @@ expect_allowed() {
     $'{\npython3 - <<\'EOF\'\nkill 1\nEOF\n} | bash' \
     $'eval "$(python3 - <<\'EOF\'\nkill 1\nEOF\n)"' \
     $'python3 - <<\'EOF\' > x.sh\nkill 1\nEOF\nbash x.sh' \
+    $'python3 - <<\'EOF\' | sort -o x.sh\nkill 1\nEOF\nbash x.sh' \
+    $'python3 - <<\'EOF\' | sort -u --output=x.sh\nkill 1\nEOF\nbash x.sh' \
+    $'python3 - <<\'EOF\' | uniq - x.sh\nkill 1\nEOF\nbash x.sh' \
     $'python3 run.py bash <<\'EOF\'\nkill 1\nEOF\nbash x.sh' \
     $'python3 - <<EOF\n$(kill 1)\nEOF\nbash x.sh' \
     $'git commit -m "$(cat <<\'EOF\'\nkill 1\nEOF\n)" | bash' \
