@@ -61,9 +61,18 @@ it would have to guess all block. It cannot tell a wrong `--base` from the
 right one: before a merge, compare its `base:` and `head:` lines with the
 PR's own base and head. It never takes its settings from the change it rates.
 It does not try to stop a session that sets out to evade it: such a session
-can simply not run it. Enforcement will belong to the merge hook planned as
-phase 2, which runs outside the session's control; until that exists the
-gate is a procedure, not a lock. When this script is reviewed, an honest
+can simply not run it. The hook `dev-process-gate.sh` checks the two
+countable events on every harness. It blocks a second open PR of the same
+session in a repo, unless the new body has a `Separate PR: <the owner's
+reason>` line. It blocks a merge at tier `single` or `council` unless the
+body's "Independent review" section names a reviewer and a reviewed commit
+that is the head or an ancestor of it, or the body has an
+`Owner waiver: <their words>` line. It does not judge the review itself, nor
+whether later commits only fix its findings. It sees `gh pr create`,
+`gh pr merge` and the T3 Code tools, not the GitHub API, the website or a
+command inside a script file. When gh fails or the head is not checked out
+in a worktree of the repo, it allows the call and says so in one line. When
+this script is reviewed, an honest
 session getting a wrong answer is a P1, and a way to evade it on purpose is
 a P3. Rate by what the repo at hand can run into: a wrong answer that needs
 a file type, branch layout or setup the repo does not have is a P2.

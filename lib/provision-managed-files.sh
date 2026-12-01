@@ -89,7 +89,7 @@ install_managed_config() {
 # MANAGED_MCPS / MANAGED_PLUGINS live in lib/provision.sh (sourced below,
 # after the colored loggers are defined) — shared with aicoding-sync so both
 # reconcile the same MCP/plugin set.
-MANAGED_HOOKS=("agent-working.sh" "custom-statusline.js" "bw-deny-files.sh" "check-archived-docs.sh" "llmwiki-distill.sh" "agent-waiting.sh" "memory-hint.sh" "opus-verbosity.sh" "fable-guidance.sh" "redact-sessions-hook.sh" "redact-sessions-pending.sh" "kanban-work-hook.sh" "antigravity-guard.sh" "cursor-shell-guard.sh")
+MANAGED_HOOKS=("agent-working.sh" "custom-statusline.js" "bw-deny-files.sh" "check-archived-docs.sh" "llmwiki-distill.sh" "agent-waiting.sh" "memory-hint.sh" "opus-verbosity.sh" "fable-guidance.sh" "redact-sessions-hook.sh" "redact-sessions-pending.sh" "kanban-work-hook.sh" "antigravity-guard.sh" "cursor-shell-guard.sh" "dev-process-gate.sh")
 # Skills are whatever skills/ ships; the deploy loop above enumerates the
 # same dir. A hand-kept list here only falls behind and then flags a shipped
 # skill as unmanaged (review-by-harness, 2026-09-08).

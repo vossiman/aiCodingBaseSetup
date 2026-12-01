@@ -32,6 +32,26 @@ command = "{{MANAGED_DIR}}/hooks/bw-deny-files.sh"
 timeout = 30
 statusMessage = "secrets guard"
 
+# One open PR per session, review before merge. The matcher names the only
+# tools the gate reads, so nothing else pays for it.
+[[hooks.PreToolUse]]
+matcher = "^(Bash|mcp__t3[-_]code__pull_request_(create|merge))$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "{{MANAGED_DIR}}/hooks/dev-process-gate.sh codex pre"
+timeout = 60
+statusMessage = "dev process gate"
+
+[[hooks.PostToolUse]]
+matcher = "^(Bash|mcp__t3[-_]code__pull_request_create)$"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "{{MANAGED_DIR}}/hooks/dev-process-gate.sh codex post"
+timeout = 60
+statusMessage = "dev process gate"
+
 # Transcript scrubber (redact-sessions) and its pending-rotation notice: the
 # same scripts Claude Code runs, wired to codex's matching events. Managed
 # for the same reason as the deny hook: a user-level hook sits inert until

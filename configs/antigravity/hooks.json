@@ -9,6 +9,24 @@
       }
     ]
   },
+  "aicoding-guard-process": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/dev-process-gate.sh\" antigravity pre", "timeout": 60 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/dev-process-gate.sh\" antigravity post", "timeout": 60 }
+        ]
+      }
+    ]
+  },
   "aicoding-kanban": {
     "SessionStart": [
       { "type": "command", "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" antigravity SessionStart", "timeout": 30 }
