@@ -571,19 +571,26 @@ strip_heredoc_bodies() {
   printf '%s' "$1" | awk -v only_quoted="${2:-}" '
     {
       # A `<<-` terminator may be indented with tabs, as bash allows.
-      if (in_body) { t = $0; if (dash) sub(/^\t+/, "", t); if (t == marker) { in_body = 0 }; next }
+      if (in_body) {
+        t = $0; if (dash) sub(/^\t+/, "", t)
+        if (t == marker) in_body = 0; else held = held $0 "\n"
+        next
+      }
       line = $0
-      if (match(line, /(^|[^<])<<-?[[:space:]]*"?'"'"'?[A-Za-z_][A-Za-z0-9_]*"?'"'"'?/)) {
+      if (match(line, /(^|[^<])<<-?[[:space:]]*"?'"'"'?[A-Za-z_][A-Za-z0-9_.-]*"?'"'"'?/)) {
         marker = substr(line, RSTART, RLENGTH)
         sub(/^[^<]/, "", marker)
         dash = (marker ~ /^<<-/)
         gsub(/^<<-?[[:space:]]*/, "", marker)
         quoted = (marker ~ /["'"'"']/)
         gsub(/["'"'"']/, "", marker)
-        if (only_quoted == "" || quoted) in_body = 1
+        if (only_quoted == "" || quoted) { in_body = 1; held = "" }
       }
       print line
     }
+    # Without a terminator it was no heredoc (`$((1<<BITS))`, a marker this
+    # match cut short), and the held lines are commands.
+    END { if (in_body) printf "%s", held }
   '
 }
 
@@ -597,7 +604,7 @@ unquoted_heredoc_bodies() {
         if (t == marker) in_body = 0; else if (!quoted) print
         next
       }
-      if (match($0, /(^|[^<])<<-?[[:space:]]*"?'"'"'?[A-Za-z_][A-Za-z0-9_]*"?'"'"'?/)) {
+      if (match($0, /(^|[^<])<<-?[[:space:]]*"?'"'"'?[A-Za-z_][A-Za-z0-9_.-]*"?'"'"'?/)) {
         marker = substr($0, RSTART, RLENGTH)
         sub(/^[^<]/, "", marker)
         dash = (marker ~ /^<<-/)
@@ -640,6 +647,215 @@ heredoc_substitutions() {
         }
         print s
       }
+    }'
+}
+
+# drop_unread_heredocs <command>: the command without the heredoc bodies that
+# provably no shell reads. SG-PROCESS-KILL uses it when a shell word appears
+# somewhere else on the command line.
+#
+# A body is dropped only in three forms, at the top level of the command:
+#   - stdin script of an interpreter: `python3 - <<'EOF'` (python*, node)
+#   - message on stdin: `git commit -F - <<'EOF'`, `gh pr create --body-file -`
+#   - message argument: `git commit -m "$(cat <<'EOF' ... )"`, same for gh
+# The pipeline around it may contain only plain text filters and may not write
+# to a file. Everything else keeps its body: a shell, a pipe into anything
+# else, a compound command, a substitution, a file that could be run later.
+# Any syntax this scanner does not follow returns the command unchanged.
+drop_unread_heredocs() {
+  printf '%s' "$1" | awk '
+    function doubt() { printf "%s", buf; exit 0 }
+    function open_frame(type) { d++; T[d] = type; NW[d] = 0; inw[d] = 0; word[d] = ""; wq[d] = 0; dq[d] = 0; kw[d] = 0; redir[d] = ""; piped[d] = 0; new_pipe(); sub_cmds[d] = 0 }
+    function new_pipe() { bad[d] = 0; np[d] = 0; piped[d] = 0; new_cmd() }
+    function new_cmd() { NW[d] = 0; assigned[d] = 0; nstdin[d] = 0; narg[d] = 0; redir[d] = "" }
+    function end_word(   w) {
+      if (!inw[d]) return
+      w = word[d]; inw[d] = 0; word[d] = ""
+      if (redir[d] != "") {
+        if (redir[d] == "out" && w != "/dev/null") bad[d] = 1
+        redir[d] = ""; wq[d] = 0; return
+      }
+      if (NW[d] == 0 && !wq[d]) {
+        if (w == "case" || w == "function" || w == "coproc") doubt()
+        if (w ~ /^([{]|if|while|until|for|select)$/) kw[d]++
+        else if (w ~ /^([}]|fi|done)$/) { if (--kw[d] < 0) doubt(); bad[d] = 1 }
+        else if (w ~ /^(then|else|elif|do|!|time)$/) return
+      }
+      if (NW[d] == 0 && w ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { assigned[d] = 1; wq[d] = 0; return }
+      W[d, ++NW[d]] = w; wq[d] = 0
+    }
+    function message_command() {
+      if (assigned[d]) return 0
+      if (W[d, 1] == "git") return W[d, 2] ~ /^(commit|tag)$/
+      if (W[d, 1] == "gh") return W[d, 2] ~ /^(pr|issue|release)$/
+      return 0
+    }
+    function reads_stdin_itself(   k, w) {
+      if (W[d, 1] ~ /^(\/usr\/bin\/)?python[0-9.]*$/ || W[d, 1] == "node") {
+        for (k = 2; k <= NW[d]; k++) {
+          w = W[d, k]
+          if (w == "-") return 1
+          if (w !~ /^-[BEIOqRsSuvx]+$/ && w != "--input-type=module") return 0
+        }
+        return 1
+      }
+      if (!message_command()) return 0
+      for (k = 3; k <= NW[d]; k++) {
+        if (W[d, k] ~ /^(--file|--body-file)=-$/) return 1
+        if (W[d, k] ~ /^(-F|--file|--body-file)$/ && W[d, k + 1] == "-") return 1
+      }
+      return 0
+    }
+    # One simple command is complete: file its heredocs under the pipeline.
+    function end_cmd(   k) {
+      end_word()
+      if (redir[d] != "") doubt()
+      if (NW[d] == 0 && !assigned[d] && !nstdin[d]) return
+      sub_cmds[d]++
+      if (T[d] == "$(") {
+        if (NW[d] != 1 || W[d, 1] != "cat" || assigned[d] || !nstdin[d]) bad[d] = 1
+      } else {
+        if (!nstdin[d] && !narg[d] && W[d, 1] !~ /^(head|tail|grep|egrep|fgrep|sort|uniq|wc|cut|tr|jq|cat|nl|column|fold)$/) bad[d] = 1
+        if (nstdin[d] && !reads_stdin_itself()) bad[d] = 1
+        if (narg[d] && !message_command()) bad[d] = 1
+      }
+      for (k = 1; k <= nstdin[d]; k++) P[d, ++np[d]] = STDIN[d, k]
+      for (k = 1; k <= narg[d]; k++) P[d, ++np[d]] = ARG[d, k]
+    }
+    function end_pipe(   k) {
+      end_cmd()
+      if (d == 0 && !bad[d] && !kw[d])
+        for (k = 1; k <= np[d]; k++) INERT[P[d, k]] = 1
+      if (d > 0 && T[d] == "$(" && (bad[d] || kw[d])) sub_bad[d] = 1
+      if (d > 0 && T[d] == "$(") { for (k = 1; k <= np[d]; k++) HELD[d, ++nheld[d]] = P[d, k] }
+      new_pipe()
+    }
+    function open_sub(type) {
+      if (type != "$(") bad[d] = 1
+      open_frame(type); sub_bad[d] = 0; nheld[d] = 0
+    }
+    function close_sub(   k, t, c) {
+      if (d == 0 || pend) doubt()
+      end_pipe()
+      if (kw[d] != 0) doubt()
+      t = T[d]; c = d; d--
+      if (t == "$(") {
+        if (!sub_bad[c] && sub_cmds[c] == 1 && nheld[c] > 0 && redir[d] == "")
+          for (k = 1; k <= nheld[c]; k++) ARG[d, ++narg[d]] = HELD[c, k]
+        else bad[d] = 1
+        inw[d] = 1; wq[d] = 1; word[d] = word[d] "$()"
+      } else if (t != "(") { inw[d] = 1; wq[d] = 1; word[d] = word[d] "<()" }
+    }
+    # Heredoc bodies start after the newline at position p.
+    function read_bodies(p,   k, e, ln, t, prev, nl) {
+      for (k = 1; k <= pend; k++) {
+        START[PEND[k]] = p; prev = ""
+        for (;;) {
+          if (p > len) doubt()
+          nl = index(substr(buf, p), "\n")
+          e = nl ? p + nl - 1 : len + 1
+          ln = substr(buf, p, e - p); t = ln
+          if (DASH[PEND[k]]) sub(/^\t+/, "", t)
+          p = e + 1
+          if (t == DELIM[PEND[k]]) break
+          # Shells differ on `EOF)` and on a joined last line.
+          if (index(t, DELIM[PEND[k]]) == 1) doubt()
+          if (!QUOTED[PEND[k]] && (ln ~ /\\$/ || ln ~ /`/ || index(ln, "$("))) LIVE[PEND[k]] = 1
+          if (!QUOTED[PEND[k]] && ln ~ /\\$/) doubt()
+        }
+        STOP[PEND[k]] = p > len + 1 ? len + 1 : p
+      }
+      pend = 0
+      return p - 1
+    }
+    function parameter(i,   r) {
+      r = substr(buf, i, 200)
+      if (!match(r, /^[$][{][!#]?[A-Za-z0-9_@*#?]+([:%#\/^,+=?-][^}"\047`$(){}\\<\n]*)?[}]/)) doubt()
+      return i + RLENGTH - 1
+    }
+    { buf = (NR > 1 ? buf "\n" : "") $0 }
+    END {
+      len = length(buf); d = -1; open_frame("top"); pend = 0; nrec = 0; nheld[0] = 0
+      for (i = 1; i <= len; i++) {
+        c = substr(buf, i, 1); c2 = substr(buf, i + 1, 1)
+        if (c == "`") doubt()
+        if (c == "$" && c2 == "(") {
+          if (substr(buf, i + 2, 1) == "(") doubt()
+          inw[d] = 1; open_sub("$("); i++; continue
+        }
+        if (c == "$" && c2 == "{") { i = parameter(i); word[d] = word[d] "$"; inw[d] = 1; continue }
+        if (dq[d]) {
+          if (c == "\\") { i++; word[d] = word[d] c2; continue }
+          if (c == "\"") { dq[d] = 0; continue }
+          if (c == "\n" && pend) doubt()
+          word[d] = word[d] c; continue
+        }
+        if (c == "$" && (c2 == "\047" || c2 == "\"")) doubt()
+        if (c == "\"") { dq[d] = 1; inw[d] = 1; wq[d] = 1; continue }
+        if (c == "\047") {
+          n = index(substr(buf, i + 1), "\047"); if (!n) doubt()
+          s = substr(buf, i + 1, n - 1); if (pend && index(s, "\n")) doubt()
+          word[d] = word[d] s; inw[d] = 1; wq[d] = 1; i += n; continue
+        }
+        if (c == "\\") {
+          i++; if (c2 == "\n") continue
+          word[d] = word[d] c2; inw[d] = 1; wq[d] = 1; continue
+        }
+        if (c == "#" && !inw[d]) { while (i < len && substr(buf, i + 1, 1) != "\n") i++; continue }
+        if (c == " " || c == "\t") { end_word(); continue }
+        if (c == "\n") {
+          end_word()
+          if (pend) i = read_bodies(i + 1)
+          if (piped[d] && NW[d] == 0 && !nstdin[d]) continue
+          end_pipe(); continue
+        }
+        if (c == "<" && c2 == "<") {
+          if (inw[d] && word[d] ~ /^[0-9]+$/) { inw[d] = 0; word[d] = "" } else end_word()
+          if (redir[d] != "") doubt()
+          if (substr(buf, i + 2, 1) == "<") { i += 2; redir[d] = "in"; continue }
+          i += 2; r = ++nrec
+          DASH[r] = 0; QUOTED[r] = 0; LIVE[r] = 0
+          if (substr(buf, i, 1) == "-") { DASH[r] = 1; i++ }
+          while (substr(buf, i, 1) ~ /[ \t]/) i++
+          s = substr(buf, i, 200)
+          if (match(s, /^\047[^\047\n]+\047/) || match(s, /^"[^"$`\\\n]+"/)) { QUOTED[r] = 1; DELIM[r] = substr(s, 2, RLENGTH - 2) }
+          else if (match(s, /^[A-Za-z0-9_.-]+/)) DELIM[r] = substr(s, 1, RLENGTH)
+          else doubt()
+          i += RLENGTH - 1
+          if (substr(buf, i + 1, 1) !~ /^[ \t\n;&|<>)]?$/) doubt()
+          STDIN[d, ++nstdin[d]] = r; PEND[++pend] = r
+          continue
+        }
+        if (c == "<" || c == ">") {
+          if (c2 == "(") { end_word(); if (redir[d] == "") redir[d] = "in"; open_sub(c "("); i++; continue }
+          if (inw[d] && word[d] ~ /^[0-9]+$/ && !wq[d]) { inw[d] = 0; word[d] = "" } else end_word()
+          if (redir[d] != "") doubt()
+          if (c == ">" && (c2 == ">" || c2 == "|")) { i++; c2 = substr(buf, i + 1, 1) }
+          if (c2 == "&" && match(substr(buf, i + 2, 8), /^([0-9]+|-)/)) { i += 1 + RLENGTH; continue }
+          if (c2 == "&") i++
+          redir[d] = (c == ">") ? "out" : "in"
+          if (c == "<" && c2 == ">") { i++; redir[d] = "out" }
+          continue
+        }
+        if (c == "&" && c2 == ">") { end_word(); i++; if (substr(buf, i + 1, 1) == ">") i++; redir[d] = "out"; continue }
+        if (c == "|" && c2 != "|") { if (c2 == "&") i++; end_cmd(); new_cmd(); piped[d] = 1; continue }
+        if (c == "&" || c == ";" || c == "|") { if (c2 == c) i++; end_pipe(); continue }
+        if (c == "(") {
+          if (inw[d] || NW[d] || redir[d] != "") doubt()
+          open_sub("("); continue
+        }
+        if (c == ")") { if (dq[d]) doubt(); close_sub(); continue }
+        word[d] = word[d] c; inw[d] = 1
+      }
+      if (d != 0 || dq[0] || pend) doubt()
+      end_pipe()
+      if (kw[0] != 0) doubt()
+      p = 1
+      for (r = 1; r <= nrec; r++) {
+        if (!INERT[r] || LIVE[r]) continue
+        printf "%s", substr(buf, p, START[r] - p); p = STOP[r]
+      }
+      printf "%s", substr(buf, p)
     }'
 }
 
@@ -934,7 +1150,7 @@ is_process_kill() {
     function analyze(i, n,   w, name, j, k, c, cl, r) {
       while (i <= n) {
         w = W[i]; name = base(w)
-        if (R[i]) { i++; continue }
+        if (R[i] || w == "") { i++; continue }
         if (w ~ /^[A-Za-z_][A-Za-z0-9_]*\+?=/) { i++; continue }
         if (name in KW) { i++; continue }
         if (name in KILLER) { found = 1; return }
@@ -1074,7 +1290,19 @@ is_process_kill() {
       word = ""; inword = 0
     }
     function endseg() { endword(); if (nw) analyze(1, nw); delete W; delete R; nw = 0; pendr = 0 }
-    function scan(str,   i, c, q, len, d, sub_) {
+    # Sets tick to the command between the backtick at i and the next
+    # unescaped one, and returns the position of that one (or len + 1).
+    function backtick(str, i, len,   c) {
+      tick = ""
+      for (i++; i <= len; i++) {
+        c = substr(str, i, 1)
+        if (c == "`") return i
+        if (c == "\\" && index("`$\\", substr(str, i + 1, 1))) { i++; c = substr(str, i, 1) }
+        tick = tick c
+      }
+      return len + 1
+    }
+    function scan(str,   i, j, c, q, len, d, sub_) {
       nw = 0; word = ""; inword = 0; q = ""; pendr = 0; len = length(str)
       for (i = 1; i <= len; i++) {
         c = substr(str, i, 1)
@@ -1101,16 +1329,19 @@ is_process_kill() {
             push(sub_); word = word "$(" sub_ ")"
             continue
           }
-          if (c == "`") {
-            sub_ = ""
-            for (i++; i <= len && substr(str, i, 1) != "`"; i++) sub_ = sub_ substr(str, i, 1)
-            push(sub_); word = word "`" sub_ "`"
-            continue
-          }
+          if (c == "`") { i = backtick(str, i, len); push(tick); word = word "`" tick "`"; continue }
           word = word c
           continue
         }
         if (c == "\047" || c == "\"") { q = c; inword = 1; continue }
+        # The text after a closing backtick continues the same command, so
+        # its words are arguments. The substitution itself counts as empty:
+        # with empty output, the next word would be the command. A span over
+        # several lines keeps the older, stricter reading as a separator.
+        if (c == "`") {
+          j = backtick(str, i, len)
+          if (j <= len && index(tick, "\n") == 0) { push(tick); i = j; inword = 1; continue }
+        }
         if (c == "\\") { i++; if (substr(str, i, 1) != "\n") { word = word substr(str, i, 1); inword = 1 }; continue }
         if (c == "#" && !inword) { while (i < len && substr(str, i + 1, 1) != "\n") i++; continue }
         if (c ~ /[ \t]/) { endword(); continue }
@@ -1493,7 +1724,7 @@ case "$TOOL_NAME" in
     HEREDOC_STRIPPED="$(strip_heredoc_bodies "$CMD")"
     HEREDOC_SHELL_FED=0
     if [[ "$CMD" != "$HEREDOC_STRIPPED" ]] \
-       && grep -qE '(^|[[:space:]/;&|])(bash|sh|zsh|dash|ksh|eval|source)([[:space:]<]|$)' <<<"$HEREDOC_STRIPPED"; then
+       && grep -qE '(^|[[:space:]/;&|(])(bash|sh|zsh|dash|ksh|eval|source)([[:space:]<>;&|)]|$)|(^|[[:space:];&|(])[.][[:space:]]+/(dev|proc)/' <<<"$HEREDOC_STRIPPED"; then
       HEREDOC_SHELL_FED=1
     fi
 
@@ -1542,12 +1773,13 @@ case "$TOOL_NAME" in
     # Process signals. Heredoc bodies are data (a commit message that says
     # "kill") unless a shell runs them. The one part of an unquoted-marker
     # body that does run is a command substitution, so those are appended.
-    if (( HEREDOC_SHELL_FED )); then
-      KILL_CMD="$CMD"
-    else
-      KILL_CMD="$HEREDOC_STRIPPED"$'\n'"$(unquoted_heredoc_bodies "$CMD" | heredoc_substitutions)"
-    fi
-    if is_process_kill "$KILL_CMD"; then
+    # HEREDOC_SHELL_FED alone is too broad here: `bash run.sh` after a python
+    # heredoc made the python text count as shell (AICODINGBASESETUP-142). So
+    # bodies that no shell reads are dropped. The command without any body is
+    # scanned too, because a quote in a body must not hide what follows it.
+    KILL_CMD="$HEREDOC_STRIPPED"$'\n'"$(unquoted_heredoc_bodies "$CMD" | heredoc_substitutions)"
+    if is_process_kill "$KILL_CMD" \
+       || { (( HEREDOC_SHELL_FED )) && is_process_kill "$(drop_unread_heredocs "$CMD")"; }; then
       block SG-PROCESS-KILL "Bash: agents never send signals to processes (owner rule 2026-11-12, after a kill ended the owner's desktop session). Stop only what you started, by name: docker stop <name>, docker compose down, make down, or the harness's own task stop. Anything else: ask the owner."
     fi
 
@@ -1564,6 +1796,11 @@ case "$TOOL_NAME" in
     #     tested against this hook's CWD instead of the shell's.
     # Bare basename mentions still must exist on disk, so writing docs or
     # grepping source for ".secrets.env" stays allowed.
+    #
+    # The verdict on a token depends only on the token and the cwd, and each
+    # check costs several forks, so a repeated word is checked once. A 10 kB
+    # command would otherwise come close to the hook timeout.
+    declare -A SCANNED_TOKENS=()
     scan_tokens() {
       local cmd="$1"
       local token stripped expanded base exp_cd
@@ -1594,6 +1831,8 @@ case "$TOOL_NAME" in
         # A quoted `cd` is documentation/data, not shell state, and neither
         # is the `cd` left over from an option like `-ccd`.
         if [[ "$token" == "cd" ]] && (( from_option == 0 )); then prev_cd=1; continue; fi
+        [[ -z "${SCANNED_TOKENS["$scan_cwd|$token"]:-}" ]] || continue
+        SCANNED_TOKENS["$scan_cwd|$token"]=1
         expanded="$(expand_path "$stripped")"
         relative_to_sensitive=0
         if [[ "$expanded" != /* ]]; then
