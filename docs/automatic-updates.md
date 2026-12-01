@@ -208,7 +208,15 @@ deleting or creating a stamp fails during a run, that component is kept for
 the rest of the run, so a stale stamp is never honoured after its reset
 failed. The candidate whose stamp could not be created is kept on that run
 too, even with `AICODING_RETENTION_GRACE=0`. A run that sees the version referenced, in use, or kept by any rule
-deletes its stamp, so the window starts again. Stamps of versions that no
+deletes its stamp, so the window starts again. The unknown-release rule is the
+one exception: it removes nothing of that component on that run, but a stamp
+made at least an hour before the process started stays. A process takes its
+release through `current` when it starts, so it cannot use a version that was
+already unused then. A recurring sandboxed run (for example a Codex review in
+`bwrap`) therefore does not keep old versions for good. The hour covers clock
+steps. With several such processes the earliest start counts, and a start time
+that cannot be read deletes every stamp of the component. Versions that are
+referenced, named, mounted into or leased still lose their stamp. Stamps of versions that no
 longer exist are deleted. A run that removes nothing because a scan was
 incomplete, the mount table could not be read, an uninspectable process was
 relevant, or an update was running leaves every stamp untouched.
