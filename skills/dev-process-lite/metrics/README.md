@@ -63,8 +63,9 @@ file:
    and `done_at` as they are.
 3. `pr_refs`: every `references` entry in `work_history` that is a PR link
    (`.../pull/N`). Read the `References:` part of a "completed work" comment
-   too. `"#12"` and `12` mean a PR in the ticket's own repo. A PR whose title
-   or branch holds the ticket key is found without a reference.
+   too. `"#12"` and `12` mean a PR in the ticket's own repo, `"dvw#12"` one in
+   dvw. A PR whose title or branch holds the ticket key is found without a
+   reference.
 
 Leave titles and bodies out. Tickets that are not done may be left out.
 
@@ -74,6 +75,14 @@ Leave titles and bodies out. Tickets that are not done may be left out.
 Heuristic ones rest on a word match, so compare the trend and look at the
 cases at the end of the report. Where a definition is ours and not obvious:
 
+- A **ticket key** follows the board's rule: the repo name in capitals without
+  other signs, then a number. It must hold a letter, so a date is not a key.
+- `prs` also looks outside the range: one day before for PRs that a follow-up
+  can point at, two days after for PRs that close a ticket quickly. Those go
+  into `outside` and count in no PR metric. The report says how many ticket
+  references it could not find.
+- The **PR size** leaves out lockfiles and generated files. GitHub lists the
+  first 100 files; the lines of files past that count in full.
 - A **wrap-up ticket** is a `create_ticket` call between a `/wrapup` prompt
   and the next prompt. Retries count.
 - A **failed launch** is a Codex review rollout whose model is not a model id,
@@ -88,13 +97,14 @@ cases at the end of the report. Where a definition is ours and not obvious:
   test compares it with `tier.sh`. Known gaps: a repo's own
   `.dev-process/routes.json`, the old path of a rename, and binary files.
 - The **council** metric is a rough count from the PR body alone: findings are
-  matched by the "Seat" column, or by the P1 and P2 counts when there is no
-  such column. Nothing checks whether two findings are the same defect.
+  matched by the "Seat" column, or by the P1 and P2 counts when no row of it
+  names one of the two reviewers. Nothing checks whether two findings are the same defect.
 
 ## The 2026-12-22 checkpoint
 
 Window: 2026-12-02 to 2026-12-22. Run it on the desktop on 2026-12-23, or late
-on 2026-12-22.
+on 2026-12-22. A ticket from the last two days can still close quickly until
+2026-12-24; for a final number repeat commands 3 and 4 and the export after it.
 
 1. Run commands 1 to 3 above with that range. Desktop transcripts from
    2026-12-02 are deleted from about 2027-01-01.
