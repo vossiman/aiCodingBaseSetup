@@ -350,7 +350,9 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    a push to `main` deploys nothing. `"merge": "ask"` where the owner wants to
    be asked. A repo whose own instructions still say "ask before merging"
    stays opted out until that line is removed.
-4. **Measure.** A weekly script built from the audit's scripts:
+4. **Measure.** Shipped as `skills/dev-process-lite/metrics/metrics.py`,
+   built from the audit's scripts. Its `README.md` has the definitions and the
+   steps for the 2026-12-22 checkpoint:
 
 | Metric | Now | Target by 2026-12-22 |
 |---|---|---|

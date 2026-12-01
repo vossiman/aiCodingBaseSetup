@@ -1,0 +1,1 @@
+{"type": "user", "timestamp": "2026-11-10T08:00:00.000Z", "sessionId": "s-distill", "cwd": "/home/u/local_dev/alpha", "entrypoint": "sdk-cli", "message": {"role": "user", "content": "Review the new session activity PRIVATE-MARKER"}}
