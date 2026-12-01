@@ -109,6 +109,7 @@ _aicoding_retention_belongs() {
   shift 2
   _belongs=""
   _belongs_known=""
+  _belongs_dots=""
   # Each occurrence counts on its own, so one argument can name several paths.
   for arg in "$@"; do
     for d in "${data_prefixes[@]}"; do
@@ -121,7 +122,11 @@ _aicoding_retention_belongs() {
           _belongs+=" $c"
           # A path with . or .. segments may name another release than it seems
           # to; each entry of a : or , separated list counts as a path.
-          case "${arg//[:,]//}" in */../*|*/./*|*/..|*/.) keep_comp[$c]=1 ;; esac
+          # Several lines are script text, not one path: that only holds the run.
+          case "${arg//[:,]//}" in
+            */../*|*/./*|*/..|*/.)
+              if [[ "$arg" == *$'\n'* ]]; then _belongs_dots+=" $c"; else keep_comp[$c]=1; fi ;;
+          esac
           [ "$kind" = versions ] || { named_cur[$c]=1; continue; }
           # A named release is used, whatever the process holds open.
           [ -z "${BASH_REMATCH[3]}" ] || used[$c/${BASH_REMATCH[3]}]=1
@@ -194,11 +199,11 @@ _aicoding_retention_scan_proc() {
   # Bytes throughout: under UTF-8, read joins a line cut mid-character to the next.
   local LC_ALL=C
   local me=$BASHPID end=aicoding-retention-scan-end line rest p kind val uid euid
-  local path target arg m c q i comm hit depth st_ended=0 fd_ended=0 map_ended=0 rc=0 _belongs _belongs_known
+  local path target arg m c q i comm hit depth st_ended=0 fd_ended=0 map_ended=0 rc=0 _belongs _belongs_known _belongs_dots
   local -a status_files=() mine=() starts=() maps=() args=() managed=()
   local -A ppid=() pstate=() pstart=() pname=() is_mine=() bad=() seen_exe=() seen_cwd=() exe_of=()
   local _stat_state _stat_start _start_epoch
-  local -A belongs=() known=() inspected=() warned=()
+  local -A belongs=() known=() dots=() inspected=() warned=()
   for m in "$AICODING_DATA_DIR" "$data" "$HOME/.local/bin" "$(readlink -e -- "$HOME/.local/bin" 2>/dev/null)"; do
     [ -n "$m" ] || continue
     while [[ "$m" == *//* ]]; do m=${m//\/\//\/}; done
@@ -296,6 +301,7 @@ _aicoding_retention_scan_proc() {
     _aicoding_retention_belongs "$comm" "${exe_of[$p]:-}" "${args[@]}"
     belongs[$p]=$_belongs
     known[$p]=$_belongs_known
+    dots[$p]=$_belongs_dots
   done
 
   for p in "${mine[@]}"; do
@@ -340,8 +346,12 @@ _aicoding_retention_scan_proc() {
   for p in "${mine[@]}"; do
     [ -n "${inspected[$p]:-}" ] && [ -n "${belongs[$p]}" ] || continue
     for c in ${belongs[$p]}; do
-      [ -z "${held_comp[$p/$c]:-}" ] || continue
-      case " ${known[$p]} " in *" $c "*) continue ;; esac
+      case " ${dots[$p]} " in
+        *" $c "*) ;;
+        *)
+          [ -z "${held_comp[$p/$c]:-}" ] || continue
+          case " ${known[$p]} " in *" $c "*) continue ;; esac ;;
+      esac
       # The process cannot run a release that was already unused when it
       # started, so only stamps from before the earliest start survive.
       if ! _aicoding_retention_start_epoch "${pstart[$p]:-}"; then
