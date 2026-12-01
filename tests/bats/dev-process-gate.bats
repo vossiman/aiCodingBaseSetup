@@ -343,6 +343,21 @@ head: $head")"
 
 # --- robustness -------------------------------------------------------------------
 
+@test "a repo with its own docs/DEV_PROCESS.md is left alone, for both gates" {
+  opened 3 other
+  commit_lines src/a.py 40
+  pr_body "$(review 'none yet')"
+  pre "gh pr create -t x -b y"; denied
+  pre "gh pr merge 7 --squash"; denied
+  mkdir docs; echo "# our own process" > docs/DEV_PROCESS.md
+  git add docs; git commit -q -m "own process"
+  pr_body "$(review 'none yet')"
+  rm -f "$GH_STUB/calls"
+  pre "gh pr create -t x -b y"; silent
+  pre "gh pr merge 7 --squash"; silent
+  [ ! -e "$GH_STUB/calls" ]
+}
+
 @test "broken input and a missing python never block" {
   feed claude pre '{"command":"gh pr create'; warned "internal error"
   feed claude pre '{"tool_name":"Bash","tool_input":"gh pr create"}'; [ "$status" -eq 0 ]

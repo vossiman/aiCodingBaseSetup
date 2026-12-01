@@ -12,6 +12,7 @@
 # post: records the PRs this session creates, one URL per line, in
 #       ~/.claude/state/dev-process-gate/<harness>-<session>.
 #
+# A repo with docs/DEV_PROCESS.md runs its own process and is left alone.
 # Built for an honest session that sometimes takes the easy path, not against
 # evasion. Whatever it cannot find out (no gh, offline, head not checked out)
 # is allowed with one warning line.
@@ -139,6 +140,12 @@ def local_repo(cwd):
     url = git(cwd, "remote", "get-url", chosen[0]) if chosen else None
     found = re.search(r"[/:]([\w.-]+/[\w.-]+?)(\.git)?/?$", url or "")
     return found.group(1) if found else None
+
+
+def own_process(cwd):
+    """A repo with docs/DEV_PROCESS.md runs its own process, not these rules."""
+    top = cwd and git(cwd, "rev-parse", "--show-toplevel")
+    return bool(top) and os.path.isfile(os.path.join(top, "docs", "DEV_PROCESS.md"))
 
 
 def slug(repo):
@@ -566,7 +573,7 @@ def body_of(call, raw):
 
 def gate_create(call, session, raw):
     urls = recorded(session)
-    if not urls:
+    if not urls or own_process(call["cwd"]):
         return
     if re.search(r"(?mi)(?:^|[\"']|\\n)[\s>*_-]*separate pr:[\s*_]*[^\s<\"'*_]", body_of(call, raw)):
         return
@@ -671,6 +678,8 @@ def gate_merge(call, created, raw):
     cwd, pr_arg = call["cwd"], call["pr"]
     if not cwd or UNKNOWN in (pr_arg or "") or UNKNOWN in (call["repo"] or ""):
         warnings.append("cannot tell which PR this merges, so its review was not checked.")
+        return
+    if own_process(cwd):
         return
     pr, error = pr_view(cwd, pr_arg, call["repo"], "url,state,body,baseRefName,headRefName,headRefOid")
     if error and created and not pr_arg:
