@@ -290,8 +290,8 @@ v2() { mkdir -p "$T3_ENVS_ROOT/demo/aicoding"; echo '{"mode":"latest","version":
   check provider_turns 0 completed interrupted failed cancelled
   check nodes 1 pending running waiting mystery
   check nodes 0 idle completed interrupted failed cancelled rolled_back
-  check provider_sessions 1 connecting running mystery
-  check provider_sessions 0 ready error closed
+  check provider_sessions 1 starting running waiting mystery
+  check provider_sessions 0 ready stopped error
 }
 
 @test "db v2: activity 59 minutes ago blocks; 61 minutes does not" {
