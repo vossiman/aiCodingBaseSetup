@@ -350,12 +350,13 @@ class Store:
                                 since: datetime | None = None) -> list[Execution]:
         """Return live child actors for one native parent session.
 
-        `since` leaves out those without a native event from then on."""
+        `since` leaves out those without activity from then on."""
         _opaque(harness, "harness")
         _opaque(native_session_id, "native_session_id")
         rows = self._connection.execute(
             f"SELECT {EXECUTION_COLUMNS} FROM executions WHERE harness=? AND native_session_id=? "
-            "AND subagent_id IS NOT NULL AND state!='ended' AND updated_at>=? "
+            "AND subagent_id IS NOT NULL AND state!='ended' "
+            "AND COALESCE(last_activity_at,created_at)>=? "
             "ORDER BY created_at,rowid",
             (harness, native_session_id, _stamp(since) if since else ""),
         ).fetchall()
@@ -799,7 +800,7 @@ class Store:
             )
             # Executions of a client without an end event live on, their calls need not.
             db.execute(
-                "DELETE FROM tool_operations WHERE active=0 AND latest_native_event_at<?",
+                "DELETE FROM tool_operations WHERE latest_native_event_at<?",
                 (native_event_cutoff,),
             )
             db.execute("DELETE FROM stops WHERE state='settled' AND settled_at<?", (cutoff,))

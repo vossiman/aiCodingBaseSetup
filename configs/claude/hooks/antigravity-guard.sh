@@ -41,13 +41,19 @@ check() {
 # renamed or new agy tool stays covered. MCP arguments are left alone, as on
 # the other harnesses.
 calls=$(jq -c --arg cwd "$cwd" '
+  # file: URLs in any spelling: one or more slashes, any case, a host, a query
+  # or fragment, percent-encoding.
+  def fileurl: test("^file:/"; "i");
+  def unpercent: gsub("%(?<h>[0-9A-Fa-f]{2})"; .h | ascii_downcase | explode
+    | map(if . > 96 then . - 87 else . - 48 end) | [.[0] * 16 + .[1]] | implode);
+  def localpath: if fileurl then sub("^file:(//[^/]*)?/+"; "/"; "i") | sub("[?#].*$"; "") | unpercent else . end;
   .toolCall as $t
   | select($t.name != "call_mcp_tool" and ($t.name | startswith("mcp_") | not))
   | [$t.args // {} | .. | objects | to_entries[] | select(.value | type == "string" and . != "")] as $a
   | (($a[] | select(.key | test("^(commandline|command|input)$"; "i"))
       | {tool_name: "Bash", tool_input: {command: .value}, cwd: $cwd}),
-     ($a[] | select((.key | test("(path|file|directory|dir|uri)$"; "i")) or ((.key | test("url$"; "i")) and (.value | startswith("file://"))))
-      | (.value | sub("^file://"; "")
+     ($a[] | select((.key | test("(path|file|directory|dir|uri)$"; "i")) or ((.key | test("url$"; "i")) and (.value | fileurl)))
+      | (.value | localpath
           | if $cwd == "" or test("^[/~]") then . else "\($cwd)/\(.)" end) as $p
       | {tool_name: "Read", tool_input: {file_path: $p}},
         {tool_name: "Grep", tool_input: {path: $p}}))' <<<"$input") || fail "unreadable tool call"

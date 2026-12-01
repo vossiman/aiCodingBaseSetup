@@ -693,8 +693,8 @@ class CursorAdapter(ClaudeCodexAdapter):
 
     def _subagent_stop(self, harness: str, payload: dict) -> AdapterResult:
         # Cursor's documented event has no subagent_id. Summaries, task text,
-        # status and transcript paths are not stable identities, so keep both
-        # child and parent live until an exact native correlation exists.
+        # status and transcript paths are not stable identities, so the child
+        # stays live; it holds the parent's Stop for SUPERVISOR_MAX_AGE at most.
         return AdapterResult({}, {"status": "unsupported_child_correlation"})
 
     def _precompact(self, payload: dict) -> AdapterResult:

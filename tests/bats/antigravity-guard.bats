@@ -56,6 +56,11 @@ neutral() { [ "$status" -eq 0 ] && [ -z "$output" ]; }
   guard read_file '{"Path":"deploy/a.pem"}'; denied
   guard read_url_content "{\"Url\":\"file://$HOME/.ssh/work\"}"; denied
   guard write_file "{\"Path\":\"$TMP/ws/n.txt\",\"Content\":\"file:///var/tmp/a.pem\"}"; neutral
+  local u
+  for u in "file:///x/a.pem" "FILE:///x/a.pem" "file:/x/a.pem" "file://localhost/x/a.pem" "file:///x/a.pem?x=1" "file:///x/a.pem#f" "file:///x/a%2Epem"; do
+    guard read_url_content "{\"Url\":\"$u\"}"; denied
+  done
+  guard read_file '{"Path":"/x/a%2Fb#c.txt"}'; neutral
   guard read_url_content '{"Url":"https://example.com/a.pem"}'; neutral
 }
 

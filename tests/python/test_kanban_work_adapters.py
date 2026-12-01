@@ -515,6 +515,17 @@ class AdapterTests(unittest.TestCase):
                 **self.prompt_payload(), "hook_event_name": "Stop"})
             self.assertEqual(result.lifecycle["status"], expected)
 
+    def test_a_late_registration_does_not_make_a_leaked_child_look_alive(self):
+        self.start("claude")
+        self.prompt()
+        child = self.adapter.adapt("claude", "SubagentStart", self.subagent_payload(
+            "claude", "SubagentStart")).lifecycle["handle"]
+        self.clock.advance(hours=3)
+        self.store.record_registered(child, "session-late", None)
+        result = self.adapter.adapt("claude", "Stop", {
+            **self.prompt_payload(), "hook_event_name": "Stop"})
+        self.assertEqual(result.lifecycle["status"], "observed")
+
     def test_leaked_tool_call_stops_holding_the_turn_after_the_supervisor_age(self):
         started = self.start("claude")
         self.prompt()

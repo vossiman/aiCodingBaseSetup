@@ -435,7 +435,7 @@ candidates() {
 newest_mtime() { { stat -c '%Y' "$1" "$1-wal" 2>/dev/null || echo 0; } | sort -n | tail -1; }
 
 sweep_pass() {
-  local start f age now inspected=0 done=0 deferred=0 list fp
+  local start f age now inspected=0 done=0 deferred=0 list fp full=0 rebuild
   start="$(date +%s)"
   load_rules || exit 3
     # No secrets file means no rules: nothing to scrub, and the stamp must
@@ -451,6 +451,7 @@ sweep_pass() {
   fp="$(fingerprint_rules)"
   if [ "$(cat "$STATE/rules.fp.$HOST" 2>/dev/null)" != "$fp" ]; then
     rm -f "$STATE/stamp"
+    full=1
     log "rules changed: full rescan (rule set or roots differ from the stamp)"
   fi
   FP="$fp"; offsets_load
@@ -466,7 +467,10 @@ sweep_pass() {
     if [ "$age" -lt "$QUIET" ]; then
       printf '%s\n' "$f" >> "$STATE/deferred.next.$$"; deferred=$(( deferred + 1 )); continue
     fi
-    if scrub_one "$f"; then done=$(( done + 1 ))
+    # A store written since the last sweep was deferred first (quiet period).
+    rebuild="$full"
+    case "$f" in *.db) grep -qxF -- "$f" "$STATE/deferred" 2>/dev/null && rebuild=1 ;; esac
+    if REDACT_SQLITE_REBUILD="$rebuild" scrub_one "$f"; then done=$(( done + 1 ))
     else printf '%s\n' "$f" >> "$STATE/deferred.next.$$"; deferred=$(( deferred + 1 )); fi
   done <<< "$list"
   mv -f "$STATE/deferred.next.$$" "$STATE/deferred"

@@ -235,8 +235,10 @@ def scrub_agy(conn, rules, out):
                 for k, n in hits.items():
                     out.append("hit %s %d" % (k, n))
     # Index segments keep lower-cased words, also of rows edited since, so any
-    # hit in the store rebuilds them.
-    for table in sorted(fts) if wrote else ():
+    # hit in the store rebuilds them. So does the caller, for a store that was
+    # written since its last sweep: an edited row leaves only its old words.
+    wanted = wrote or os.environ.get("REDACT_SQLITE_REBUILD") == "1"
+    for table in sorted(fts) if wanted else ():
         conn.execute('insert into "%s"("%s") values (\'rebuild\')' % (table, table))
     if "steps" in tables(conn) and "step_format" in columns(conn, "steps"):
         if conn.execute("select 1 from steps where step_format <> 0 limit 1").fetchone():
