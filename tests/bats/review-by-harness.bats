@@ -516,8 +516,11 @@ GH
   run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
   [ "$status" -eq 1 ]
   [[ "$output" == *"already under review with stub in $TMPDIR/elsewhere"* ]]
+  [[ "$output" == *"cleanup.sh 1 \"$REPO\" --harness stub"* ]]
   [ "$(git -C "$TMPDIR/elsewhere" rev-parse HEAD)" = "$before" ]
   [ ! -e "$WT" ]
+  # Refused before the shared PR ref was moved to the new head.
+  [ "$(git -C "$REPO" rev-parse --verify -q refs/review-by-harness/pr1 || echo none)" = none ]
 }
 
 @test "a review that writes an ignored file is caught, and no fix pass follows" {
@@ -553,6 +556,21 @@ GH
     REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor --review-only
     [ "$status" -eq 0 ]
   done
+}
+
+@test "Cursor fix pass is refused for a symlinked .claude and in a path with pattern characters" {
+  local odd="$TMPDIR/work[1]"
+  git clone -q "$TMPDIR/origin.git" "$odd"
+  cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/cursor.sh"
+  printf 'REVIEW_APPROVAL=--force\n' > "$TMPDIR/cfg.env"
+  ( cd "$TMPDIR/seed"
+    mkdir hooks; echo '{}' > hooks/settings.json; ln -s hooks .claude
+    git add hooks .claude; git commit -qm 'symlinked config' )
+  push_pr
+  REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$odd" --harness cursor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'refusing the Cursor fix pass'* ]]
+  [[ "$output" == *'!!!   .claude/settings.json'* ]]
 }
 
 @test "Cursor fix pass is refused for configuration the PR did not change" {

@@ -228,6 +228,17 @@ if [ -e "$WT/.git" ] && [ ! -L "$OUT" ] &&
     exit 1
 fi
 
+# The reset below would move the branch under a review made from another
+# checkout of this repo, and that worktree may hold a handback. Checked
+# before anything is removed or fetched.
+ELSEWHERE=$(git worktree list --porcelain | awk -v b="branch refs/heads/review-pr$PR-$HARNESS" \
+    '/^worktree /{w=substr($0,10)} $0==b{print w}')
+if [ -n "$ELSEWHERE" ] && [ "$ELSEWHERE" != "$WT" ]; then
+    echo "!!! PR #$PR is already under review with $HARNESS in $ELSEWHERE" >&2
+    echo "!!! clean that review up first: $SKILL_DIR/cleanup.sh $PR \"$REPO_DIR\" --harness $HARNESS" >&2
+    exit 1
+fi
+
 # Always re-fetch and reset: a PR head moves, and reviewing a stale commit
 # produces findings about code that is no longer there. (Seen 2026-08-27: two
 # runs minutes apart reviewed different commits and disagreed entirely.)
@@ -244,15 +255,6 @@ git worktree remove --force "$WT" 2>/dev/null || true
 # share the name. The pull ref is the PR's actual head in every case.
 git fetch origin "refs/pull/$PR/head:refs/review-by-harness/pr$PR" --force --quiet
 git fetch origin "$BASE" --quiet
-# -B below would move the branch under a review made from another checkout
-# of this repo, and that worktree may hold a handback.
-ELSEWHERE=$(git worktree list --porcelain | awk -v b="branch refs/heads/review-pr$PR-$HARNESS" \
-    '/^worktree /{w=substr($0,10)} $0==b{print w}')
-if [ -n "$ELSEWHERE" ] && [ "$ELSEWHERE" != "$WT" ]; then
-    echo "!!! PR #$PR is already under review with $HARNESS in $ELSEWHERE" >&2
-    echo "!!! clean that review up first: $SKILL_DIR/cleanup.sh $PR <that checkout> --harness $HARNESS" >&2
-    exit 1
-fi
 git worktree add --force -B "review-pr$PR-$HARNESS" "$WT" "refs/review-by-harness/pr$PR" >/dev/null
 exec 7>&-
 # The PR controls every checked-out path. Never accept its scratch directory
@@ -404,11 +406,13 @@ fi
 # not touch can still call a script the PR changed, so the fix pass is refused
 # whenever such configuration exists at all.
 if [ "$HARNESS" = cursor ] && [ "$REVIEW_ONLY" -eq 0 ]; then
-    CURSOR_ROOT_CONFIG=$(find "$WT" -maxdepth 2 \( -ipath "$WT/.cursor" -o -ipath "$WT/.claude/settings*.json" \) -print | sort)
+    # From inside the worktree, so its path is never read as a pattern, and
+    # with -L, so a .claude that is a symlink to another directory counts.
+    CURSOR_ROOT_CONFIG=$(cd "$WT" && find -L . -maxdepth 2 \( -ipath './.cursor' -o -ipath './.claude/settings*.json' \) -print 2>/dev/null | sed 's|^\./||' | sort)
     if [ -n "$CURSOR_ROOT_CONFIG" ]; then
         echo "!!! refusing the Cursor fix pass: cursor-agent would load this from the checkout"
         echo "!!! and run its hooks or MCP servers on this machine:"
-        while IFS= read -r line; do echo "!!!   ${line#"$WT/"}"; done <<<"$CURSOR_ROOT_CONFIG"
+        while IFS= read -r line; do echo "!!!   $line"; done <<<"$CURSOR_ROOT_CONFIG"
         echo "!!! Use --review-only, or run the fix pass with claude or codex."
         exit 1
     fi
