@@ -262,6 +262,22 @@ container_start() {
   grep -qF 'opencode seed is v2' "$IMAGE_DIR/smoke-test.sh"
 }
 
+@test "image: CI looks the OpenCode tag up with its token and the build uses it without the API" {
+  local workflow="$BLUEPRINT_ROOT/.github/workflows/build-base-image.yml"
+  grep -qF 'GH_TOKEN: ${{ github.token }}' "$workflow"
+  grep -qF 'echo "OPENCODE_TAG=$tag" >> "$GITHUB_ENV"' "$workflow"
+  [ "$(jq -r .build.args.OPENCODE_TAG "$IMAGE_DIR/devcontainer.json")" = '${localEnv:OPENCODE_TAG}' ]
+  resolve=$(sed -n '/^    oc_tag=/,/tail -n 1); /p' "$IMAGE_DIR/Dockerfile" | sed 's/ \\$//; s/; $//')
+  [ -n "$resolve" ]
+  curl() { echo called >> "$BATS_TEST_TMPDIR/curl"; echo '[{"draft":false,"prerelease":false,"tag_name":"v2.1.0"},{"draft":false,"prerelease":true,"tag_name":"v2.9.0"}]'; }
+  OPENCODE_TAG=v2.4.3; eval "$(tr '\n' ' ' <<<"$resolve")"
+  [ "$oc_tag" = v2.4.3 ]
+  [ ! -e "$BATS_TEST_TMPDIR/curl" ]
+  OPENCODE_TAG=; eval "$(tr '\n' ' ' <<<"$resolve")"
+  [ "$oc_tag" = v2.1.0 ]
+  [ -e "$BATS_TEST_TMPDIR/curl" ]
+}
+
 @test "image: smoke-test.sh exists, is executable, and checks the core contract" {
   [ -x "$IMAGE_DIR/smoke-test.sh" ]
   run grep -c -E 'tmux-commit|daemon\.json|docker-init\.sh|codespace' "$IMAGE_DIR/smoke-test.sh"

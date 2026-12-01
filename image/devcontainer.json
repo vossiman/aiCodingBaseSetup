@@ -1,7 +1,10 @@
 {
   "build": {
     "dockerfile": "Dockerfile",
-    "args": { "DEVBOX_BASE_SHA": "${localEnv:DEVBOX_BASE_SHA}" }
+    "args": {
+      "DEVBOX_BASE_SHA": "${localEnv:DEVBOX_BASE_SHA}",
+      "OPENCODE_TAG": "${localEnv:OPENCODE_TAG}"
+    }
   },
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {

@@ -123,10 +123,14 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
 # SHA256SUMS, as lib/update-opencode.sh does at runtime (which then takes the
 # seed over). Not opencode.ai/install: that installs v1 into ~/.opencode/bin
 # and prepends it to PATH in .bashrc, shadowing the managed launcher.
+# CI passes the tag, looked up with its token: the anonymous API call fails
+# with 403 when the shared runner IP has used up its rate limit.
+ARG OPENCODE_TAG=""
 RUN set -eu; \
     case "$(uname -m)" in x86_64) oc_arch=x64 ;; aarch64) oc_arch=arm64 ;; *) exit 1 ;; esac; \
-    oc_tag=$(curl -fsSL "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100" \
-      | jq -r '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name' \
+    oc_tag=$({ if [ -n "$OPENCODE_TAG" ]; then echo "$OPENCODE_TAG"; else \
+      curl -fsSL "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100" \
+      | jq -r '.[] | select((.draft | not) and (.prerelease | not)) | .tag_name'; fi; } \
       | grep -E '^v2\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1); \
     [ -n "$oc_tag" ]; \
     oc_asset="opencode-linux-$oc_arch.tar.gz"; oc_tmp=$(mktemp -d); \
