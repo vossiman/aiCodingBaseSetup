@@ -49,7 +49,8 @@ WRAPUP = re.compile(r'<command-(?:name|message)>/?wrapup\b|^/wrapup\b')
 NOT_A_PROMPT = (
     '<local-command', '<system-reminder>', '<task-notification', 'Caveat:', '[Request interrupted',
     'Base directory for this skill', '<user-prompt-submit-hook', 'This session is being continued')
-TICKET_KEY = re.compile(r'\b[A-Z][A-Z0-9]{2,15}-\d{1,4}\b')
+# The board's grammar, except that a key needs a letter: 2026-12 is a date.
+TICKET_KEY = re.compile(r'(?<![A-Za-z0-9])(?=[0-9]*[A-Z])[A-Z0-9]+-[1-9][0-9]*(?![A-Za-z0-9])')
 PLAN = re.compile(
     r'\b(all|these|the) (open )?(tickets|issues|todos)\b|work (through|off) the (board|backlog)|\bbacklog\b|'
     r'implement the plan|execute the plan|the following tasks', re.I)
@@ -321,7 +322,8 @@ TOKEN = re.compile(r'(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A
                    r'[A-Za-z0-9_-]{40,})')
 PR_FIELDS = ('number,title,headRefName,baseRefName,createdAt,mergedAt,state,additions,deletions,'
              'changedFiles,files,body,author,comments,reviews')
-LOOKBACK_DAYS = 7
+FOLLOW_UP_DAYS = 1
+QUICK_CLOSE_DAYS = 2
 
 
 def gh(*argv):
@@ -435,7 +437,7 @@ def council_of(body):
     one, two = names[0] - names[1], names[1] - names[0]
     named = lambda row, words: any(w in re.findall(r'[a-z]+', (row.get('seat') or row.get('seats') or '').lower())
                                    for w in words)
-    if any(named(r, one) for r in findings) and any(named(r, two) for r in findings):
+    if any(named(r, one | two) for r in findings):
         for row in findings:
             severity = row.get('sev') or row.get('severity') or ''
             declined = re.match(r'\W*(declined|rejected|not real|false)', row.get('disposition') or '', re.I)
@@ -458,11 +460,10 @@ def pr_facts(repo, pr, settings):
     paths = [f['path'] for f in files]
     total = pr['additions'] + pr['deletions']
     truncated = len(files) < pr['changedFiles']
-    lines = sum(f['additions'] + f['deletions'] for f in files if not LOCK.search(f['path']))
-    if len(files) >= 100:
-        lines = total
     listed = [(f['path'], f['additions'] + f['deletions']) for f in files]
-    tier, needs_review = tier_of(listed, settings, max(0, total - sum(n for _, n in listed)) if truncated else 0)
+    unlisted = max(0, total - sum(n for _, n in listed)) if truncated else 0
+    lines = unlisted + sum(n for path, n in listed if not LOCK.search(path))
+    tier, needs_review = tier_of(listed, settings, unlisted)
     body, title, head = pr.get('body') or '', pr['title'], pr['headRefName']
     extra = '\n'.join((x.get('body') or '') for k in ('comments', 'reviews') for x in pr.get(k) or [])
     state, who = review_state(body, extra)
@@ -479,7 +480,7 @@ def pr_facts(repo, pr, settings):
         docs_only=bool(paths) and not truncated and all(DOCS.search(p) for p in paths),
         tier=tier, needs_review_at_any_size=needs_review,
         review='reviewed' if scores else state, reviewers=who, review_rows=len(scores), council=council_of(body),
-        ticket_keys=sorted(set(re.findall(r'[A-Z][A-Z0-9]+-\d+', title + ' ' + head.upper()))),
+        ticket_keys=sorted(set(TICKET_KEY.findall(title + ' ' + head.upper()))),
         follow_up_by_name=bool(FOLLOW_UP.search(title + ' ' + head)), _paths=set(paths))
 
 
@@ -503,24 +504,33 @@ def mark_follow_ups(prs):
 
 def cmd_prs(args):
     settings = load_review_settings(args.settings)
-    first = date.fromisoformat(args.since) - timedelta(days=LOOKBACK_DAYS)
+    first = date.fromisoformat(args.since) - timedelta(days=FOLLOW_UP_DAYS)
+    last = date.fromisoformat(args.until) + timedelta(days=QUICK_CLOSE_DAYS)
+    # The second search finds the older PRs that a follow-up or a quick close in the range can point at.
+    searches = f'created:{args.since}..{last}', f'merged:{first}..{last} created:<{args.since}'
     repos = gh('repo', 'list', args.owner, '--limit', '1000', '--json', 'name,pushedAt,isArchived')
-    out, active = [], []
+    out, outside, active = [], [], []
     for repo in sorted(r['name'] for r in repos if (r.get('pushedAt') or '')[:10] >= args.since):
-        rows = gh('pr', 'list', '--repo', f'{args.owner}/{repo}', '--state', 'all', '--limit', '1000',
-                  '--search', f'created:{first}..{args.until}', '--json', PR_FIELDS)
-        if len(rows) >= 1000:
-            fail(f'{repo}: 1000 PRs or more, which is GitHub\'s search limit; use a shorter range')
-        prs = [pr_facts(repo, row, settings) for row in rows]
+        rows = {}
+        for search in searches:
+            found = gh('pr', 'list', '--repo', f'{args.owner}/{repo}', '--state', 'all', '--limit', '1000',
+                       '--search', search, '--json', PR_FIELDS)
+            if len(found) >= 1000:
+                fail(f'{repo}: 1000 PRs or more, which is GitHub\'s search limit; use a shorter range')
+            rows.update((row['number'], row) for row in found)
+        prs = [pr_facts(repo, row, settings) for row in rows.values()]
         mark_follow_ups([p for p in prs if not p['bot'] and not p['release']])
         kept = [p for p in prs if args.since <= p['created'][:10] <= args.until]
         if kept:
             active.append(repo)
         out += kept
+        outside += [{k: p[k] for k in ('repo', 'number', 'created', 'lines', 'ticket_keys')}
+                    for p in prs if not args.since <= p['created'][:10] <= args.until]
     for pr in out:
         pr.pop('_paths')
+    order = lambda p: (p['created'], p['repo'], p['number'])
     emit(dict(schema=f'{SCHEMA}/prs@1', owner=args.owner, since=args.since, until=args.until, repos=active,
-              prs=sorted(out, key=lambda p: (p['created'], p['repo'], p['number']))))
+              prs=sorted(out, key=order), outside=sorted(outside, key=order)))
 
 
 # --- report ----------------------------------------------------------------------
@@ -540,13 +550,17 @@ def share(part, whole):
     return f'{part} of {whole} ({100 * part / whole:.0f}%)' if whole else f'{part} of {whole}'
 
 
+PR_REF = re.compile(r'(?:(?:.*/)?([\w.-]+)(?:/pull/| ?#)|#)?(\d+)/?')
+
+
 def quick_closes(tickets, prs, since, until):
+    """(keys of the quickly closed tickets, number of references to a PR that `prs` lacks)."""
     by_number = {(p['repo'].lower(), p['number']): p for p in prs}
     by_key = defaultdict(list)
     for pr in prs:
         for key in pr['ticket_keys']:
             by_key[key].append(pr)
-    hits = []
+    hits, missing = [], 0
     for ticket in tickets:
         created, done = ticket['created_at'], ticket.get('done_at')
         if ticket['status'] != 'done' or not since <= created[:10] <= until:
@@ -556,17 +570,19 @@ def quick_closes(tickets, prs, since, until):
             continue
         repo, found = ticket['repo'].lower(), {}
         for ref in ticket.get('pr_refs') or []:
-            match = re.search(r'(?:/([^/\s]+)/pull/|#|^)(\d+)/?$', str(ref))
+            match = PR_REF.fullmatch(str(ref).strip())
             pr = match and by_number.get(((match.group(1) or repo).lower(), int(match.group(2))))
             if pr:
-                found[pr['number']] = pr
+                found[pr['repo'], pr['number']] = pr
+            else:
+                missing += 1
         for pr in by_key.get(ticket['key'], []):
             if pr['repo'].lower() == repo:
-                found[pr['number']] = pr
+                found[pr['repo'], pr['number']] = pr
         sizes = [pr['lines'] for pr in found.values()]
         if sizes and min(sizes) <= 50 and max(sizes) <= 200:
             hits.append(ticket['key'])
-    return hits
+    return hits, missing
 
 
 def cmd_report(args):
@@ -616,25 +632,29 @@ def cmd_report(args):
            + by_host(lambda s: s['wrapups'], lambda s: s['wrapup_tickets']) + '.')
 
     if ticket_doc:
-        closes = quick_closes(ticket_doc.get('tickets') or [], pr_doc['prs'], since, until)
+        closes, missing = quick_closes(
+            ticket_doc.get('tickets') or [], pr_doc['prs'] + pr_doc['outside'], since, until)
         measured = f'{len(closes)} ({per_week(len(closes))})'
     else:
-        closes, measured = [], 'not measured (no --tickets)'
+        closes, missing, measured = [], 0, 'not measured (no --tickets)'
     metric('Tickets closed within 48 h by a PR of 50 lines or fewer', '47 (6.9 a week)', 'under 5', measured,
            'mechanical; the link is heuristic',
            'tickets created in the range and done within 48 hours, linked to a PR by a reference or by the key in the '
-           'PR title or branch, with one PR of 50 lines or fewer and none above 200.')
+           'PR title or branch, with one PR of 50 lines or fewer and none above 200. The PR itself may be created '
+           f'outside the range. {missing} references name a PR that the `prs` file does not hold.')
 
     prs = [p for p in pr_doc['prs'] if not p['bot'] and not p['release']]
     bots = sum(1 for p in pr_doc['prs'] if p['bot'])
-    week_counts = Counter('W%02d' % datetime.fromisoformat(p['created'][:10]).isocalendar()[1] for p in prs)
-    week_order = sorted({(d.isocalendar()[0], d.isocalendar()[1]) for d in
-                         (date.fromisoformat(since) + timedelta(days=i) for i in range(round(weeks * 7)))})
+    week_of = lambda d: tuple(d.isocalendar())[:2]
+    week_counts = Counter(week_of(date.fromisoformat(p['created'][:10])) for p in prs)
+    week_order = sorted({week_of(date.fromisoformat(since) + timedelta(days=i)) for i in range(round(weeks * 7))})
+    two_years = week_order[0][0] != week_order[-1][0]
+    week_name = lambda week: ('%d-W%02d' % week) if two_years else 'W%02d' % week[1]
     metric('PRs per week (bots and release PRs left out)', 'about 100', 'about 50', f'{len(prs) / weeks:.0f}',
            'mechanical',
            f'{len(prs)} PRs created in {weeks:.1f} weeks ({bots} bot and {len(pr_doc["prs"]) - bots - len(prs)} release '
            'PRs left out). Per ISO week: '
-           + ', '.join(f'W{w:02d} {week_counts["W%02d" % w]}' for _, w in week_order) + '.')
+           + ', '.join(f'{week_name(w)} {week_counts[w]}' for w in week_order) + '.')
     metric('PRs of 50 lines or fewer', '32%', 'under 15%', share(sum(1 for p in prs if p['lines'] <= 50), len(prs)),
            'mechanical', 'added plus deleted lines, without lockfiles and generated files.')
     docs = [p for p in prs if p['docs_only']]
@@ -683,10 +703,10 @@ def cmd_report(args):
     extra = Counter(p['council'] for p in councils)
     metric('Council PRs where the second seat added a P1 or P2', 'one parallel case', 'keep the seat at 30% or more of 20',
            f'{share(extra["yes"], len(councils))}; {extra["unclear"]} unclear', 'heuristic, a rough count',
-           'two reviewers on one head in the "Independent review" table of the PR body. A findings table with a seat '
-           'column decides; without one a higher P1 or P2 count of the second seat is a yes, no P1 or P2 is a no and '
-           'anything else is unclear. The row order says who is second. Declined findings are left out only where the '
-           'findings table says so.')
+           'two reviewers on one head in the "Independent review" table of the PR body. A findings table whose seat '
+           'column names one of them decides; without one a higher P1 or P2 count of the second seat is a yes, no P1 or '
+           'P2 is a no and anything else is unclear. The row order says who is second. Declined findings are left out '
+           'only where the findings table says so.')
 
     print(f'# Dev process metrics, {since} to {until}\n')
     print('| Metric | Baseline | Target | Measured |\n|---|---|---|---|')
