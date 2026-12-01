@@ -65,7 +65,8 @@ can simply not run it. Enforcement will belong to the merge hook planned as
 phase 2, which runs outside the session's control; until that exists the
 gate is a procedure, not a lock. When this script is reviewed, an honest
 session getting a wrong answer is a P1, and a way to evade it on purpose is
-a P3.
+a P3. Rate by what the repo at hand can run into: a wrong answer that needs
+a file type, branch layout or setup the repo does not have is a P2.
 
 The cuts come from the first review rounds of November 2026. In the 30 PRs
 under 50 lines that the spec's tables cover, none had a P1; one older

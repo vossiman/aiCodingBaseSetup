@@ -169,6 +169,12 @@ change (commit a7b7b83).
 8. After the third round (6, 5 and 6 verified P1s) the owner chose to
    simplify `tier.sh` instead of patching it again: it fails safe, and the
    `--since` mode added during the review is dropped.
+9. Round 4, the last in the budget, still had 4 P1s. None of their cases
+   occurs in the audit's 681 PRs (no `.mdx` or `.adoc` file, no repo with
+   docs straight to `main`). The owner merged with the budget used up, and
+   findings on `tier.sh` are from now on rated by likelihood: a wrong answer
+   that needs a file type, branch layout or setup the repo does not have is
+   a P2, not a P1.
 
 ## 5. Phase 1: what this change does
 
