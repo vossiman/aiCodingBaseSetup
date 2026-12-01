@@ -12,6 +12,57 @@ different training and different blind spots, and then **verify what it says**.
 An external harness produces confident prose whether or not it is right, so
 the last step of every run is you reading the diff, not the report.
 
+## Which review a change gets
+
+A script decides, not the session. Run it on the finished, committed head,
+before the review and again before the merge:
+
+```bash
+bash ~/.claude/skills/review-by-harness/tier.sh [--base REF] [repo-dir]
+```
+
+It prints `tier:`, the `roles:` to resolve, and the repo's `merge:` and
+`docs:` modes. It counts changed lines against the merge base, leaving out
+lockfiles, binaries and plain docs. Agent instructions (`CLAUDE.md`,
+`AGENTS.md`, skills, prompts) count as code.
+
+| tier | when | reviewers |
+|---|---|---|
+| `none` | docs only; or 10 lines or fewer outside sensitive paths | CI only |
+| `single` | 11 to 799 lines; a design spec, plan or public text; any change on a sensitive path | the `reviewer` route |
+| `council` | 800 lines or more; or 200 or more on sensitive paths; or the owner asks | the `council-1` and `council-2` routes |
+
+The thresholds and path lists are the `review` block of
+`dev-process-lite/routes.default.json`. A repo overrides single keys in its
+`.dev-process/routes.json`, which is read as it is at the merge base: a
+change cannot lower its own tier. The cuts come from 430 review runs
+(2026-11): no P1 under 50 lines, P1s from about 200 lines, and a P1 in
+roughly one of three PRs from 800 lines.
+
+Council rules:
+
+1. Both seats review the same head at the same time, with `--review-only`.
+   Neither sees the other's report. Take the arguments from
+   `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> council-1 --review-args`
+   and the same for `council-2`.
+2. Verify each finding as its report arrives. Edit nothing while a seat is
+   still reading.
+3. No substitutes. When a seat cannot run, go on with the other one and
+   write "council incomplete" and the reason into the PR body.
+4. A council is one round. A second round follows the rule under "How many
+   rounds" and uses one seat.
+
+The gate is the same at every tier: merge when every P1 and P2 is fixed or
+declined with one line of reason. Record it in the PR body, one row per
+reviewer and round:
+
+| round | reviewer | head | P1 | P2 | P3 | open |
+|---|---|---|---|---|---|---|
+
+A P3 is fixed when it takes minutes, else dropped. No finding becomes a
+ticket unless the global Dev process rules allow it. The owner can waive a
+review ("merge without review"); write the waiver into the PR body.
+
 ## Running it
 
 The driver requires `git`, `gh`, `jq`, and `python3`, plus the selected CLI
@@ -26,9 +77,11 @@ reader; its default is the Neon family at `high`.
 Choose the reviewer model explicitly for every run, whichever coding agent
 is orchestrating. Unless the user specifies otherwise, use the Sol family for Codex
 and the Opus family for Claude at `high` effort. Resolve the exact id
-with `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer`, or
-take it from the table below. **Fable and Astra require an explicit user
-override**; do not upgrade based on task complexity or inherit either from
+with `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer --review-args`,
+which prints the arguments ready to pass, or take it from the table below.
+Never pass the JSON that `routes.sh` prints without that option as
+`--model`; `run.sh` refuses it. **Fable and Astra require an explicit user
+override**, except as a council seat; do not upgrade based on task complexity or inherit either from
 the caller or machine default. Pass `--harness` and `--model` explicitly,
 plus `--effort` for Claude, Codex and Antigravity. Respect any explicit user selection,
 including a different harness.
@@ -42,10 +95,10 @@ including a different harness.
 | claude | `fable` (alias, today `claude-fable-5-2`) | `high` | user override only |
 | codex | `gpt-6.2-sol` | `high` | **default** (Sol family) |
 | codex | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna` | `high` | alternatives |
-| codex | `gpt-6.2-astra` | `high` | user override only |
+| codex | `gpt-6.2-astra` | `high` | council seat; else user override only |
 | cursor | `grok-4.7-high-fast` | (none) | **default**; effort is in the name |
 | cursor | `grok-4.7-high`, `gpt-5.6-sol-high`, `claude-opus-5-5-high` | (none) | alternatives |
-| antigravity | `gemini-4-neon` | `high` | **default** (Neon family, review only) |
+| antigravity | `gemini-4-neon` | `high` | **default** (Neon family, review only); council seat |
 | antigravity | `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-argon` | `high` | alternatives, review only |
 
 The antigravity rows were verified on 2026-11-30 against agy 1.5.20.
@@ -147,8 +200,9 @@ having passed.
 Then report to the user: which findings are real, which are noise, and what
 the diff does. Do not commit on the harness's say-so.
 
-When the PR body has an "Independent review" section, fill it: harness,
-model, effort, the reviewed commit, and each finding with its disposition.
+When the PR body has an "Independent review" section, fill it: the tier, and
+per reviewer the harness, model, effort, the reviewed commit, and each
+finding with its disposition.
 
 ## How many rounds
 
@@ -158,8 +212,10 @@ At most two, and usually one (owner rule, 2026-09-29):
 2. **Round 2 only if round 1 found something that changes the design**: a
    P0, or a P1 that alters an interface, a data format, a lock or ownership
    model, or the rollout. Bugs with a local fix do not qualify.
-3. **Never a third round.** Whatever round 2 still finds goes to the user
-   and into the plan or the PR's follow-ups, not into another review.
+3. **Never a third round.** The cap limits reviews, not fixes: what round 2
+   finds and you verify is fixed on the branch, without another review. Only
+   a question about the design goes to the user. A run that ends its rounds
+   with an open P1 or P2 is not approved.
 
 The same cap applies to a design spec reviewed outside a PR. Evidence: a spec
 reviewed ten times on 2026-09-29 changed its design only in rounds 1 and 2;
@@ -429,6 +485,7 @@ for the board.
 
 ```
 run.sh              deterministic driver: worktree, base ref, output, handback
+tier.sh             prints the review tier of the change on HEAD, from its diff
 cleanup.sh          removes a review's worktree, branch and ref once incorporated
 harnesses/claude.sh adapter: claude -p, read tools for review, edit/shell for fix
 harnesses/codex.sh  adapter: codex exec review / codex exec

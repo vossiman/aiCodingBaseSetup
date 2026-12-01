@@ -44,11 +44,15 @@ trailing `(YYYY-MM-DD)` date token older than 14 days can be pruned (Claude Code
 
 ### Development process
 
-This repo has no `docs/DEV_PROCESS.md`, so the shared `dev-process-lite`
-skill applies whenever a session coordinates more than one task. Model routes
-for this repo are pinned in `.dev-process/routes.json`; edit that file to
-change them, and add `docs/DEV_PROCESS.md` only when the repo needs its own
-full process, which then replaces the lite one. `docs/REQUIREMENTS.md`, when present, is the North Star; keep it under about
+This repo has no `docs/DEV_PROCESS.md`, so the five global dev-process rules
+apply in every session, and the shared `dev-process-lite` skill adds the
+overseer rules when a session delegates to workers, takes a batch of tickets
+or runs unattended. Model routes, review thresholds and the merge mode for
+this repo are in `.dev-process/routes.json`; edit that file to change them
+(`"merge": "ask"` makes sessions ask before they merge, `"docs": "main"`
+lets docs-only changes go straight to `main`), and add `docs/DEV_PROCESS.md`
+only when the repo needs its own full process, which then replaces the lite
+one. `docs/REQUIREMENTS.md`, when present, is the North Star; keep it under about
 150 lines. `docs/SHIP_CHECK.md`, when present, lists questions to answer after
 every commit. Claude Code injects the first at session start and reads the
 second back after each `git commit` through the project hooks in

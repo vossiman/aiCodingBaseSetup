@@ -33,8 +33,9 @@ under "left alone".
 
 Re-read the original request, every later request in the conversation, and the
 acceptance criteria of each ticket the session touched. Mark each item done or
-not done. Done needs evidence: a command result, commit, PR or file. Finish small
-missing items now. Larger ones become a ticket with a handoff.
+not done. Done needs evidence: a command result, commit, PR or file. Finish a
+missing item now when it takes under about an hour, on the open PR or in one
+closing PR. Only what section 3 lets you defer becomes a ticket with a handoff.
 
 ## 2. Facts
 
@@ -65,13 +66,18 @@ For each ticket:
   ticket in Waiting closes through `resolve_feedback` instead.
 - Complete it only with evidence, once its acceptance criteria are met on the
   target branch. Merged is enough. Do not check deployment.
-- For an open PR, release with reason `feedback` and name the `feedback_target`.
+- For this session's open PR, merge it when section 6 allows. Otherwise release
+  with reason `feedback` and name the `feedback_target`.
 - Read the body as a stranger would. If it describes an old plan, update it.
 - Release any claim you still hold before finishing.
 
-File a ticket for each unfinished finding, follow-up or leftover that lives only
-in chat or in a doc. Work found and finished in this session needs no
-retrospective ticket.
+Fix each unfinished finding, follow-up or leftover now. File a ticket only for
+one the global Dev process rules let you defer: it needs an answer from the
+owner or a third party, an authorization or a paid action, another live session
+owns the files, or it is separate work of more than an hour. Put that reason,
+and the estimate for the last one, in the first line of the ticket body. Nits
+and wording are fixed or dropped, never ticketed. Work found and finished in
+this session needs no retrospective ticket.
 
 With no kanban MCP or no valid handle, skip the ticket writes, run the other
 steps, and report a blocker.
@@ -94,6 +100,11 @@ Follow whatever the repo's `CLAUDE.md` or `AGENTS.md` asks for at session end.
 The owner's explicit invocation authorizes these, for work that is mine:
 
 - commit and push to this session's feature branch
+- merge this session's own PR, when all of these hold:
+  `bash ~/.claude/skills/review-by-harness/tier.sh` prints `merge: auto`, the
+  repo's instructions do not say to ask, the review of its tier ran on the
+  current head with every P1 and P2 fixed or declined with a reason, and CI is
+  green
 - delete this session's merged worktrees and local branches
 - stop processes this session started
 - the kanban and wiki writes above
@@ -105,7 +116,7 @@ blocker.
 
 Never do these. Report them in the verdict instead:
 
-- merge a PR
+- merge a PR that is not this session's, or one that misses a condition above
 - push to a protected `main`, unless the repo's rules exempt that change
 - force-push, or delete unmerged work
 - touch foreign or unknown work
@@ -161,4 +172,5 @@ Then list, leaving out empty groups:
 - **Next session:** when work carries over, one line per piece of work that the
   owner can paste to start it, naming the ticket and the first step.
 - **Fixed:** what this run changed.
+- **Filed:** each ticket this run filed, with its reason and estimate.
 - **Left alone:** foreign and unknown work, once each.

@@ -152,7 +152,8 @@ best-effort layer, so do not treat a block as proof nothing else works.
   (Codex by default, or Claude), never Antigravity itself: when the resolved
   route names harness `antigravity`, use Codex with its Sol family instead.
   Other harnesses can run Antigravity as a review-only reader. Fable and Astra require an
-  explicit user override. Verify findings against code.
+  explicit user override, except Astra as a council seat (see Dev process).
+  Verify findings against code.
 - `housekeep` archives completed docs and prunes dated completed TODO entries.
 - `wrapup` runs the end-of-session check. Use it only when the owner invokes `$wrapup`.
 - To start a project, copy `templates/project/` from
@@ -171,9 +172,34 @@ best-effort layer, so do not treat a block as proof nothing else works.
 ## Dev process
 
 A repo with `docs/DEV_PROCESS.md` follows that document and its own skills.
-Antigravity cannot start a `dev-process-lite` run: start runs that coordinate
-more than one task from Claude, Codex or Cursor. A single-ticket session needs
-none of this.
+Every other repo follows these five rules in every session, whatever its
+size:
+
+1. **Finish what you find.** A defect, gap or review finding in the repo you
+   are working in is fixed in this session when it takes under about an
+   hour. Do not file it, list it or offer it.
+2. **A leftover ticket names its reason** in the first line of its body: an
+   answer from the owner or a third party; an authorization or paid action;
+   another live session owns the files; or separate work of more than an
+   hour, with the estimate. Nits and wording never become tickets. A ticket
+   the owner asks for needs no reason.
+3. **One open PR per session and repo.** Later work goes onto that branch
+   until it merges, and several tickets may close in one PR. Docs, comments
+   and renames ride along; they never get their own PR or ticket. Where
+   `tier.sh` prints `docs: main`, a docs-only change goes straight to `main`.
+4. **Review once, before merge, on the finished head**, at the tier that
+   `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, single or
+   council. No review after merge unless the owner asks.
+5. **Done means merged.** Merge your own PR once every P1 and P2 finding is
+   fixed or declined with a reason and CI is green. When `tier.sh` prints
+   `merge: ask`, or the repo's own instructions say to ask, hand it over
+   with one question instead. Never end on a list of offers.
+
+Antigravity is never its own reviewer: for rule 4 a single review uses Codex
+with its Sol family, and a council uses Codex Astra plus Claude Opus.
+Antigravity cannot start a `dev-process-lite` run: start runs that delegate
+implementation to workers, take a batch of tickets or run unattended from
+Claude, Codex or Cursor.
 
 ## Worktree isolation and session coordination
 

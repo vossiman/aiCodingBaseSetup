@@ -157,9 +157,12 @@ Always verify findings and inspect actual changes and test output.
 
 ## Dev process and model tiers
 
-A session that coordinates more than one task follows the shared
-`dev-process-lite` skill unless the repo has `docs/DEV_PROCESS.md`, which
-wins. Routes name a model family per role; `routes.sh` resolves the newest
+Every session follows the five rules of the global Dev process section. A
+session that delegates to workers, takes a batch of tickets or runs
+unattended also follows the shared `dev-process-lite` skill. A repo with
+`docs/DEV_PROCESS.md` follows that instead. The review tier comes from
+`review-by-harness/tier.sh`; its council uses the `council-1` and `council-2`
+routes. Routes name a model family per role; `routes.sh` resolves the newest
 installed model and blocks rather than substitute. Runs start from Claude,
 Codex or Cursor; OpenCode is not an entry harness. A route may name harness
 `antigravity` with family `neon`, but not as an entry. Tiers as resolved on

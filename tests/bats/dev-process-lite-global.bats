@@ -28,7 +28,28 @@ section() {
   [[ "$c" == *'A repo with `docs/DEV_PROCESS.md` follows that document and its own skills.'* ]]
   [[ "$c" == *'`dev-process-lite`'* ]]
   [[ "$c" == *'`assess-run`'* ]]
-  [ "$(grep -c . <<<"$c")" -le 8 ]
+  [ "$(grep -c . <<<"$c")" -le 30 ]
+}
+
+# The numbered rules of a file's Dev process section, up to the blank line.
+rules() {
+  section "$1" | awk '/^1\. \*\*Finish what you find/ {on=1} on && /^$/ {exit} on {print}'
+}
+
+@test "global rule: five numbered rules, and Antigravity carries the same five" {
+  local c a
+  c=$(rules "$BLUEPRINT_ROOT/configs/claude/CLAUDE.md")
+  a=$(rules "$BLUEPRINT_ROOT/configs/antigravity/AGENTS.md")
+  [ "$(grep -c '^[1-5]\. \*\*' <<<"$c")" -eq 5 ]
+  [ "$c" = "$a" ]
+  [[ "$c" == *'review-by-harness/tier.sh'* ]]
+  [[ "$c" == *'`merge: ask`'* ]]
+}
+
+@test "global rule: nothing exempts a single-ticket session any more" {
+  run grep -rn 'single-ticket session needs none' \
+    "$BLUEPRINT_ROOT/configs" "$BLUEPRINT_ROOT/templates" "$BLUEPRINT_ROOT/skills"
+  [ "$status" -eq 1 ]
 }
 
 @test "reviewer defaults: routes table and prose name the same families" {

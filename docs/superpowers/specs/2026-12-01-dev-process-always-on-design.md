@@ -1,0 +1,355 @@
+# Dev process: an always-on core and review tiers
+
+Date: 2026-12-01. Status: approved by the owner on 2026-12-01. Phase 1 ships
+in the PR that adds this file; phases 2 and 3 are planned.
+
+## 1. Summary
+
+The three complaints are real and measurable. The cause is mostly in our own
+rule files, not in the models:
+
+- The rules that matter (finish in the run, one PR, review) sit in a policy
+  file that about three of four multi-task sessions never open.
+- `/wrapup` tells the session to file a ticket for every leftover.
+- Nothing ties review effort to the size of the change.
+
+The change: a short core that is always on, a wrap-up that fixes first, three
+closed loopholes and review tiers that a script decides (phase 1). Two
+mechanical gates and three weeks of measuring follow (phases 2 and 3).
+
+## 2. Evidence
+
+Sources: 160 interactive sessions on the desktop (2026-11-02 to 12-01), 90 on
+vossisrv (2026-10-15 to 12-01), 567 agent PRs in 30 repos, 443 board tickets,
+and about 430 Codex review runs with their reports. Section 9 says where the
+raw data is.
+
+### 2.1 The process is not invoked
+
+| Measure | Desktop | vossisrv |
+|---|---|---|
+| Multi-task sessions | 74 of 160 | 30 of 90 |
+| Invoked dev-process-lite | 17 (23%) | 8 (27%) |
+| Invoked because the owner named it | 4 of 17 | 5 of 8 |
+| Invoked after a batch hand-off prompt | 11 of 17 | 3 of 8 (overnight runs) |
+| Daytime sessions working several tickets one after another | 35 grew turn by turn, none invoked | 17, none invoked |
+| Skill was listed in the session | 159 of 160 | 90 of 90 |
+| Non-invoking sessions that mention the process at all | 0 of 57 | 0 |
+
+The skill is available everywhere. Sessions that start with one request and
+grow never reconsider. One session did consider it and wrote: "that skill
+applies, though it feels heavy for this" (lean-iptv, 2026-11-16).
+
+### 2.2 Leftover tickets at wrap-up
+
+- `/wrapup` filed 66 tickets in 38 of the 75 sessions that ran it (desktop).
+- Of about 40 unique wrap-up tickets: 16 legitimate, 13 small and in files
+  the session had just worked on, 11 larger separate work.
+- 41 of 89 unclaimed tickets were claimed by another session within 48 hours;
+  13 wrap-up tickets were picked up within 2 hours.
+- Board: 34% of the 443 tickets are micro or small, and close in a median of
+  0.3 to 0.8 hours. 47 tickets were closed within 48 hours by a PR of 50
+  lines or fewer.
+- vossisrv: about 27 of 135 tickets were small items the policy says to
+  finish; 47 were created only to be claimed at once; 22 cite a review
+  finding or a "remainder". The owner pushed back 13 times right after a
+  leftover list.
+- Two of the loudest cases on 2026-12-01 happened inside invoked runs. The
+  overseer log of one says: "Filed at wrapup: ... (both reason 4: outside the
+  run's tickets)". The session later called both "small".
+
+### 2.3 Micro PRs
+
+- 567 agent PRs in 6.5 weeks, about 100 a week since week 44.
+- 12% are 10 lines or fewer, 32% are 50 lines or fewer. Median time from
+  open to merge: 4 minutes for micro, 8 for tiny.
+- 15% are docs-only (87 PRs). The policy already says a Markdown change never
+  gets its own PR.
+- 25% are follow-ups to a PR merged in the previous 24 hours (143 PRs in 92
+  chains; worst: nine PRs in 27 hours in holidays).
+- 56 of 98 PR-opening desktop sessions opened two or more PRs, 36 opened
+  three or more. An invoked overseer run still averages 3.0 PRs.
+- 95 of 161 lean-iptv PRs carry a ticket key: one ticket, one branch, one PR.
+- Review after merge creates fix PRs: aiCodingBaseSetup #282 to #292 were
+  followed by #293 and #294; the retention mechanism took five PRs in eight
+  days (#297, #298, #300, #311, #313).
+- Almost nothing bypasses PRs, even where docs-to-main is allowed.
+
+### 2.4 Review
+
+First review round per PR. Desktop rows are gpt-6.2-sol only; vossisrv is
+mostly gpt-6.1-sol, which finds far less (1.4 findings per PR against 7.9).
+
+| Size (lines) | Desktop: PRs with a finding | Desktop: PRs with a P1 | vossisrv: PRs with a finding | vossisrv: P1 findings |
+|---|---|---|---|---|
+| Docs-only | 3 of 5 | 1 (a design spec) | 11 of 23 | 0 |
+| Under 50 | 7 of 10 | 0 | 3 of 20 | 0 |
+| 50 to 199 | 18 of 18 | 0 | 9 of 18 | 1 |
+| 200 to 799 | 31 of 32 | 7 | 38 of 43 | 8 |
+| 800 and up | 32 of 32 | 12 | 26 of 28 | 8 |
+
+- Blocking defects start at about 200 lines. Under 50 lines: no P1 in 30
+  reviews.
+- Docs-only findings come from two kinds of document: design specs and plans
+  (spacegameTheThird #11: 13 findings, one P1) and public or legal text
+  (privacy page, store text). Records and notes return nothing.
+- Effort is mismatched: 29% of docs-only PRs were reviewed (25 full reviews,
+  some on 5-line files), while 28% of large PRs and 36% of medium PRs record
+  no review. In the last three weeks 23 of 137 merged PRs of 200 lines or
+  more show no review.
+- Findings get fixed when the review runs before merge: 250 of 290 (86%)
+  fixed on the branch, 3 deferred.
+- Repeated rounds do not converge on big PRs: #297 (2,724 lines) got 9, 10, 6
+  and 10 findings in four rounds; an ersteWorkshop re-check script ran 12
+  rounds on one PR, around the skill's two-round cap.
+- Council evidence is thin. One true parallel case (aiCodingBaseSetup #308:
+  Sol, Opus and Neon gave 5 findings each, about 3 shared, Opus and Neon each
+  had findings of their own). Sequential second readers found new P1s on #310
+  (Neon after Sol) and two more real gaps on dataprospectors-web #15 (Astra
+  after Sol reported clean). A Claude re-review of #282 to #292 found defects
+  Sol had missed. Nobody has measured Astra against Neon on the same commit.
+- Cost in wall time: Sol 3.9 minutes median, Neon about 6 to 8. Token cost
+  was not measured.
+- 26 review launches failed because the JSON that `routes.sh` prints was
+  passed as `--model`. One failed launch hid behind a wait loop for 30
+  minutes.
+
+## 3. Root causes, with the line that causes each
+
+1. **The rules live where most sessions never read them.** `policy.md` loads
+   only after the skill is invoked. `configs/claude/CLAUDE.md:180` says: "A
+   single-ticket session needs none of this" (same text in
+   `configs/codex/AGENTS.md` and the Cursor estate skill).
+2. **The trigger is a judgement made once, at the start.** Work grows turn by
+   turn and nothing asks again.
+3. **`/wrapup` asks for tickets.** `skills/wrapup/SKILL.md:72`: "File a
+   ticket for each unfinished finding, follow-up or leftover". Line 108
+   forbids merging, so a fix made at wrap-up also carries over.
+4. **One ticket, one branch, one PR.** The board workflow makes a session
+   claim a ticket before work, so sessions create tickets to claim them, and
+   each ticket gets its own PR.
+5. **Loopholes.** `policy.md:68-69` (reason 4: "which the run's tickets do
+   not need in order to close") lets small findings through.
+   `SKILL.md:28` ("unless the plan ships independent PRs") lets a run ship
+   three PRs. `skills/review-by-harness/SKILL.md:161-162` sends what round 2
+   finds to "the PR's follow-ups".
+6. **Review runs after merge, or not at all, or on docs.** No rule ties the
+   reviewer to the change.
+7. **A tooling footgun.** `routes.sh` prints JSON; callers must pick the
+   model out by hand.
+
+Ruled out: auto-merge (0 cases) and a missing skill listing.
+
+The file and line references in this section are to the tree before this
+change (commit a7b7b83).
+
+## 4. Owner decisions (2026-12-01)
+
+1. Docs: no review for records and notes. Design specs, plans and public or
+   legal text keep a single review.
+2. The council starts at 800 changed lines.
+3. Docs-only commits may go straight to `main` in repos that opt in.
+4. Merging is opt-out: a session merges its own PR when the review is settled
+   and CI is green. A repo opts out.
+5. The overseer log is required only for delegated or unattended runs.
+
+## 5. Phase 1: what this change does
+
+### A. A core that is always on
+
+The "Dev process" section of the global instructions (Claude, Codex, Cursor,
+Antigravity) now holds five rules that bind every session:
+
+1. Finish what you find, when it takes under about an hour.
+2. A leftover ticket names one of four reasons in its first line. Nits and
+   wording never become tickets.
+3. One open PR per session and repo. Docs, comments and renames ride along.
+4. Review once, before merge, on the finished head, at the tier a script
+   prints.
+5. Done means merged. Merge your own PR when every P1 and P2 is settled and
+   CI is green, unless the repo says to ask.
+
+The single-ticket exemption is gone. The `dev-process-lite` skill is now the
+overseer mode: it adds the log, the routes and the worker rules when a
+session delegates implementation, takes a batch of tickets or runs
+unattended. A session that does its work itself keeps no log.
+
+### B. Wrap-up fixes first
+
+`skills/wrapup/SKILL.md` now tells the session to fix each leftover, and to
+file a ticket only with one of the four reasons, named in the ticket's first
+line. The verdict gains a "Filed" group. Wrap-up may merge the session's own
+PR when the merge mode is `auto`, the review of its tier ran on the current
+head, every P1 and P2 is settled and CI is green.
+
+### C. Loopholes closed
+
+- `policy.md` reason 4 is "separate work of more than about an hour, with
+  the estimate". The half sentence about the run's tickets is deleted.
+- One PR per run. Independent PRs only when the owner's plan asks for them
+  in those words.
+- The review round cap limits reviews, not fixes: what the last round finds
+  and the session verifies is fixed on the branch.
+- A nit is fixed when it takes minutes, else dropped. It is never ticketed.
+- Small work found in a run goes under a claim the run already holds, never
+  into a new ticket made to be claimed.
+
+### D. Review tiers from a script
+
+`skills/review-by-harness/tier.sh [--base REF] [repo-dir]` prints the tier of
+the change on HEAD from its diff against the merge base. It talks to no model
+and not to GitHub.
+
+| Tier | When | Reviewers | Share of PRs in the window |
+|---|---|---|---|
+| `none` | Docs only. Code of 10 lines or fewer outside sensitive paths. | CI only | about 23% |
+| `single` | Code of 11 to 799 lines. A design spec, plan or public text. Any change on a sensitive path. | the `reviewer` route (Codex Sol; Claude Opus from Codex) | about 59% |
+| `council` | 800 lines or more, or 200 or more on sensitive paths, or the owner asks | the `council-1` and `council-2` routes | about 18% |
+
+Why these cuts: no P1 under 50 lines in 30 reviews; P1s start at about 200
+lines; from 800 lines roughly one PR in three has a P1.
+
+How it counts:
+
+- Lockfiles, minified files, snapshots and binaries are not counted. A pure
+  rename counts zero.
+- Plain docs are not counted. Agent instructions (`CLAUDE.md`, `AGENTS.md`,
+  skills, prompts, templates) count as code, because they change behaviour.
+- Sensitive paths by default: auth, secrets, credentials, redaction, hooks,
+  migrations, install, release, deploy.
+
+Settings live in `skills/dev-process-lite/routes.default.json`: `merge`
+(`auto` or `ask`), `docs` (`pr` or `main`) and a `review` block with the
+thresholds and the path lists. A repo overrides single keys in its
+`.dev-process/routes.json`. `tier.sh` reads that file as it is at the merge
+base, so a change cannot lower its own tier or switch its own merge mode,
+and a change to that file counts as sensitive.
+
+Council seats, per entry harness:
+
+| Entry | `council-1` | `council-2` |
+|---|---|---|
+| Claude | Codex Astra, high | Antigravity Neon, high |
+| Codex | Claude Opus, high | Antigravity Neon, high |
+| Cursor | Codex Astra, high | Antigravity Neon, high |
+
+From an Antigravity session the council is Codex Astra plus Claude Opus,
+because no harness reviews its own work. The global rule that Astra needs an
+explicit override gets one standing exception: a council seat.
+
+Council rules, in `skills/review-by-harness/SKILL.md`:
+
+1. Both seats review the same head at the same time, read-only. Neither sees
+   the other's report.
+2. The session verifies each finding as its report arrives and edits nothing
+   while a seat is still reading.
+3. No substitutes. When a seat cannot run, the review goes on with the other
+   one and the PR body says "council incomplete".
+4. A council is one round. A second round only under the existing rule (a
+   finding that changes the design), with one seat. Never a third.
+
+The gate is the same at every tier: merge when every P1 and P2 is fixed or
+declined with one line of reason. The PR body records it, one row per
+reviewer and round (round, reviewer, head, P1, P2, P3, open). That table is
+the score.
+
+Two tooling fixes for the 26 failed launches:
+
+- `routes.sh <entry> <role> --review-args` prints `run.sh` arguments on one
+  line, for example `--harness codex --model gpt-6.2-sol --effort high`.
+- `run.sh` refuses a `--model` that is not a model id and names that option.
+
+### Where this differs from the draft the owner approved
+
+- Severities stay P1, P2 and P3. Codex emits them natively and all past data
+  uses them. The draft's blocker, should and nit names and its `VERDICT`
+  line are dropped; the gate is "no open P1 or P2".
+- `tier.sh` works on a git range, not a PR number, so a session can run it
+  before the PR exists.
+- The check that a filed ticket carries a reason is not in wrap-up's
+  `check.sh`, which has no board access. It moves to the kanban server in
+  phase 2.
+
+## 6. Phases 2 and 3 (planned)
+
+Text alone has a weak record: the finish-in-the-run rule has existed since
+2026-09-17 and was ignored inside invoked runs on 2026-12-01.
+
+1. **Ticket gate, in the kanban server.** `create_ticket` requires a `reason`
+   field: `planned`, `owner_requested`, or one of the four deferral reasons;
+   the "larger work" reason also needs an estimate above one hour. A
+   rejection answers with rule 1. Server-side covers every harness at once,
+   and the board then shows why each ticket exists.
+2. **PR and merge gate, as a hook.** On PR creation: if this session already
+   has an open PR in the repo, block and point at it. On merge: refuse when
+   the tier is single or council and no review of the current head is
+   recorded. The owner's waiver is written into the PR body.
+3. **Repos opt in or out.** `"docs": "main"` where CI does not test docs and
+   a push to `main` deploys nothing. `"merge": "ask"` where the owner wants to
+   be asked. A repo whose own instructions still say "ask before merging"
+   stays opted out until that line is removed.
+4. **Measure.** A weekly script built from the audit's scripts:
+
+| Metric | Now | Target by 2026-12-22 |
+|---|---|---|
+| Wrap-up sessions that file a ticket | 38 of 75 | under 10%, each with a reason |
+| Tickets closed within 48 h by a PR of 50 lines or fewer | 47 | under 5 |
+| Agent PRs per week | about 100 | about 50 |
+| PRs of 50 lines or fewer | 32% | under 15% |
+| Docs-only PRs | 15% | under 5% |
+| Follow-up PRs within 24 h | 25% | under 10% |
+| PRs of 200 lines or more with a recorded review | 64 to 72% | 100%, or waived by the owner |
+| Docs-only PRs reviewed | 29% | specs and public text only |
+| Failed review launches | 26 | 0 |
+
+After 20 council reviews: keep the second seat if it produced a verified P1
+or P2 that the first seat missed in at least 30% of PRs. If not, drop to a
+single Astra seat.
+
+## 7. pstack and tstack
+
+Both are skill packs for coding agents, named after gstack.
+
+- **tstack** (Theo Browne, github.com/t3dotgg/tstack, October 2026). Its
+  `council` sends a change to three flagship models from three vendors in
+  parallel; each gives a score out of 10; the loop runs "until all delegates
+  are satisfied". There is no rubric, no threshold and no round cap. Its
+  `sol-loop` is stricter: findings are `blocker`, `should` or `nit`, a
+  forced verdict line, a budget of 3 rounds (5 for security), and "budget
+  end is not approval". `full-send` chains prove, review, PR, babysit and
+  merge on a written merge gate. Reported problems: a parent waiting 9 to 10
+  hours on a review with no deadline; Sol running at low effort because the
+  skill sets none.
+- **pstack** (Lauren Tan of Cursor, in github.com/cursor/plugins). About 60
+  skills. `interrogate` runs three reviewers; a finding survives only if the
+  reviewer shows it with a command and the overseer re-runs it. No scores.
+  `autopilot-full` reviews once on the finished head, uses one verifier
+  after a small fix and none after a wording change.
+
+Neither author publishes results. No one has measured a council against a
+single reviewer.
+
+Taken from them: a severity gate instead of a score, a round budget that is
+not an approval when it runs out, review in proportion to the change, no
+substitutes, no edits while a reviewer reads. Left out: the score out of 10
+and the loop without a cap. Our own 12-round case and tstack's 9-hour waits
+show where that leads.
+
+## 8. Limits of the evidence
+
+- Desktop transcripts start on 2026-11-01. Codex was almost only a reviewer,
+  so its invocation rate as an entry harness could not be tested.
+- "Small" versus "legitimately deferred" for tickets is a reader's judgement.
+- Real versus false findings rest on what the calling session wrote in the PR
+  body, plus a 52-finding sample on vossisrv (about 6% rejected).
+- "No review recorded" is an upper bound: a review mentioned only in a
+  transcript is missed.
+- Council data: one parallel case and a handful of sequential ones.
+
+## 9. Where the data is
+
+The audit's scripts and raw data are not in this repository. They are on the
+owner's desktop, in the `out/2026-12-01-dev-process-audit/` directory of the
+aiCodingBaseSetup checkout under devMachine (`local-process`, `local-review`,
+`srv-process`, `srv-review`, `pr-stats`).
+
