@@ -93,6 +93,13 @@ container_start() {
   [ "${got[5]}" = unset ]
   if grep -qF caller.lock "$HOME/hook-fds"; then false; fi
   grep -q 'hook says hi' "$HOME/.cache/aicoding/container-start.log"
+  # an unusable log never skips the hook
+  rm "$HOME/hook"; rm -rf "$HOME/.cache"; mkdir -p "$HOME/.cache/aicoding/container-start.log"
+  container_start
+  [ "$status" -eq 0 ] && [ -e "$HOME/hook" ]
+  rm "$HOME/hook"; rm -rf "$HOME/.cache"; : > "$HOME/.cache"
+  container_start
+  [ "$status" -eq 0 ] && [ -e "$HOME/hook" ]
 }
 
 @test "image: container-start does nothing without an activated release" {

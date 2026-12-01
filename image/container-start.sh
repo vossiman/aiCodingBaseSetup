@@ -35,7 +35,8 @@ release="$data/versions/aicoding/$version"
 release=$(readlink -e -- "$release") && hook=$(readlink -e -- "$release/on-start.sh") || exit 0
 [ "$hook" = "$release/on-start.sh" ] && [ -f "$hook" ] && [ -r "$hook" ] || exit 0
 
-mkdir -p "$HOME/.cache/aicoding" || exit 0
-exec >"$HOME/.cache/aicoding/container-start.log" 2>&1
+log="$HOME/.cache/aicoding/container-start.log"
+{ mkdir -p "${log%/*}" && : >"$log"; } 2>/dev/null || log=/dev/null
+exec >"$log" 2>&1
 printf '%s container start: running %s\n' "$(date -u +%FT%TZ)" "$hook"
 exec env -u _NVS_STRIPPED bash "$hook"
