@@ -60,7 +60,7 @@ TAB=$'\t'
 # Plain gh would honour GH_REPO or a set-default that points elsewhere, so an
 # origin that does not resolve leaves every PR state UNKNOWN (left alone).
 GH_REPO_ID=${REVIEW_GH_REPO:-$(git remote get-url origin 2>/dev/null \
-    | sed -nE 's#^(https://|ssh://)?(git@)?(ssh\.)?github\.com(:443)?[:/]([^/]+/[^/]+)$#\5#p' \
+    | sed -nE 's#^(https://|ssh://)?(git@)?(ssh\.)?github\.com(:443)?[:/]([^/]+/[^/]+)/?$#\5#p' \
     | sed 's/\.git$//')}
 pr_state() {
     [ -n "$GH_REPO_ID" ] || { echo UNKNOWN; return; }

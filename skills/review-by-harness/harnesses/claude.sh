@@ -23,7 +23,7 @@ common=(-p --model "$MODEL" --effort "$EFFORT" --output-format text
 case "$verb" in
   review)
     base="$3"; out="$4"
-    git -C "$wt" --no-pager diff "$base"...HEAD > "$out/diff.patch"
+    git -C "$wt" --no-pager diff --no-ext-diff --no-textconv "$base"...HEAD > "$out/diff.patch"
     ( cd "$wt" && claude "${common[@]}" --permission-mode dontAsk \
         --tools Read,Glob,Grep --allowedTools Read Glob Grep \
         --append-system-prompt "$(cat "$here/../prompts/agents-review.md")" \

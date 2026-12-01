@@ -18,8 +18,9 @@ The scripts and the policy sit beside this file, in
    resolved model id into the log's Plan section.
 4. Keep the overseer log from policy section 1 at
    `.claude/dev-process-runs/<session>/overseer.md`, and add
-   `.claude/dev-process-runs/` to `.git/info/exclude` if the repo does not
-   ignore it.
+   `.claude/dev-process-runs/` to the file `git rev-parse --git-path
+   info/exclude` names (in a linked worktree `.git` is a file) if the repo
+   does not ignore it.
 5. Give every worker its own branch and worktree (the `worktree-session`
    skill), its role and route, the files it owns, the acceptance criteria
    and what to hand back. Choose `implementer` or `complex-implementer` by

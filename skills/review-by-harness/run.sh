@@ -42,8 +42,9 @@ done
 # names or a model guess. Unknown callers retain the historical Codex default.
 if [ "$HARNESS" = auto ]; then
     if [ -z "$CALLER" ]; then
-        if [ -n "${CLAUDECODE:-}" ]; then CALLER=claude
-        elif [ -n "${CODEX_THREAD_ID:-}" ]; then CALLER=codex; fi
+        # Codex first: a Codex session started from Claude Code inherits CLAUDECODE.
+        if [ -n "${CODEX_THREAD_ID:-}" ]; then CALLER=codex
+        elif [ -n "${CLAUDECODE:-}" ]; then CALLER=claude; fi
     fi
     case "$CALLER" in
         codex) HARNESS=claude ;;
@@ -178,9 +179,22 @@ fi
 REPO_DIR="$(cd "$REPO_ARG" && git rev-parse --show-toplevel)"
 cd "$REPO_DIR"
 
-BASE=$(gh pr view "$PR" --json baseRefName -q .baseRefName)
-HEAD_REF=$(gh pr view "$PR" --json headRefName -q .headRefName)
-TITLE=$(gh pr view "$PR" --json title -q .title)
+# The PR head is fetched from origin below, so its metadata must come from
+# the same repository: plain gh would honour GH_REPO or a set-default that
+# points elsewhere. Same resolution as cleanup.sh.
+GH_REPO_ID=${REVIEW_GH_REPO:-$(git remote get-url origin 2>/dev/null \
+    | sed -nE 's#^(https://|ssh://)?(git@)?(ssh\.)?github\.com(:443)?[:/]([^/]+/[^/]+)/?$#\5#p' \
+    | sed 's/\.git$//')}
+# Host-qualified, so gh's default host cannot stand in for github.com.
+case "$GH_REPO_ID" in ""|*/*/*) ;; *) GH_REPO_ID="github.com/$GH_REPO_ID" ;; esac
+[ -n "$GH_REPO_ID" ] || echo "### note: origin is not a github.com URL; PR metadata comes from gh's own default repository (set REVIEW_GH_REPO to pin it)"
+pr_field() {  # pr_field <json field>
+    if [ -n "$GH_REPO_ID" ]; then gh pr view "$PR" --repo "$GH_REPO_ID" --json "$1" -q ".$1"
+    else gh pr view "$PR" --json "$1" -q ".$1"; fi
+}
+BASE=$(pr_field baseRefName)
+HEAD_REF=$(pr_field headRefName)
+TITLE=$(pr_field title)
 
 WT="$REPO_DIR/.claude/worktrees/review-pr$PR-$HARNESS"
 OUT="$WT/.review-round"
@@ -211,6 +225,17 @@ if [ -e "$WT/.git" ] && [ ! -L "$OUT" ] &&
    ! review_only_round && [ "$(handback_state "$WT" "$PR")" != none ]; then
     echo "!!! $WT holds an earlier fix pass's changes. Incorporate them, then run" >&2
     echo "!!! $SKILL_DIR/cleanup.sh $PR --harness $HARNESS --archive DIR --discard" >&2
+    exit 1
+fi
+
+# The reset below would move the branch under a review made from another
+# checkout of this repo, and that worktree may hold a handback. Checked
+# before anything is removed or fetched.
+ELSEWHERE=$(git worktree list --porcelain | awk -v b="branch refs/heads/review-pr$PR-$HARNESS" \
+    '/^worktree /{w=substr($0,10)} $0==b{print w}')
+if [ -n "$ELSEWHERE" ] && [ "$ELSEWHERE" != "$WT" ]; then
+    echo "!!! PR #$PR is already under review with $HARNESS in $ELSEWHERE" >&2
+    echo "!!! clean that review up first: $SKILL_DIR/cleanup.sh $PR \"$REPO_DIR\" --harness $HARNESS" >&2
     exit 1
 fi
 
@@ -370,11 +395,40 @@ echo "### requested model: ${REVIEW_MODEL:-adapter-default}   effort: ${REVIEW_E
 # run looks like a clean review instead of a no-op. Seen on memory-lanes#44,
 # which merged between two runs.
 if git -C "$WT" diff --no-ext-diff --quiet "origin/$BASE...HEAD"; then
-    STATE=$(gh pr view "$PR" --json state -q .state)
+    STATE=$(pr_field state)
     echo "!!! no diff against origin/$BASE — nothing to review (PR state: $STATE)"
     [ "$STATE" = "MERGED" ] && echo "!!! this PR is already merged"
     exit 1
 fi
+
+# cursor-agent runs hooks and starts MCP servers from the root of the checkout
+# it works in, and its fix pass has to work in the checkout. A hook the PR did
+# not touch can still call a script the PR changed, so the fix pass is refused
+# whenever such configuration exists at all.
+if [ "$HARNESS" = cursor ] && [ "$REVIEW_ONLY" -eq 0 ]; then
+    # From inside the worktree, so its path is never read as a pattern, and
+    # with -L, so a .claude that is a symlink to another directory counts.
+    CURSOR_ROOT_CONFIG=$(cd "$WT" && find -L . -maxdepth 2 \( -ipath './.cursor' -o -ipath './.claude/settings*.json' \) -print 2>/dev/null | sed 's|^\./||' | sort)
+    if [ -n "$CURSOR_ROOT_CONFIG" ]; then
+        echo "!!! refusing the Cursor fix pass: cursor-agent would load this from the checkout"
+        echo "!!! and run its hooks or MCP servers on this machine:"
+        while IFS= read -r line; do echo "!!!   $line"; done <<<"$CURSOR_ROOT_CONFIG"
+        echo "!!! Use --review-only, or run the fix pass with claude or codex."
+        exit 1
+    fi
+fi
+
+# The review pass must leave the worktree as it found it. Ignored files count
+# too, so the only path allowed to appear is the driver's scratch directory.
+review_changed_worktree() {
+    local extra
+    [ "$RESTORE_UNSAFE" -eq 0 ] || return 0
+    [ "$(git -C "$WT" rev-parse HEAD)" = "$START_HEAD" ] || return 0
+    extra=$(git -C "$WT" status --porcelain --ignored --untracked-files=all) || return 0
+    # A PR's .gitignore can un-ignore the scratch directory, hence both forms.
+    extra=$(grep -vE '^(!!|\?\?) \.review-round/' <<<"$extra" || true)
+    [ -n "$extra" ]
+}
 
 echo "### phase A: review"
 install_agents review
@@ -385,21 +439,19 @@ cat "$OUT/review.md"
 
 restore_agents
 
+if review_changed_worktree; then
+    if [ "$REVIEW_ONLY" -eq 1 ]; then echo "!!! review-only harness changed the worktree; inspect $WT"
+    else echo "!!! the review pass changed the worktree; refusing the fix pass; inspect $WT"; fi
+    git -C "$WT" --no-pager diff --no-ext-diff --no-textconv "$START_HEAD"
+    git -C "$WT" status --short --ignored
+    exit 1
+fi
 if [ "$REVIEW_ONLY" -eq 1 ]; then
-    if [ "$RESTORE_UNSAFE" -ne 0 ] || ! git -C "$WT" diff --no-ext-diff --quiet "$START_HEAD" ||
-       [ -n "$(handback_files "$WT")" ] ||
-       [ "$(git -C "$WT" rev-parse HEAD)" != "$START_HEAD" ]; then
-        echo "!!! review-only harness changed the worktree; inspect $WT"
-        git -C "$WT" --no-pager diff "$START_HEAD"
-        git -C "$WT" status --short
-        exit 1
-    fi
     echo "### review-only: no fix pass, verified worktree unchanged"
     echo "### END"
     exit 0
 fi
 
-[ "$RESTORE_UNSAFE" -eq 0 ] || { echo '!!! unsafe instruction changes; refusing fix pass'; exit 1; }
 echo "### phase B: fix"
 install_agents fix
 : > "$OUT/fix-started"
@@ -423,9 +475,9 @@ cat "$OUT/fix.md"
 # HEAD itself moved.
 restore_agents
 echo "### diff produced (verify this before trusting the report above)"
-git -C "$WT" --no-pager diff HEAD
+git -C "$WT" --no-pager diff --no-ext-diff --no-textconv HEAD
 echo "### files touched"
-git -C "$WT" --no-pager diff HEAD --stat
+git -C "$WT" --no-pager diff --no-ext-diff --no-textconv HEAD --stat
 
 UNTRACKED=$(handback_files "$WT")
 if [ -n "$UNTRACKED" ]; then

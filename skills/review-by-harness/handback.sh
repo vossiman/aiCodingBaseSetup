@@ -7,6 +7,15 @@
 # commits the harness made), untracked files that are not ignored, and
 # ignored files under out/. The driver's own .review-round/ never counts.
 
+# No git hooks for anything run.sh, cleanup.sh or a harness they start does.
+# With a repo-relative core.hooksPath the hooks directory is part of the
+# checkout, so a PR's own post-index-change or post-checkout would run from
+# the review worktree: measured at `git worktree add` and at `git status`.
+# GIT_CONFIG_PARAMETERS, not GIT_CONFIG_COUNT/KEY_n/VALUE_n: a harness that
+# drops variables with KEY in the name would leave git a count without its
+# key, and git then refuses every command.
+export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'core.hooksPath=/dev/null'"
+
 # reviewed_head <wt> [pr]: the PR commit the review started from. Older runs
 # recorded none; then the fetched ref stands in only while HEAD still equals
 # it. Fails when the commit cannot be established.

@@ -20,8 +20,8 @@ from whatever launched it. A Cursor overseer has no such variable, so it
 picks `cursor-<UTC time>-<random>` once at the start
 (`cursor-$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' ')`),
 creates the run directory with `mkdir` (no `-p`, so a clash fails) and
-writes the id in Plan. Add `.claude/dev-process-runs/` to
-`.git/info/exclude` when the repo does not ignore it.
+writes the id in Plan. Add `.claude/dev-process-runs/` to the file that
+`git rev-parse --git-path info/exclude` names when the repo does not ignore it.
 
 Append an entry at each milestone (task prepared, handed off, accepted,
 blocked or abandoned; review done; PR opened), never per tool call. Hard

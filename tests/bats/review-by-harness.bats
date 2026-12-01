@@ -445,3 +445,151 @@ STUB
   if grep -qx -- --effort "$AGY_LOG"; then false; fi
   grep -qx gemini-4-neon-xhigh "$AGY_LOG"
 }
+
+# push_pr: replace the PR head with the seed repo's current commit.
+push_pr() { git -C "$TMPDIR/seed" push -q -f origin HEAD:refs/pull/1/head; }
+
+@test "auto picks claude for a Codex caller that inherited CLAUDECODE" {
+  cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/claude.sh"
+  CODEX_THREAD_ID=t CLAUDECODE=1 run "$SKILL/run.sh" 1 "$REPO" --review-only
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'### harness: claude '* ]]
+}
+
+@test "PR metadata is read from the repository behind origin, not gh's default" {
+  cat > "$TMPDIR/bin/gh" <<'GH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$GH_LOG"
+case "$*" in
+  *baseRefName*) echo main ;;
+  *headRefName*) echo feat ;;
+  *title*)       echo "stub pr" ;;
+  *state*)       echo OPEN ;;
+esac
+GH
+  export GH_LOG="$TMPDIR/gh-log"
+  REVIEW_GH_REPO=owner/repo run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 0 ]
+  [ "$(grep -c . "$GH_LOG")" -ge 3 ]
+  [ "$(grep -c -- '--repo github.com/owner/repo' "$GH_LOG")" = "$(grep -c . "$GH_LOG")" ]
+  : > "$GH_LOG"
+  REVIEW_GH_REPO=ghe.example.com/owner/repo run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 0 ]
+  [ "$(grep -c -- '--repo ghe.example.com/owner/repo' "$GH_LOG")" = "$(grep -c . "$GH_LOG")" ]
+}
+
+@test "a PR's own git hooks do not run during a review or its cleanup" {
+  git -C "$REPO" config core.hooksPath .githooks
+  ( cd "$TMPDIR/seed"
+    mkdir .githooks
+    for h in post-checkout post-index-change; do
+      printf '#!/bin/sh\necho %s >> "%s"\n' "$h" "$TMPDIR/hook-ran" > ".githooks/$h"
+      chmod +x ".githooks/$h"
+    done
+    printf 'project rules\n' > CLAUDE.md; ln -s CLAUDE.md AGENTS.md
+    git add .githooks CLAUDE.md AGENTS.md; git commit -qm hook )
+  push_pr
+  run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 0 ]
+  [ -L "$WT/AGENTS.md" ]
+  [ ! -e "$TMPDIR/hook-ran" ]
+  run "$SKILL/cleanup.sh" 1 "$REPO" --harness stub --discard
+  [ ! -e "$WT" ]
+  [ ! -e "$TMPDIR/hook-ran" ]
+}
+
+@test "a PR that un-ignores the scratch directory does not make a clean review fail" {
+  ( cd "$TMPDIR/seed"; printf '!/.review-round/\n!/.review-round/**\n' > .gitignore
+    git add .gitignore; git commit -qm unignore )
+  push_pr
+  run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'verified worktree unchanged'* ]]
+}
+
+@test "a review branch checked out in another worktree is not moved" {
+  git -C "$REPO" fetch -q origin refs/pull/1/head
+  git -C "$REPO" worktree add -q -b review-pr1-stub "$TMPDIR/elsewhere" FETCH_HEAD
+  local before; before=$(git -C "$TMPDIR/elsewhere" rev-parse HEAD)
+  ( cd "$TMPDIR/seed"; echo more >> src.txt; git commit -qam more )
+  push_pr
+  run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"already under review with stub in $TMPDIR/elsewhere"* ]]
+  [[ "$output" == *"cleanup.sh 1 \"$REPO\" --harness stub"* ]]
+  [ "$(git -C "$TMPDIR/elsewhere" rev-parse HEAD)" = "$before" ]
+  [ ! -e "$WT" ]
+  # Refused before the shared PR ref was moved to the new head.
+  [ "$(git -C "$REPO" rev-parse --verify -q refs/review-by-harness/pr1 || echo none)" = none ]
+}
+
+@test "a review that writes an ignored file is caught, and no fix pass follows" {
+  ( cd "$TMPDIR/seed"; echo 'junk.txt' > .gitignore; git add .gitignore; git commit -qm ignore )
+  push_pr
+  sed -i '/echo "stub findings"/s/echo "stub findings"/echo x > "$wt\/junk.txt"; echo "stub findings"/' "$SKILL/harnesses/stub.sh"
+  run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'review-only harness changed the worktree'* ]]
+  [[ "$output" == *'junk.txt'* ]]
+  printf 'REVIEW_SANDBOX=-s\n' > "$TMPDIR/cfg.env"
+  REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness stub
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'refusing the fix pass'* ]]
+  [ ! -e "$WT/.review-round/fix-started" ]
+}
+
+@test "Cursor fix pass is refused when the checkout has Cursor or Claude hook configuration" {
+  cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/cursor.sh"
+  local cw="$REPO/.claude/worktrees/review-pr1-cursor" path
+  printf 'REVIEW_APPROVAL=--force\n' > "$TMPDIR/cfg.env"
+  for path in .cursor/hooks.json .Cursor/mcp.json .claude/settings.json .claude/settings.local.json; do
+    ( cd "$TMPDIR/seed"
+      git reset -q --hard origin/main; echo change >> src.txt
+      mkdir -p "$(dirname "$path")"; echo '{}' > "$path"
+      git add -A -f; git commit -qm config )
+    push_pr
+    REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'refusing the Cursor fix pass'* ]]
+    [[ "$output" == *"!!!   ${path%%/*}"* ]]
+    [ ! -e "$cw/.review-round/review.md" ]
+    REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor --review-only
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "Cursor fix pass is refused for a symlinked .claude and in a path with pattern characters" {
+  local odd="$TMPDIR/work[1]"
+  git clone -q "$TMPDIR/origin.git" "$odd"
+  cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/cursor.sh"
+  printf 'REVIEW_APPROVAL=--force\n' > "$TMPDIR/cfg.env"
+  ( cd "$TMPDIR/seed"
+    mkdir hooks; echo '{}' > hooks/settings.json; ln -s hooks .claude
+    git add hooks .claude; git commit -qm 'symlinked config' )
+  push_pr
+  REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$odd" --harness cursor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'refusing the Cursor fix pass'* ]]
+  [[ "$output" == *'!!!   .claude/settings.json'* ]]
+}
+
+@test "Cursor fix pass is refused for configuration the PR did not change" {
+  cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/cursor.sh"
+  printf 'REVIEW_APPROVAL=--force\n' > "$TMPDIR/cfg.env"
+  ( cd "$TMPDIR/seed"
+    git switch -q main; mkdir .cursor; echo '{}' > .cursor/hooks.json
+    git add .cursor; git commit -qm 'base has hooks'; git push -q origin main
+    git switch -q feat; git rebase -q main )
+  push_pr
+  REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'refusing the Cursor fix pass'* ]]
+}
+
+@test "Cursor fix pass still runs when the checkout has no such configuration" {
+  cp "$SKILL/harnesses/stub.sh" "$SKILL/harnesses/cursor.sh"
+  printf 'REVIEW_APPROVAL=--force\n' > "$TMPDIR/cfg.env"
+  REVIEW_CONFIG="$TMPDIR/cfg.env" run "$SKILL/run.sh" 1 "$REPO" --harness cursor
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'stub fix report'* ]]
+}

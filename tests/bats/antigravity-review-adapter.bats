@@ -17,6 +17,7 @@ eval "last=\${$#}"; eval "penult=\${$(($# - 1))}"
 printf '%s' "$last" > "$LOG.last"; printf '%s' "$penult" > "$LOG.penult"
 if [ -n "${AGY_SILENT:-}" ]; then
   echo 'jetski: no output produced' >&2
+  [ "$AGY_SILENT" != blank ] || printf '\n \n'
   exit 0
 fi
 echo 'Adapter report'
@@ -73,6 +74,12 @@ teardown() { rm -rf "$TEST_DIR"; }
   AGY_SILENT=1 run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 "$OUT"
   [ "$status" -ne 0 ]
   grep -q 'jetski: no output produced' "$OUT/review.err"
+  grep -q 'agy printed no review' "$OUT/review.err"
+}
+
+@test "antigravity whitespace-only output fails the review" {
+  AGY_SILENT=blank run "$ADAPTER" review "$TEST_DIR/repo" HEAD~1 "$OUT"
+  [ "$status" -ne 0 ]
   grep -q 'agy printed no review' "$OUT/review.err"
 }
 
