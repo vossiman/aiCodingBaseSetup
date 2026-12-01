@@ -1,6 +1,6 @@
 ---
 name: dev-process-lite
-description: Use when coordinating more than one task in a repo that has no docs/DEV_PROCESS.md, covering delegation, routes, review findings, board state and the overseer log. Not for a single-ticket session, and not for repos with their own docs/DEV_PROCESS.md.
+description: Use when a session delegates implementation to workers or runs unattended (a batch of tickets handed to subagents, an overnight run), in a repo that has no docs/DEV_PROCESS.md. Covers delegation, routes, review findings, board state and the overseer log. A session that does its own work with the owner present follows the five global Dev process rules without this skill. Not for repos with their own docs/DEV_PROCESS.md.
 ---
 
 # dev-process-lite
@@ -25,11 +25,16 @@ The scripts and the policy sit beside this file, in
    skill), its role and route, the files it owns, the acceptance criteria
    and what to hand back. Choose `implementer` or `complex-implementer` by
    policy section 4 and record the choice under Decisions.
-6. Run one review per PR (one PR per run unless the plan ships independent
-   PRs, policy section 4) with `review-by-harness`, passing the
-   `reviewer` route as `--harness` and `--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity, and `--review-only` when it is antigravity. Fix verified
+6. Run one review per PR (one PR per run, policy section 4) with
+   `review-by-harness`, at the tier
+   `bash ~/.claude/skills/review-by-harness/tier.sh` prints. Take each
+   reviewer's arguments from
+   `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> <role> --review-args`:
+   role `reviewer` for a single review, `council-1` and `council-2` for a
+   council. By hand that is the route as `--harness` and `--model`, plus
+   `--effort` only when the reviewer harness is claude, codex or antigravity, and always `--review-only`. Fix verified
    findings on the open branch (policy section 2). Once the fixes are
-   committed there, run
+   committed there, run, once per reviewer,
    `bash ~/.claude/skills/review-by-harness/cleanup.sh <N> --harness <reviewer harness> --archive .claude/dev-process-runs/<session>/reviews --discard`.
    It archives the review for the assessment and removes only that review's
    worktree and branch; the fetched PR ref is shared by every reviewer and

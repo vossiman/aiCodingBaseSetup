@@ -38,6 +38,14 @@ done
 
 [ -n "$PR" ] || { echo "usage: run.sh <pr-number> [repo-dir] [--harness auto|claude|codex|cursor|antigravity] [--review-only]" >&2; exit 2; }
 
+# A model id is one word. The JSON that routes.sh prints is not: passing it
+# here made 26 review launches fail in November 2026.
+model_id_re='^[A-Za-z0-9][][A-Za-z0-9._:/=,-]*$'
+if [ -n "$MODEL_ARG" ] && ! [[ "$MODEL_ARG" =~ $model_id_re ]]; then
+    echo "--model is not a model id. Take the arguments from: bash ~/.claude/skills/dev-process-lite/routes.sh <entry> <role> --review-args" >&2
+    exit 2
+fi
+
 # Explicit --caller wins; otherwise use the runtime marker, never process
 # names or a model guess. Unknown callers retain the historical Codex default.
 if [ "$HARNESS" = auto ]; then

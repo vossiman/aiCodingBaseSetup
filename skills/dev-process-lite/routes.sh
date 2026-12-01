@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Resolve a dev-process-lite route.
-#   routes.sh [entry] [role]
+#   routes.sh [entry] [role] [--review-args]
 # Without a role, print the entry's routes table. With a role, resolve it to a
 # model. Success: exit 0, one JSON object on stdout. Blocked: exit 2, one
 # "blocked: ..." line on stderr. Never substitutes another family or harness.
+# With --review-args, print one line of review-by-harness/run.sh arguments
+# instead of JSON, so nobody has to pick the model out of the object. The
+# line always ends in --review-only.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -14,6 +17,12 @@ block() { printf 'blocked: %s\n' "$*" >&2; exit 2; }
 # --- Entry -------------------------------------------------------------------
 entry=${1:-}
 role=${2:-}
+format=${3:-}
+case "$format" in
+  ""|--review-args) ;;
+  *) block "unknown option '$format'; the only one is --review-args" ;;
+esac
+[ -z "$format" ] || [ -n "$role" ] || block "--review-args needs a role"
 if [ -z "$entry" ]; then
   # Codex first: a Codex session started from Claude Code inherits CLAUDECODE.
   if [ -n "${CODEX_THREAD_ID:-}" ]; then entry=codex
@@ -32,10 +41,14 @@ note=""
 root=$(git rev-parse --show-toplevel 2>/dev/null || true)
 if [ -n "$root" ] && [ -f "$root/.dev-process/routes.json" ]; then
   source_file="$root/.dev-process/routes.json"
-  jq -e '(.routes | type == "object") and all(.routes[]; type == "object") and all(.routes[][]; type == "object")' \
-    "$source_file" >/dev/null 2>&1 || block "$source_file is not valid JSON with routes.<entry>.<role> objects"
+  # A file may hold only settings (merge, docs, review) and no routes at all.
+  jq -e 'type == "object"
+      and ((keys - ["_comment", "docs", "merge", "review", "routes", "version"]) == [])
+      and ((has("routes") | not) or
+      ((.routes | type == "object") and all(.routes[]; type == "object") and all(.routes[][]; type == "object")))' \
+    "$source_file" >/dev/null 2>&1 || block "$source_file is not valid JSON with routes.<entry>.<role> objects, or has a key that is not known"
 fi
-table=$(jq -c --arg e "$entry" '.routes[$e] // empty' "$source_file")
+table=$(jq -c --arg e "$entry" '(.routes // {})[$e] // empty' "$source_file")
 if [ -z "$table" ]; then
   [ "$source_file" != "$default_file" ] || block "no '$entry' table in $default_file"
   note="$source_file has no '$entry' table; used the default table from $default_file"
@@ -50,7 +63,16 @@ if [ -z "$role" ]; then
 fi
 
 # --- Route -------------------------------------------------------------------
+# The role's route from the repo table, else from the default table, so a
+# repo file written before a role existed still resolves it.
 route=$(jq -c --arg r "$role" '.[$r] // empty' <<<"$table")
+if [ -z "$route" ] && [ "$source_file" != "$default_file" ]; then
+  route=$(jq -c --arg e "$entry" --arg r "$role" '.routes[$e][$r] // empty' "$default_file")
+  if [ -n "$route" ]; then
+    note="$source_file has no '$role' route for '$entry'; used the default route from $default_file"
+    source_file=$default_file
+  fi
+fi
 [ -n "$route" ] || block "no '$role' route in the '$entry' table of $source_file"
 harness=$(jq -r '.harness // ""' <<<"$route")
 model=$(jq -r '.model // ""' <<<"$route")
@@ -58,6 +80,26 @@ family=$(jq -r '.family // ""' <<<"$route")
 effort=$(jq -r '.effort // ""' <<<"$route")
 fast=$(jq -r '.fast // false' <<<"$route")
 [ -n "$model" ] && family=""
+
+# A council is two vendors, neither of them the entry harness.
+case "$role" in
+  council-1) other_role=council-2 ;;
+  council-2) other_role=council-1 ;;
+  *) other_role="" ;;
+esac
+if [ -n "$other_role" ]; then
+  # One vendor per harness, so two harnesses are two vendors. Cursor serves
+  # several vendors' models and cannot hold a seat.
+  case "$harness" in
+    codex|claude|antigravity) ;;
+    *) block "$entry.$role names harness '$harness'; a council seat runs on codex, claude or antigravity" ;;
+  esac
+  [ "$harness" != "$entry" ] || block "$entry.$role names the entry harness; a council seat is another vendor"
+  other=$(jq -c --arg r "$other_role" '.[$r] // empty' <<<"$table")
+  [ -n "$other" ] || other=$(jq -c --arg e "$entry" --arg r "$other_role" '.routes[$e][$r] // empty' "$default_file")
+  [ "$(jq -r '.harness // ""' <<<"$other")" != "$harness" ] \
+    || block "$entry.council-1 and $entry.council-2 name the same harness '$harness'; a council is two vendors"
+fi
 
 case "$effort" in
   low|medium|high|xhigh|max) ;;
@@ -183,6 +225,21 @@ case "$harness" in
   antigravity) resolve_antigravity ;;
   *) block "harness '$harness' in $entry.$role is not one of claude, codex, cursor, antigravity" ;;
 esac
+
+if [ -n "$other_role" ] && [ "$harness" = antigravity ] && [[ "$resolved_model" != gemini-* ]]; then
+  block "$entry.$role resolves to '$resolved_model'; an antigravity council seat runs a gemini model"
+fi
+
+if [ "$format" = --review-args ]; then
+  # Cursor carries the effort in its model selector; agy is review-only.
+  args="--harness $harness --model $resolved_model"
+  [ "$harness" = cursor ] || args="$args --effort $effort"
+  # A review the tier asks for is read-only: the session verifies and fixes.
+  # The harness's own fix pass is something the owner asks for by hand.
+  args="$args --review-only"
+  printf '%s\n' "$args"
+  exit 0
+fi
 
 jq -n --arg entry "$entry" --arg role "$role" --arg harness "$harness" \
   --arg family "$family" --arg effort "$effort" --arg model "$resolved_model" \

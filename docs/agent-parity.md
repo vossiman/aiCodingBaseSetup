@@ -125,8 +125,8 @@ Explicit `--harness claude|codex|cursor|antigravity` overrides caller-based sele
 Without `--caller`, the driver recognizes `CLAUDECODE` / `CODEX_THREAD_ID`;
 unknown callers retain the historical Codex default. Skill-driven runs explicitly pass `--harness`, `--model`, and `--effort`
 (Claude/Codex/Antigravity), regardless of caller. Unless explicitly overridden by the user,
-use the Opus family (`opus` alias) or the Sol family (`gpt-6.2-sol` today); resolve with `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer`. Fable and Astra
-require explicit user overrides; complexity alone does not select them.
+use the Opus family (`opus` alias) or the Sol family (`gpt-6.2-sol` today); resolve with `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> reviewer --review-args`. Fable and Astra
+require explicit user overrides, except Astra as a council seat; complexity alone does not select them.
 CLI flags override machine `REVIEW_MODEL` and
 `REVIEW_EFFORT`; both passes receive the same choice, recorded in
 `.review-round/run.json` and the header. Cursor effort belongs in its model
@@ -157,9 +157,12 @@ Always verify findings and inspect actual changes and test output.
 
 ## Dev process and model tiers
 
-A session that coordinates more than one task follows the shared
-`dev-process-lite` skill unless the repo has `docs/DEV_PROCESS.md`, which
-wins. Routes name a model family per role; `routes.sh` resolves the newest
+Every session follows the five rules of the global Dev process section. A
+session that delegates to workers or runs unattended also follows the
+shared `dev-process-lite` skill. A repo with
+`docs/DEV_PROCESS.md` follows that instead. The review tier comes from
+`review-by-harness/tier.sh`; its council uses the `council-1` and `council-2`
+routes. Routes name a model family per role; `routes.sh` resolves the newest
 installed model and blocks rather than substitute. Runs start from Claude,
 Codex or Cursor; OpenCode is not an entry harness. A route may name harness
 `antigravity` with family `neon`, but not as an entry. Tiers as resolved on

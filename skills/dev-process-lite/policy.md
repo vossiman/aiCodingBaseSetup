@@ -1,16 +1,15 @@
 # dev-process-lite policy
 
-This policy applies when a session coordinates more than one task in a repo
-that has no `docs/DEV_PROCESS.md`. It assumes the global instructions are
-loaded and refines them; worktree, sibling, kanban and review rules stay
-where they are. A repo with `docs/DEV_PROCESS.md` follows that document.
+This policy applies when a session delegates implementation to workers or
+runs unattended, in a repo without `docs/DEV_PROCESS.md` (which wins where it
+exists). The five rules of the global Dev process section bind every
+session; this refines them for a run.
 
 ## 1. Overseer log
 
-An overseer is a session that coordinates more than one task: it prepares
-work for subagents or worker sessions, reads their diffs and decides what
-merges. A session doing one ticket end to end is not an overseer and keeps
-no log.
+An overseer hands work to subagents or worker sessions, or runs unattended:
+it prepares the work, reads the diffs and decides what merges. A session
+doing its own work with the owner present is not one and keeps no log.
 
 The overseer keeps `.claude/dev-process-runs/<session>/overseer.md`, written
 for a reader who did not watch the run. `<session>` is
@@ -56,21 +55,22 @@ data.
 - **A ticket is a mechanism, not a slot.** A work ticket names one
   mechanism and holds about three to four agent tasks. It never names one
   data row, one document or one test case; those are evidence rows in it.
+  Small work found in a run goes under a claim the run already holds, never
+  into a new ticket made to be claimed.
 - **Fix review findings at once.** A verified finding that is easy to fix
   goes onto the open PR's branch before merge. A change to Markdown, a
-  comment, a name or a link never gets its own ticket, branch or PR.
+  comment, a name or a link never gets its own ticket, branch or PR. A nit
+  is fixed when it takes minutes, else dropped; it is never ticketed.
 - **File a ticket only when the run cannot do the work.** The accepted
-  reasons are closed:
+  reasons are closed, and the ticket's first line names one:
   1. it needs an answer from the owner or a third party (a ticket in
      Waiting, or a link to one);
   2. it needs a paid action or another authorization the run does not hold;
   3. another live session owns the files;
-  4. it is a separate piece of work larger than one worker task, which the
-     run's tickets do not need in order to close.
+  4. it is separate work of more than about an hour, with the estimate.
 - **Search the board first.** A finding an open ticket covers becomes a
   comment there; findings sharing a cause go into one ticket with a
-  checklist. Before filing a third ticket, or more than the run closes,
-  re-read the list.
+  checklist. Before filing a third ticket, re-read the list.
 - **Close the run's tickets.** When the agreed scope was delivered but the
   title promised more, close it, comment what was delivered and file the
   remainder as bounded tickets linked `relates`.
@@ -94,8 +94,8 @@ the owner only when:
 - every remaining task is blocked on a person's answer.
 
 Merging a reviewed, green PR and cleaning up the run's own worktrees need
-no owner go, unless the repo's own instructions say "ask before merging";
-that rule wins. In a run the owner declared overnight or unattended, the
+no owner go, unless `tier.sh` prints `merge: ask` or the repo's own
+instructions say "ask before merging"; either wins. In a run the owner declared overnight or unattended, the
 overseer never stops: it parks the blocked step under Open questions,
 finishes the rest and leaves one closeout.
 
@@ -109,10 +109,10 @@ model, and blocks (exit 2) rather than substitute. Write the resolved id
 into the Plan section.
 
 Roles: `overseer`, `implementer`, `complex-implementer`, `reviewer`,
-`assessor`. Entries: `claude`, `codex`, `cursor`; OpenCode is not an entry.
-A route may also name harness `antigravity` (leading family `neon`). It is
-proven for `reviewer` only, runs review-only in `review-by-harness`, and is
-not an entry.
+`assessor`, and the council seats `council-1` and `council-2`. Entries:
+`claude`, `codex`, `cursor`; OpenCode is not an entry. A route may also name
+harness `antigravity` (leading family `neon`): proven for review only, run
+review-only by `review-by-harness`, and not an entry.
 
 **Choosing the implementer role.** A task is `implementer` work when all
 of these hold, else `complex-implementer`:
@@ -135,12 +135,15 @@ A task never moves down.
 earlier step, the implementer does not edit them. A test change needs the
 overseer's approval, recorded under Decisions with the reason.
 
-**Review.** One integrated review per run with `review-by-harness`, passing
-the reviewer route as `--harness` and `--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity, and `--review-only` when it is antigravity. Every
+**Review.** One integrated review per run with `review-by-harness`, at the
+tier `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, the
+`reviewer` route, or the `council-1` and `council-2` routes side by side
+(that skill has the council rules). `routes.sh <entry> <role> --review-args`
+prints each reviewer's arguments; by hand, pass the route as `--harness` and
+`--model`, plus `--effort` only when the reviewer harness is claude, codex or antigravity, and always `--review-only`. Every
 reviewer is from another vendor than the entry harness.
 
 **Integration.** Worker branches never open their own PRs. The overseer
-reads each worker's diff and merges the accepted ones into one integration
-branch it owns, and that branch's PR gets the review. When the plan ships
-tasks as independent PRs instead, each PR gets one review; record that
-choice under Decisions.
+merges the accepted worker diffs into one integration branch it owns, and
+that branch's PR gets the review. One PR per run: independent PRs only when
+the owner's plan asks for them in those words, recorded under Decisions.
