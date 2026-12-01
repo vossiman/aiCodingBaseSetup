@@ -63,6 +63,10 @@ bash_call() { # <phase> <command> [extra json]
     '{session_id:"s1",cwd:$d,tool_name:"Bash",tool_input:{command:$c}} + $x')"
 }
 pre() { bash_call pre "$1"; }
+t3() { # <phase> <create|merge> <tool_input json> [extra json]
+  feed claude "$1" "$(jq -nc --arg d "$REPO" --arg n "mcp__t3-code__pull_request_$2" --argjson i "$3" --argjson x "${4:-{\}}" \
+    '{session_id:"s1",cwd:$d,tool_name:$n,tool_input:$i} + $x')"
+}
 post() { bash_call post "$1" "$(jq -nc --arg o "$2" '{tool_response:{stdout:$o,stderr:""}}')"; }
 
 denied() { [ "$status" -eq 0 ]; jq -e '.hookSpecificOutput.permissionDecision == "deny"' <<<"$output" >/dev/null; }
@@ -186,6 +190,53 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   pre "gh pr create -t x -b 'no Separate PR: needed'"; denied
 }
 
+@test "create: only the body of this very call can carry 'Separate PR:'" {
+  opened 5 other
+  local c line='Separate PR: the owner wants the docs apart'
+  for c in "gh pr create -t '$line' -b y" "echo '$line'; gh pr create -t x -b y" \
+      $'cat <<EOF\n'"$line"$'\nEOF\ngh pr create -t x -b y' 'gh pr create -t x -b "$SOMETHING_UNSET"' \
+      'gh pr create -t x -b "Separate PR: $SOMETHING_UNSET"' 'make body | gh pr create -t x -F -' \
+      $'gh pr create -t x -b "Separate PR:\n\nother text"'; do
+    pre "$c"; denied || { echo "not denied: $c"; false; }
+  done
+  printf '%s\n' "$line" > "$TMPDIR/body.md"
+  for c in "gh pr create -t x -b \$'a\\n\\n$line'" "BODY='$line'; gh pr create -t x --body \"\$BODY\"" \
+      "export BODY='$line' && gh pr create -t x --body=\"\$BODY\"" "gh pr create -t x -F - < $TMPDIR/body.md" \
+      $'gh pr create -t x -F - <<EOF\na\n\n'"$line"$'\nEOF' "cat $TMPDIR/body.md | gh pr create -t x -F -" \
+      "gh pr create -t x -b \"\$(cat $TMPDIR/body.md)\"" "gh pr create -t x -F - <<< '$line'" \
+      $'gh pr create -t x -b "a\n\n'"$line"$'\n\n\\`code\\` $(date)"'; do
+    pre "$c"; silent || { echo "not silent: $c: $output"; false; }
+  done
+}
+
+@test "create: a second create in the same command is blocked" {
+  pre "gh pr create -t a -b y && git switch -c two && gh pr create -t b -b y"; denied
+  [[ "$(reason)" == *"creates two in Owner/Repo"*"Separate PR:"* ]]
+  pre "gh pr create -t a -b y && gh pr create -t b -b 'Separate PR: the owner wants it'"; silent
+  pre "gh pr create -t a -b y && gh pr create -R Owner/Else -t b -b y"; silent
+  [ ! -e "$GH_STUB/calls" ]
+}
+
+@test "create: an omitted base is the default branch, so another base is no retry" {
+  opened 6 feat
+  jq '.baseRefName="release"' "$GH_STUB/6.json" > "$TMPDIR/x"; mv "$TMPDIR/x" "$GH_STUB/6.json"
+  pre "gh pr create --head feat --fill"; denied
+  pre "gh pr create --head feat --fill --base release"; silent
+  pre 'gh pr create --head "$(git branch --show-current)" -f -B release'; silent
+  git config branch.feat.gh-merge-base release
+  pre "gh pr create -f"; silent
+  git config --unset branch.feat.gh-merge-base
+  git symbolic-ref --delete refs/remotes/origin/HEAD
+  pre "gh pr create -f"; warned "cannot tell the base"
+}
+
+@test "create: a PR in another repository than origin is not judged here" {
+  post "gh pr create -R Owner/Else -f" https://github.com/Owner/Else/pull/5
+  pre "gh pr create -R Owner/Else -f"; warned "Owner/Else is not the repository behind origin"
+  pre "gh pr create -f"; silent
+  [ ! -e "$GH_STUB/calls" ]
+}
+
 @test "create: gh failing, hanging or switched off allows with one warning" {
   opened 5 other
   GH_STUB_FAIL=1 pre "gh pr create -f"; warned "error connecting to api.github.com"
@@ -216,6 +267,76 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   jq --arg t "$(date -u +%FT%TZ)" '.createdAt=$t' "$GH_STUB/current.json" > "$TMPDIR/x"; mv "$TMPDIR/x" "$GH_STUB/current.json"
   post "gh pr create -f > /dev/null" ""
   [ "$(cat "$STATE/claude-s1")" = "$URL/5" ]
+}
+
+@test "record: a failed create does not adopt a fresh PR of the branch" {
+  jq -nc --arg u "$URL/5" --arg t "$(date -u +%FT%TZ)" '{url:$u,state:"OPEN",createdAt:$t}' > "$GH_STUB/current.json"
+  local exists="a pull request for branch \"feat\" into branch \"main\" already exists:"
+  bash_call post "gh pr create -f" '{"hook_event_name":"PostToolUseFailure","error":"Exit code 1\nno commits"}'
+  post "gh pr create -f || true" "$exists
+$URL/5"
+  post "gh pr create -f; true" "pull request create failed: GraphQL: No commits between main and feat"
+  post "gh pr view 5 --json url -q .url; gh pr create -f; true" "$URL/5
+pull request create failed: GraphQL: No commits between main and feat"
+  bash_call post "gh pr create -f" '{"tool_response":{"output":"no","metadata":{"exit":1}}}'
+  bash_call post "gh pr create -f" '{"tool_response":"Process exited with code 1\nOutput:\nno"}'
+  H=codex bash_call post "gh pr create -f" '{"tool_response":{"output":"no","exit_code":1}}'
+  feed cursor post "$(jq -nc --arg d "$REPO" '{conversation_id:"s1",workspace_roots:[$d],tool_name:"Shell",
+    tool_input:{command:"gh pr create -f"},tool_output:({output:"no",exitCode:1}|tojson)}')"
+  [ -z "$(ls "$STATE" 2>/dev/null)" ]
+  [ ! -e "$GH_STUB/calls" ]
+}
+
+@test "record: T3's answer with created false is not this session's PR" {
+  local a='{"created":false,"url":"https://github.com/owner/repo/pull/5"}'
+  jq -nc --arg u "$URL/5" --arg t "$(date -u +%FT%TZ)" '{url:$u,state:"OPEN",createdAt:$t}' > "$GH_STUB/current.json"
+  t3 post create '{"title":"x","body":"y"}' "{\"tool_response\":$a}"
+  t3 post create '{"title":"x","body":"y"}' "$(jq -nc --arg a "$a" '{tool_response:[{type:"text",text:$a}]}')"
+  t3 post create '{"title":"x","body":"y"}' "$(jq -nc --arg a "$a" '{tool_response:{content:[{type:"text",text:$a}]}}')"
+  t3 post create '{"title":"x","body":"y"}' '{"tool_response":{"isError":true,"content":[{"type":"text","text":"no"}]}}'
+  [ ! -e "$STATE/claude-s1" ]
+  t3 post create '{"title":"x","body":"y"}' "$(jq -nc --arg a "$a" \
+    '{tool_response:[{type:"text",text:($a | fromjson | .created=true | .body="after https://github.com/a/b/pull/1" | tojson)}]}')"
+  [ "$(cat "$STATE/claude-s1")" = https://github.com/owner/repo/pull/5 ]
+}
+
+@test "record: with more URLs than creates, gh tells which PR is new" {
+  jq -nc --arg u "$URL/9" --arg t "$(date -u +%FT%TZ)" '{url:$u,state:"OPEN",createdAt:$t}' \
+    | tee "$GH_STUB/current.json" > "$GH_STUB/topic.json"
+  post "gh pr view 5 --json url -q .url && gh pr create --fill" "$URL/5
+$URL/9"
+  [ "$(cat "$STATE/claude-s1")" = "$URL/9" ]
+  rm "$STATE/claude-s1"
+  post "gh pr view 5 --json url -q .url && gh pr create --fill --head topic" "$URL/5
+$URL/9"
+  grep -q '^pr view topic ' "$GH_STUB/calls"
+  [ "$(cat "$STATE/claude-s1")" = "$URL/9" ]
+  rm "$STATE/claude-s1"
+  # Nothing is guessed when gh cannot tell.
+  GH_STUB_FAIL=1 post "gh pr view 5 --json url -q .url && gh pr create --fill" "$URL/5
+$URL/9"
+  [ ! -e "$STATE/claude-s1" ]
+}
+
+@test "record: calls that record at the same time lose nothing" {
+  local n
+  for n in $(seq 1 12); do
+    jq -nc --arg o "$URL/$n" --arg d "$REPO" '{session_id:"s1",cwd:$d,tool_name:"Bash",
+      tool_input:{command:"gh pr create -f"},tool_response:{stdout:$o}}' > "$TMPDIR/in.$n"
+  done
+  for n in $(seq 1 12); do bash "$GATE" claude post < "$TMPDIR/in.$n" 3>&- & done
+  wait
+  [ "$(sort -u "$STATE/claude-s1" | wc -l)" -eq 12 ]
+  [ "$(ls "$STATE")" = claude-s1 ]
+  command -v flock >/dev/null || skip "no flock here"
+  # Another writer is between its read and its write.
+  flock "$STATE/.lock" bash -c 'old=$(cat "$1"); : > "$2"; sleep 1; printf "%s\n" "$old" other > "$1"' \
+    _ "$STATE/claude-s1" "$TMPDIR/held" 3>&- &
+  until [ -e "$TMPDIR/held" ]; do sleep 0.02; done
+  post "gh pr create -f" "$URL/13"
+  wait
+  grep -qx other "$STATE/claude-s1"
+  grep -qx "$URL/13" "$STATE/claude-s1"
 }
 
 @test "record: a PR created by a command that failed later is recorded" {
@@ -289,9 +410,13 @@ head: $head")"
 @test "merge: the owner's waiver allows it" {
   commit_lines src/a.py 50
   pr_body $'x\n\n**Owner waiver:** merge it now'; pre "gh pr merge"; silent
-  pr_body 'The owner said "merge without review".'; pre "gh pr merge"; silent
-  pr_body "Owner waiver: <their words>"; pre "gh pr merge"; denied
-  pr_body '<!-- Owner waiver: x -->'; pre "gh pr merge"; denied
+  pr_body '> Owner waiver: "merge without review"'; pre "gh pr merge"; silent
+  local body
+  for body in "Owner waiver: <their words>" '<!-- Owner waiver: x -->' 'Do not merge without review.' \
+      'The owner said "merge without review".' $'Owner waiver:\n\nsome other text' $'**Owner waiver:**\nnext line' \
+      'Owner waiver: none'; do
+    pr_body "$body"; pre "gh pr merge"; denied || { echo "not denied: $body"; false; }
+  done
 }
 
 @test "merge: the T3 tool is gated by number" {
@@ -309,15 +434,87 @@ head: $head")"
   pr_body "x"; pre "gh pr merge"; warned "merge: ask"
 }
 
-@test "merge: the head is found in another worktree, and unpushed commits on it are rated" {
-  commit_lines src/a.py 5
+@test "merge: the head is found in another worktree, and local commits on top of it are not rated" {
+  commit_lines src/a.py 50
   local pushed; pushed=$(git rev-parse HEAD)
   pr_body "x"
   git switch -q main; git worktree add -q "$TMPDIR/wt" feat
-  pre "gh pr merge 7"; silent
-  cd "$TMPDIR/wt"; commit_lines src/b.py 50
-  pr_body "x" "$pushed"
   pre "gh pr merge 7"; denied
+  cd "$TMPDIR/wt"; commit_lines src/b.py 5
+  pr_body "x" "$pushed"
+  pre "gh pr merge 7"; warned "local commits are not pushed"
+  # A worktree at the PR head is rated, whatever another one holds.
+  git worktree add -q --detach "$TMPDIR/at-head" "$pushed"
+  pre "gh pr merge 7"; denied
+  # The PR head is checked out here, the reviewed commit is only local.
+  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")" "$pushed"
+  pre "gh pr merge 7"; denied; [[ "$(reason)" == *"is the head or an ancestor"* ]]
+}
+
+@test "merge: a PR of another repository than origin is not rated here" {
+  commit_lines src/a.py 50
+  pr_body "x"
+  pre "gh pr merge 7 -R Other/Repo"; warned "Other/Repo is not the repository behind origin"
+  pre "gh pr merge https://github.com/Other/Repo/pull/7"; warned "not the repository behind origin"
+  pre "GH_REPO=Other/Repo gh pr merge 7"; warned "not the repository behind origin"
+  pre 'gh pr merge 7 -R "$(cat repo)"'; warned "cannot tell which PR"
+  t3 pre merge '{"number":7,"repository":"Other/Repo","expectedHeadSha":"x"}'; warned "not the repository behind origin"
+  [ ! -e "$GH_STUB/calls" ]
+  pre "gh pr merge 7 -R github.com/owner/repo"; denied
+  # A fork checkout: gh works on the parent.
+  git remote add upstream https://github.com/Parent/Repo.git
+  pre "gh pr merge 7"; warned "Parent/Repo is not the repository behind origin"
+  git remote remove upstream
+  jq '.url="https://github.com/Parent/Repo/pull/7"' "$GH_STUB/7.json" > "$TMPDIR/x"; mv "$TMPDIR/x" "$GH_STUB/7.json"
+  pre "gh pr merge 7"; warned "not in the repository behind origin"
+}
+
+@test "merge: a T3 stack merge checks the named PR and says the other layers were not checked" {
+  commit_lines src/a.py 50
+  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")"
+  t3 pre merge '{"number":7,"expectedHeadSha":"x","stack":true}'; warned "other layers of this merge were not checked"
+  t3 pre merge '{"number":7,"expectedHeadSha":"x","stack":false}'; silent
+  pr_body "x"
+  t3 pre merge '{"number":7,"expectedHeadSha":"x","stack":true}'; denied
+}
+
+@test "merge: a table header, a placeholder and the unfilled template name no reviewer" {
+  commit_lines src/a.py 50
+  local head body; head=$(git rev-parse HEAD)
+  for body in \
+      $'| round | reviewer | head | P0/P1 |\n|---|---|---|---|\n| 1 | TBD | '"$head"$' | |' \
+      $'| round | reviewer | head |\n|---|---|---|\n| 1 | none yet | '"$head"$' |\n| 2 | - | '"$head"$' |\n| 3 | | '"$head"$' |' \
+      $'| round | reviewer | head |\n|---|---|---|\n| 1 | <harness/model> | '"$head"$' |' \
+      $'round | reviewer | head\n--- | --- | ---\n1 | n/a | '"$head" \
+      $'| round | reviewer | head |\n| 1 | TBD | '"$head"' |' \
+      $'| reviewer | codex opus | head |\n|---|---|---|\n\nHead: '"$head" \
+      $'| | |\n|---|---|\n| Reviewer | pending |\n| Head | '"$head"' |' \
+      "Reviewer: TBD (Codex), head $head" "Reviewed by: none, head $head" "Per reviewer and round: $head" \
+      $'Head '"$head"$'\n\nGenerated with [Claude Code](https://claude.com/claude-code)' \
+      "$(sed -n '/^## Independent review/,$p' "$BLUEPRINT_ROOT/.github/pull_request_template.md" | tail -n +2)
+$head"; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; denied && [[ "$(reason)" == *"names no reviewer"* ]] || { echo "$body: $output"; false; }
+  done
+  for body in \
+      $'| round | reviewer | head |\n|---|---|---|\n| 1 | Jane Doe | '"$head"' |' \
+      $'| round | reviewer | head |\n|---|---|---|\n| 1 | TBD | |\n| 2 | Jane Doe | '"$head"' |' \
+      $'| | |\n|---|---|\n| **Reviewer** | Jane Doe |\n| Head | '"$head"' |' \
+      "**Reviewer:** Jane Doe, head $head" "Reviewed by Jane Doe at $head"; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; silent || { echo "$body: $output"; false; }
+  done
+}
+
+@test "merge: text after 'Independent review' in the heading is fine" {
+  commit_lines src/a.py 50
+  local heading
+  for heading in '## Independent review (council)' '### Independent review: round 2' '## **Independent review** of the head ##'; do
+    pr_body "$heading"$'\n\nCodex, high, at '"$(git rev-parse HEAD): no findings."
+    pre "gh pr merge"; silent || { echo "$heading: $output"; false; }
+  done
+  pr_body $'## Independent reviewers\n\nCodex at '"$(git rev-parse HEAD)"
+  pre "gh pr merge"; denied
 }
 
 @test "merge: what cannot be rated is allowed with a warning" {
@@ -339,6 +536,34 @@ head: $head")"
   pre "gh pr create -t x -b y && gh pr merge --squash"; denied
   pre $'gh pr create -t x --body-file - <<\'EOF\'\n## Independent review\n\ncodex at '"$(git rev-parse HEAD)"$'\nEOF\ngh pr merge --squash'
   silent
+  # An older PR of the branch is not the one this command creates.
+  pr_body "x"; jq '.state="MERGED"' "$GH_STUB/current.json" > "$TMPDIR/x"; mv "$TMPDIR/x" "$GH_STUB/current.json"
+  pre "gh pr create -t x -b y && gh pr merge --squash"; denied
+}
+
+@test "merge: the body of a PR created in the same command is the one its call carries" {
+  commit_lines src/a.py 50
+  local head; head=$(git rev-parse HEAD)
+  pre "gh pr create -t x -b 'Owner waiver: merge it now' && gh pr merge"; silent
+  pre "PR_BODY=\$(cat <<'EOF'
+## Independent review
+
+codex at \`$head\`
+EOF
+)
+gh pr create -t x --body \"\$PR_BODY\" && gh pr merge"; silent
+  pre "gh pr create -t x -b \$'## Independent review\\n\\ncodex at $head' && gh pr merge"; silent
+  pre "cat > $TMPDIR/new.md <<EOF
+## Independent review
+
+codex at $head
+EOF
+gh pr create -t x -F $TMPDIR/new.md && gh pr merge"; silent
+  pre "gh pr create -t 'Owner waiver: in the title' -b y && echo 'Owner waiver: x' && gh pr merge"; denied
+  pre 'gh pr create -t x -b "$SOMETHING_UNSET" && gh pr merge'; warned "cannot be read"
+  pre 'make body | gh pr create -t x -F - && gh pr merge'; warned "cannot be read"
+  # With --fill the commit messages are the body.
+  pre "gh pr create --fill && gh pr merge"; denied
 }
 
 # --- robustness -------------------------------------------------------------------
@@ -358,9 +583,32 @@ head: $head")"
   [ ! -e "$GH_STUB/calls" ]
 }
 
+@test "a call that targets another repo does not profit from this repo's own process" {
+  mkdir docs; echo "# our own process" > docs/DEV_PROCESS.md
+  git add docs; git commit -q -m "own process"
+  post "gh pr create -R Owner/Else -f" https://github.com/Owner/Else/pull/5
+  pre "gh pr create -R Owner/Else -f"; warned "not the repository behind origin"
+  pre "gh pr merge 7 -R Owner/Else"; warned "not the repository behind origin"
+  pre "gh pr merge 7 -R Owner/Repo"; silent
+}
+
+@test "tool input given as a JSON string is read like an object" {
+  opened 5 other
+  feed claude pre "$(jq -nc --arg d "$REPO" '{session_id:"s1",cwd:$d,tool_name:"Bash",
+    tool_input:({command:"gh pr create -f"}|tojson)}')"; denied
+  echo "$URL/5" > "$STATE/cursor-c1"
+  feed cursor pre "$(jq -nc --arg d "$REPO" '{conversation_id:"c1",workspace_roots:[$d],tool_name:"MCP:pull_request_create",
+    tool_input:({title:"x",body:"y"}|tojson)}')"
+  jq -e '.permission == "deny"' <<<"$output"
+  echo "$URL/5" > "$STATE/antigravity-a1"
+  feed antigravity pre "$(jq -nc --arg d "$REPO" '{conversationId:"a1",cwd:$d,toolCall:{name:"call_mcp_tool",
+    args:({ServerName:"t3-code",ToolName:"pull_request_create",Arguments:({title:"x",body:"y"}|tojson)}|tojson)}}')"
+  jq -e '.decision == "deny"' <<<"$output"
+}
+
 @test "broken input and a missing python never block" {
   feed claude pre '{"command":"gh pr create'; warned "internal error"
-  feed claude pre '{"tool_name":"Bash","tool_input":"gh pr create"}'; [ "$status" -eq 0 ]
+  feed claude pre '{"tool_name":"Bash","tool_input":"gh pr create"}'; warned "internal error"
   feed antigravity pre '{"command":"gh pr create'; silent
   pre "gh pr create -t 'unclosed"; silent
   local tool; mkdir "$TMPDIR/min"
@@ -395,6 +643,18 @@ head: $head")"
   jq -e '.permission == "deny"' <<<"$output"
   GH_STUB_FAIL=1 feed cursor pre "$(jq -nc --arg d "$REPO" "$c")"
   jq -e '(.additional_context | contains("allowed")) and (has("permission") | not)' <<<"$output"
+}
+
+@test "cursor: the call's own working directory decides the repo" {
+  git init -q "$TMPDIR/else"; git -C "$TMPDIR/else" remote add origin git@github.com:Owner/Else.git
+  mkdir -p "$STATE"; echo "$URL/5" > "$STATE/cursor-c1"
+  echo '{"number":5,"state":"OPEN","headRefName":"other","baseRefName":"main"}' > "$GH_STUB/5.json"
+  local c='{conversation_id:"c1",workspace_roots:[$a],tool_name:"Shell",tool_input:{command:"gh pr create -f",working_directory:$b}}'
+  feed cursor pre "$(jq -nc --arg a "$REPO" --arg b "$TMPDIR/else" "$c")"; [ "$output" = '{}' ]
+  feed cursor pre "$(jq -nc --arg a "$TMPDIR/else" --arg b "$REPO" "$c")"
+  jq -e '.permission == "deny"' <<<"$output"
+  feed cursor pre "$(jq -nc --arg a "$TMPDIR" --arg b repo "$c")"
+  jq -e '.permission == "deny"' <<<"$output"
 }
 
 @test "antigravity: no tool output, so gh tells the new PR; deny in agy's format" {
@@ -444,6 +704,34 @@ JS
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(cat "$STATE/opencode-one")" = "$URL/5" ]
   [ "$(cat "$STATE/opencode-two")" = "$URL/5" ]
+}
+
+@test "opencode: the gate does not block the event loop, and a failed v2 call is passed on as failed" {
+  mkdir -p "$HOME/.claude/hooks" "$TMPDIR/plugin"
+  cat > "$HOME/.claude/hooks/dev-process-gate.sh" <<'SH'
+#!/usr/bin/env bash
+sleep 1
+cat >> "$HOME/calls.jsonl"; echo >> "$HOME/calls.jsonl"
+SH
+  cp "$BLUEPRINT_ROOT/configs/opencode/plugins/dev-process-gate.js" "$TMPDIR/plugin/gate.mjs"
+  PLUGIN="$TMPDIR/plugin/gate.mjs" DIR="$REPO" run node --input-type=module <<'JS'
+import assert from "node:assert/strict"
+import { pathToFileURL } from "node:url"
+const plugin = (await import(pathToFileURL(process.env.PLUGIN))).default
+const hooks = {}
+await plugin.setup({ location: { directory: process.env.DIR }, session: { get: async () => ({}) },
+  tool: { hook: async (name, fn) => { hooks[name] = fn } } })
+const call = { tool: "shell", sessionID: "two", input: { command: "gh pr create -f" } }
+let ticks = 0
+const timer = setInterval(() => ticks++, 50)
+await hooks["execute.before"](call)
+clearInterval(timer)
+assert.ok(ticks > 5, `only ${ticks} ticks`)
+await hooks["execute.after"]({ ...call, status: "error", error: { message: "boom" } })
+await hooks["execute.after"]({ ...call, status: "completed", content: [] })
+JS
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -rs 'map(.hook_event_name // "-") | join(" ")' "$HOME/calls.jsonl")" = "- PostToolUseFailure PostToolUse" ]
 }
 
 @test "pi: records, blocks a second PR and ignores other calls" {

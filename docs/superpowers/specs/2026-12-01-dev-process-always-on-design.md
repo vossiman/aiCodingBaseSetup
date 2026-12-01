@@ -351,13 +351,17 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    has an open PR in the repo, block and point at it, unless the new body
    has a `Separate PR:` line with the owner's reason. On merge: refuse when
    the tier is single or council and no review is recorded for the head or
-   an ancestor of it. The owner's waiver is written into the PR body. A repo
-   with its own `docs/DEV_PROCESS.md` is left alone.
+   an ancestor of it. The owner's waiver is a line `Owner waiver: <their
+   words>` in the PR body; no other wording waives. A repo with its own
+   `docs/DEV_PROCESS.md` is left alone, as long as the call targets that repo.
    Limits: it does not check that commits after the reviewed one only fix
    findings. It sees `gh pr create`, `gh pr merge` and the T3 Code tools, not
    the GitHub API, the website or a command inside a script file. It rates a
-   PR only when its head is checked out in a worktree of the repo, and it
-   allows with one warning line whatever it cannot find out. Antigravity
+   PR only when its exact head is checked out in a worktree of the repo and
+   `origin` is the PR's repository, and it allows with one warning line
+   whatever it cannot find out. Of a stack merge it checks only the named PR.
+   Two separate tool calls that create a PR at the same moment both pass.
+   Antigravity
    shows a hook no tool output, so there a new PR is recorded only when gh
    finds one that is minutes old on the branch, and a warning goes only to
    the hook's stderr. A subagent's PR counts for the main session on Claude

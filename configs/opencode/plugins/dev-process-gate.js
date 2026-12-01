@@ -11,7 +11,7 @@
 // One file loads on OpenCode v1 and v2, so the default export carries both
 // entry points. A named export would break v2, which allows only the default.
 
-import { spawnSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -31,33 +31,44 @@ function toHookInput(tool, args, base) {
   return { tool_name: name, tool_input: a, cwd: base }
 }
 
+// Asynchronous: one OpenCode process serves every session.
 function runGate(phase, payload) {
-  const result = spawnSync("bash", [HOOK, "opencode", phase], {
-    input: JSON.stringify(payload),
-    encoding: "utf8",
-    timeout: 60000,
-    cwd: fs.existsSync(payload.cwd) ? payload.cwd : undefined,
+  return new Promise((resolve) => {
+    const options = {
+      encoding: "utf8",
+      timeout: 60000,
+      cwd: fs.existsSync(payload.cwd) ? payload.cwd : undefined,
+    }
+    const child = execFile("bash", [HOOK, "opencode", phase], options, (error, stdout) => {
+      try {
+        resolve(error || !stdout ? undefined : JSON.parse(stdout))
+      } catch {
+        resolve(undefined)
+      }
+    })
+    child.stdin?.on("error", () => {})
+    child.stdin?.end(JSON.stringify(payload))
   })
-  if (result.status !== 0 || !result.stdout) return undefined
-  try {
-    return JSON.parse(result.stdout)
-  } catch {
-    return undefined
-  }
 }
 
 async function before(session, tool, args, dir) {
   const payload = toHookInput(tool, args, dir || process.cwd())
   if (!payload) return
-  const answer = runGate("pre", { ...payload, session_id: await session() })
+  const answer = await runGate("pre", { ...payload, session_id: await session() })
   const decision = answer?.hookSpecificOutput
   if (decision?.permissionDecision === "deny") throw new Error(String(decision.permissionDecisionReason ?? "blocked"))
   if (answer?.systemMessage) console.error(answer.systemMessage)
 }
 
-async function after(session, tool, args, response, dir) {
+async function after(session, tool, args, response, dir, failed) {
   const payload = toHookInput(tool, args, dir || process.cwd())
-  if (payload) runGate("post", { ...payload, session_id: await session(), tool_response: response })
+  if (!payload) return
+  await runGate("post", {
+    ...payload,
+    session_id: await session(),
+    tool_response: response,
+    hook_event_name: failed ? "PostToolUseFailure" : "PostToolUse",
+  })
 }
 
 // A child session's PR counts as its parent's, as on the other harnesses.
@@ -96,7 +107,7 @@ export default {
       before(session(event?.sessionID), event?.tool, event?.input, dir))
     await ctx.tool.hook("execute.after", (event) => {
       const { input, ...response } = event ?? {}
-      return after(session(event?.sessionID), event?.tool, input, response, dir)
+      return after(session(event?.sessionID), event?.tool, input, response, dir, event?.status === "error")
     })
   },
 }

@@ -66,12 +66,15 @@ countable events on every harness. It blocks a second open PR of the same
 session in a repo, unless the new body has a `Separate PR: <the owner's
 reason>` line. It blocks a merge at tier `single` or `council` unless the
 body's "Independent review" section names a reviewer and a reviewed commit
-that is the head or an ancestor of it, or the body has an
-`Owner waiver: <their words>` line. It does not judge the review itself, nor
+that is the PR's head or an ancestor of it, or the body has an
+`Owner waiver: <their words>` line. A table header, a placeholder and the
+unfilled PR template name no reviewer, and no other wording waives. It does not judge the review itself, nor
 whether later commits only fix its findings. It sees `gh pr create`,
 `gh pr merge` and the T3 Code tools, not the GitHub API, the website or a
-command inside a script file. When gh fails or the head is not checked out
-in a worktree of the repo, it allows the call and says so in one line. When
+command inside a script file. When gh fails, the head is not checked out in a
+worktree of the repo, a worktree holds commits that are not pushed, or the PR
+is in another repository than `origin`, it allows the call and says so in one
+line. Of a stack merge it checks only the named PR. When
 this script is reviewed, an honest
 session getting a wrong answer is a P1, and a way to evade it on purpose is
 a P3. Rate by what the repo at hand can run into: a wrong answer that needs
@@ -107,7 +110,8 @@ body, one row per reviewer and round:
 
 A P3 is fixed when it takes minutes, else dropped. No finding becomes a
 ticket unless the global Dev process rules allow it. The owner can waive a
-review ("merge without review"); write the waiver into the PR body.
+review; write their words into the PR body, on one line that starts with
+`Owner waiver:`.
 
 After the last round, commits that only fix its findings need no new
 review. Work added after it that is not such a fix does: run `tier.sh`
