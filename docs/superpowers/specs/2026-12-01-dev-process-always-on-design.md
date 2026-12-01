@@ -341,11 +341,23 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    the "larger work" reason also needs an estimate above one hour. A
    rejection answers with rule 1. Server-side covers every harness at once,
    and the board then shows why each ticket exists.
-2. **PR and merge gate, as a hook.** On PR creation: if this session already
-   has an open PR in the repo, block and point at it. On merge: refuse when
-   the tier is single or council and no review is recorded for the head, or
-   for an ancestor whose later commits the PR body lists as fixes. The
-   owner's waiver is written into the PR body.
+2. **PR and merge gate, as a hook. Shipped** as
+   `configs/claude/hooks/dev-process-gate.sh` for Claude Code, Codex, Cursor,
+   OpenCode, Antigravity and pi. On PR creation: if this session already
+   has an open PR in the repo, block and point at it, unless the new body
+   has a `Separate PR:` line with the owner's reason. On merge: refuse when
+   the tier is single or council and no review is recorded for the head or
+   an ancestor of it. The owner's waiver is written into the PR body.
+   Limits: it does not check that commits after the reviewed one only fix
+   findings. It sees `gh pr create`, `gh pr merge` and the T3 Code tools, not
+   the GitHub API, the website or a command inside a script file. It rates a
+   PR only when its head is checked out in a worktree of the repo, and it
+   allows with one warning line whatever it cannot find out. Antigravity
+   shows a hook no tool output, so there a new PR is recorded only when gh
+   finds one that is minutes old on the branch, and a warning goes only to
+   the hook's stderr. A subagent's PR counts for the main session on Claude
+   Code, Codex and OpenCode; on Antigravity it does not, on Cursor that is
+   not verified.
 3. **Repos opt in or out.** `"docs": "main"` where CI does not test docs and
    a push to `main` deploys nothing. `"merge": "ask"` where the owner wants to
    be asked. A repo whose own instructions still say "ask before merging"
