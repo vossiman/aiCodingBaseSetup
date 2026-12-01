@@ -157,6 +157,14 @@ change (commit a7b7b83).
 4. Merging is opt-out: a session merges its own PR when the review is settled
    and CI is green. A repo opts out.
 5. The overseer log is required only for delegated or unattended runs.
+6. Review rounds stop on severity, inside a budget of four. This replaces the
+   two-round cap of 2026-09-29 and was decided during the review of this
+   change (see "Where this differs").
+7. `tier.sh` assumes an honest session that sometimes takes the easy path.
+   It must never fail open by accident and never takes its settings from the
+   change it rates. Deliberate evasion is out of its scope and rates P3 in a
+   review; enforcement belongs to the merge hook of phase 2. The hardening
+   already built stays, and no more is added.
 
 ## 5. Phase 1: what this change does
 
@@ -194,8 +202,12 @@ above P3 is settled, later commits only fix its findings and CI is green.
   the estimate". The half sentence about the run's tickets is deleted.
 - One PR per run. Independent PRs only when the owner's plan asks for them
   in those words.
-- The review round cap limits reviews, not fixes: what the last round finds
-  and the session verifies is fixed on the branch.
+- Review rounds stop on severity, not on a count of two. Another round runs
+  while the last one had a verified P0 or P1. A round without one is the
+  last, and its findings are fixed on the branch without another review. The
+  budget is four rounds. When it runs out, or when a round has more than
+  half as many verified P0 and P1 findings as the round before, the session
+  stops and puts a split or a simpler design to the owner.
 - A nit is fixed when it takes minutes, else dropped. It is never ticketed.
 - Small work found in a run goes under a claim the run already holds, never
   into a new ticket made to be claimed.
@@ -265,14 +277,14 @@ Council rules, in `skills/review-by-harness/SKILL.md`:
    while a seat is still reading.
 3. No substitutes. When a seat cannot run, the review goes on with the other
    one and the PR body says "council incomplete".
-4. A council is one round. A second round only under the existing rule (a
-   finding that changes the design), with one seat. Never a third.
+4. A council is one round. Later rounds use one seat, the one with the most
+   verified P0 and P1 findings.
 
 The gate is the same at every tier: merge when every finding above P3 is
 fixed or declined with one line of reason. The PR body records it, one row
 per reviewer and round (round, reviewer, head, P0/P1, P2, P3, open). That
-table is the score. Commits after the reviewed head that only fix its findings need
-no new review; other work added after it does.
+table is the score. After the last round, commits that only fix its findings need no
+new review; other work added after it does.
 
 Two tooling fixes for the 26 failed launches:
 
@@ -287,6 +299,10 @@ Two tooling fixes for the 26 failed launches:
   line are dropped; the gate is "no open finding above P3".
 - `tier.sh` works on a git range, not a PR number, so a session can run it
   before the PR exists.
+- The round rule changed. The draft kept the cap of two rounds. On this
+  change's own review, round 1 had 6 P1s (Astra) and 2 (Neon), and round 2
+  still had 5 (Astra), most of them in text round 1 had read. A cap of two
+  would have merged the fixes for those five unread.
 - The check that a filed ticket carries a reason is not in wrap-up's
   `check.sh`, which has no board access. It moves to the kanban server in
   phase 2.

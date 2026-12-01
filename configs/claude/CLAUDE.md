@@ -189,11 +189,11 @@ size:
    and renames that come up along the way ride along; they never get their
    own PR or ticket. Where `tier.sh` prints `docs: main` and `docs-only: yes`
    at tier `none`, the change goes straight to `main`.
-4. **Review once, before merge, on the finished head**, at the tier that
+4. **Review before merge, on the finished head**, at the tier that
    `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, single or
    council. Fetch first, and add `--base origin/<branch>` when the PR targets
-   another branch than the default. No review after merge unless the owner
-   asks.
+   another branch than the default. That skill says when another round runs.
+   No review after merge unless the owner asks.
 5. **Done means merged.** Merge your own PR once every finding above P3 is
    fixed or declined with a reason and CI is green. When `tier.sh` prints
    `merge: ask`, or the repo's own instructions on the target branch say to

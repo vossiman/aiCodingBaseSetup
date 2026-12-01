@@ -49,6 +49,16 @@ covers the settings file only: a repo whose instructions on the target
 branch say "ask before merging" is still asked, also by the PR that removes
 that line.
 
+What the script holds up against (owner decision, 2026-12-01): an honest
+session that sometimes takes the easy path. It must never print `none` or
+`merge: auto` by accident, so a failing git, a mistyped setting and a wrong
+base block or rate up. It never takes its settings from the change it rates.
+It does not try to stop a session that sets out to evade it: such a session
+can simply not run it, and enforcement belongs to the merge hook, which runs
+outside the session's control. When this script is reviewed, an honest
+session getting a wrong answer is a P1, and a way to evade it on purpose is
+a P3.
+
 The cuts come from the first review rounds of November 2026. In the 30 PRs
 under 50 lines that the spec's tables cover, none had a P1; one older
 `gpt-6.1-sol` review outside them did. P1s start at about 200 lines, and
@@ -67,8 +77,8 @@ Council rules:
    still reading.
 3. No substitutes. When a seat cannot run, go on with the other one and
    write "council incomplete" and the reason into the PR body.
-4. A council is one round. A second round follows the rule under "How many
-   rounds" and uses one seat.
+4. A council is one round. Later rounds follow "How many rounds" and use
+   one seat.
 
 The gate is the same at every tier: merge when every finding above P3 (P0,
 P1 and P2) is fixed or declined with one line of reason. Record it in the PR
@@ -81,8 +91,8 @@ A P3 is fixed when it takes minutes, else dropped. No finding becomes a
 ticket unless the global Dev process rules allow it. The owner can waive a
 review ("merge without review"); write the waiver into the PR body.
 
-Commits after the reviewed head that only fix its findings need no new
-review. Work added after the review that is not such a fix does:
+After the last round, commits that only fix its findings need no new
+review. Work added after it that is not such a fix does:
 `tier.sh --since <reviewed head>` prints its tier.
 
 ## Running it
@@ -228,21 +238,29 @@ finding with its disposition.
 
 ## How many rounds
 
-At most two, and usually one (owner rule, 2026-09-29):
+Rounds stop on severity, inside a budget (owner rule, 2026-12-01; it replaces
+the two-round cap of 2026-09-29):
 
-1. **Round 1 always runs.** Verify and fix what holds up.
-2. **Round 2 only if round 1 found something that changes the design**: a
-   P0, or a P1 that alters an interface, a data format, a lock or ownership
-   model, or the rollout. Bugs with a local fix do not qualify.
-3. **Never a third round.** The cap limits reviews, not fixes: what round 2
-   finds and you verify is fixed on the branch, without another review. Only
-   a question about the design goes to the user. A run that ends its rounds
-   with an open finding above P3 is not approved.
+1. **Round 1 always runs**, at the tier `tier.sh` prints. Verify and fix
+   what holds up.
+2. **Another round runs while the last one had a verified P0 or P1.** It
+   reads the fixed head with one reviewer; after a council that is the seat
+   with the most verified P0 and P1 findings. Verified means you reproduced
+   it or confirmed it in the code. A finding you decline with a reason does
+   not count.
+3. **A round without a verified P0 or P1 is the last.** Fix its P2 findings
+   on the branch; those fixes need no further review.
+4. **The budget is four rounds, and a flat count ends it early.** Stop and
+   put the change to the owner, with a proposal to split or simplify it,
+   when the fourth round still has a verified P0 or P1, or when a round has
+   more than half as many of them as the round before. The owner may say go
+   on. A budget that ran out is not an approval.
 
-The same cap applies to a design spec reviewed outside a PR. Evidence: a spec
-reviewed ten times on 2026-09-29 changed its design only in rounds 1 and 2;
-rounds 3 to 10 found details that the plan and its tests settle anyway, and
-each fix invited the next round.
+The same rule applies to a design spec reviewed outside a PR. Evidence for
+the budget: a spec reviewed ten times on 2026-09-29 changed its design only
+in rounds 1 and 2, and one PR was re-checked twelve times in November 2026.
+Evidence against a cap of two: on aiCodingBaseSetup #317 the second round
+still found five P1s, most of them in text the first round had read.
 
 ## Cleaning up
 
