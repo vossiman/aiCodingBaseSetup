@@ -1057,6 +1057,44 @@ X"
   denied
 }
 
+# The process-signal check drops heredoc bodies that no shell reads. The
+# credential scans do not: any shell word on the line keeps the body in scope.
+@test "a shell word anywhere keeps heredoc bodies in the credential scans" {
+  bash_hook "python3 - <<'X'
+print('\$GH_TOKEN')
+X
+bash run.sh"
+  denied
+  bash_hook "python3 - <<'X'
+open('$HOME/.aicodingsetup/.secrets.env')
+X
+bash run.sh"
+  denied
+  bash_hook "cat <<'X' | bash; true
+echo \$GH_TOKEN
+X"
+  denied
+  bash_hook "{ bash; } <<'X'
+cat $HOME/.aicodingsetup/.secrets.env
+X"
+  denied
+}
+
+@test "text that only looks like a heredoc does not hide what follows" {
+  bash_hook "echo \$((1<<BITS))
+cat $HOME/.aicodingsetup/.secrets.env"
+  denied
+  bash_hook "cat <<'END-X'
+text
+END-X
+cat $HOME/.aicodingsetup/.secrets.env"
+  denied
+  bash_hook "cat <<'END-X' > notes.md
+see $HOME/.aicodingsetup/.secrets.env
+END-X"
+  allowed
+}
+
 @test "single quotes buy nothing when the head is an interpreter" {
   bash_hook "sh -c 'echo \$GH_TOKEN'"
   denied

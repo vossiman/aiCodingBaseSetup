@@ -262,6 +262,80 @@ expect_allowed() {
   expect_denied "$(printf 'cat <<EOF > notes.md\n$(kill 1)\nEOF')"
 }
 
+# AICODINGBASESETUP-142: a python heredoc that rewrote Markdown, followed by
+# `bash tests/bats/run.sh`, was denied. Its text "`x` skill" read as the
+# procps command skill after a command substitution.
+@test "a heredoc body that no shell reads is data, whatever runs after it" {
+  local body
+  body=$'x = """\n`dev-process-lite` skill unless the repo has one\nkill 123\nit\'s done\n"""'
+  expect_allowed \
+    $'python3 - <<\'EOF\'\n'"$body"$'\nEOF\nbash tests/bats/run.sh x 2>&1 | grep -v "^ok" | head -20; git diff --stat' \
+    $'cd /tmp && python3 - <<\'EOF\' 2>&1 | head -5\n'"$body"$'\nEOF\nbash x.sh' \
+    $'python3 <<\'END-X\'\n'"$body"$'\nEND-X\nif true; then bash x.sh; fi' \
+    $'node - <<\'EOF\'\n'"$body"$'\nEOF\nsh x.sh' \
+    $'git commit -F - <<\'EOF\'\nkill the process tree\nEOF\nbash x.sh' \
+    $'git commit -m "$(cat <<\'EOF\'\nkill the process tree\nEOF\n)" && bash x.sh' \
+    $'gh pr create --title "a b" --body "$(cat <<\'EOF\'\nthe `x` skill\nkill it\nEOF\n)"; bash x.sh'
+}
+
+@test "a heredoc body that a shell can read is still scanned" {
+  local py=$'python3 - <<\'EOF\'\n`x` skill\nit\'s fine\nEOF\n'
+  expect_denied \
+    $'bash <<EOF\nkill 1\nEOF' \
+    $'cat <<EOF | bash\nkill 1\nEOF' \
+    $'cat <<EOF | bash; true\nkill 1\nEOF' \
+    $'cat <<\'EOF\' | sudo bash -s -- a\nkill 1\nEOF' \
+    $'cat <<EOF |\nkill 1\nEOF\nbash' \
+    $'bash -s <<EOF\nkill 1\nEOF' \
+    $'{ bash; } <<\'EOF\'\nkill 1\nEOF' \
+    $'(bash) <<\'EOF\'\nkill 1\nEOF' \
+    $'eval "$(cat <<EOF\nkill 1\nEOF\n)"' \
+    $'bash -c "$(cat <<\'EOF\'\nkill 1\nEOF\n)"' \
+    $'bash <(cat <<\'EOF\'\nkill 1\nEOF\n)' \
+    $'source /dev/stdin <<\'EOF\'\nkill 1\nEOF' \
+    $'. /dev/stdin <<\'EOF\'\nkill 1\nEOF' \
+    $'while read -r l; do eval "$l"; done <<\'EOF\'\nkill 1\nEOF' \
+    $'cat > x.sh <<\'EOF\'\nkill 1\nEOF\nbash x.sh' \
+    $'python3 - <<\'EOF\' | bash\nkill 1\nEOF' \
+    $'{\npython3 - <<\'EOF\'\nkill 1\nEOF\n} | bash' \
+    $'eval "$(python3 - <<\'EOF\'\nkill 1\nEOF\n)"' \
+    $'python3 - <<\'EOF\' > x.sh\nkill 1\nEOF\nbash x.sh' \
+    $'python3 run.py bash <<\'EOF\'\nkill 1\nEOF\nbash x.sh' \
+    $'python3 - <<EOF\n$(kill 1)\nEOF\nbash x.sh' \
+    $'git commit -m "$(cat <<\'EOF\'\nkill 1\nEOF\n)" | bash' \
+    $'python3 - <<\'A\'; bash <<\'B\'\nx\nA\nkill 1\nB' \
+    "${py}kill 1" \
+    "${py}pkill node" \
+    "${py}bash -c 'kill 1'" \
+    "${py}"$'bash <<\'X\'\nkill 1\nX'
+}
+
+@test "heredoc text and shifts do not hide a later kill" {
+  expect_denied \
+    $'bash <<\'X\'\necho it\'s\nX\nkill 1' \
+    $'cat <<\'END-X\'\ntext\nEND-X\nkill 1' \
+    $'echo $((1<<BITS))\nkill 1' \
+    $'bash <<\'X\'\ncat <<\'Y\'\na ` b\nY\nx=`kill 1`\nX'
+}
+
+@test "words after a backtick substitution are arguments of the same command" {
+  expect_allowed \
+    'echo `date` kill' \
+    'git add `ls` skill'
+  # With empty output the next word is the command, so that still counts.
+  expect_denied \
+    '`true` kill 1' \
+    '`true`kill 1' \
+    'x=`true` kill 1' \
+    'echo `kill 1`' \
+    'echo `date`; kill 1' \
+    'ls `pwd` | xargs kill' \
+    'echo `echo \`kill 1\``' \
+    'echo "`echo \`kill 1\``"' \
+    'timeout `echo 5` kill 1' \
+    'docker exec `docker ps -q` kill 1'
+}
+
 @test "read-only service and process queries stay allowed" {
   expect_allowed \
     'systemctl status foo' \
