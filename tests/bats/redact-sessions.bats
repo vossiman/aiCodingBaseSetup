@@ -904,3 +904,29 @@ PYEOF
   "$RS" --sweep
   [ "$(stat -c '%Y' "$f")" = "$before" ]
 }
+
+@test "sweep: a full rescan that is cut off goes on from where it stopped" {
+  local d="$HOME/.claude/projects/-p" i
+  for i in 1 2 3 4 5 6; do printf '{"text":"clean %s"}\n' "$i" > "$d/s$i.jsonl"; old "$d/s$i.jsonl"; done
+  "$RS" --sweep
+  # An old file that now holds a value, behind the stamp, reached last.
+  printf '{"text":"%s"}\n' "$V1" > "$d/s6.jsonl"; old "$d/s6.jsonl"
+  echo stale > "$(ls "$STATE"/rules.fp.* | head -1)"
+  cp "$STATE/stamp" "$TMPDIR/ref"; touch -r "$STATE/stamp" "$TMPDIR/ref"
+  # Cut off: the process dies inside the rewrite of the dirty file.
+  printf '#!/bin/bash\nkill -9 "$PPID"\n' > "$HOME/die"; chmod +x "$HOME/die"
+  run env REDACT_SESSIONS_RACE_HOOK="$HOME/die" "$RS" --sweep
+  [ "$status" -ne 0 ]
+  [ "$(stat -c '%Y' "$STATE/stamp")" = "$(stat -c '%Y' "$TMPDIR/ref")" ]
+  [ "$(wc -l < "$(ls "$STATE"/rescan.*)")" -eq 6 ]
+  # A file changed since it was handled is looked at again.
+  printf '{"text":"%s"}\n' "$V2" >> "$d/s1.jsonl"; old "$d/s1.jsonl"
+  "$RS" --sweep
+  tail -n 1 "$STATE/log" | grep -q 'inspected=2 done=2 deferred=0 resumed=4'
+  if grep -rqF -e "$V1" -e "$V2" "$d"; then false; fi
+  run ls "$STATE"/rescan.*
+  [ "$status" -ne 0 ]
+  local before; before="$(grep -c 'full rescan' "$STATE/log")"
+  "$RS" --sweep
+  [ "$(grep -c 'full rescan' "$STATE/log")" -eq "$before" ]
+}
