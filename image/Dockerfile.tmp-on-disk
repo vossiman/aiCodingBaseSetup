@@ -5,6 +5,9 @@ ARG BASE
 FROM ${BASE}
 COPY --chmod=0755 tmp-on-disk.sh /usr/local/share/aicoding/tmp-on-disk.sh
 RUN sudo -n bash /usr/local/share/aicoding/tmp-on-disk.sh
+# docker-init.sh also starts the updater and T3 at every container start.
+COPY --chmod=0755 container-start.sh container-start-install.sh /usr/local/share/aicoding/
+RUN sudo -n bash /usr/local/share/aicoding/container-start-install.sh
 # The docker-in-docker feature downloads with wget as root while HOME is
 # /home/codespace, leaving a root-owned ~/.wget-hsts behind.
 RUN sudo -n rm -f /home/codespace/.wget-hsts
