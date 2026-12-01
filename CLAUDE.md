@@ -1,8 +1,9 @@
 # aiCodingBaseSetup
 
 Devbox blueprint: machine provisioning (`install.sh`, `lib/`) plus the configs
-it deploys (`configs/`). Integrate via PR by convention; ask before merging;
-delete merged branches. Note `main` carries no branch protection and no
+it deploys (`configs/`). Integrate via PR by convention; merge as the global
+Dev process rules say (owner decision 2026-12-01: this repo no longer asks
+first); delete merged branches. Note `main` carries no branch protection and no
 ruleset (verified 2026-08-31): nothing enforces this, so it holds only as
 long as people and agents follow it.
 
