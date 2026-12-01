@@ -183,7 +183,7 @@ cd "$REPO_DIR"
 # the same repository: plain gh would honour GH_REPO or a set-default that
 # points elsewhere. Same resolution as cleanup.sh.
 GH_REPO_ID=${REVIEW_GH_REPO:-$(git remote get-url origin 2>/dev/null \
-    | sed -nE 's#^(https://|ssh://)?(git@)?(ssh\.)?github\.com(:443)?[:/]([^/]+/[^/]+)$#\5#p' \
+    | sed -nE 's#^(https://|ssh://)?(git@)?(ssh\.)?github\.com(:443)?[:/]([^/]+/[^/]+)/?$#\5#p' \
     | sed 's/\.git$//')}
 # Host-qualified, so gh's default host cannot stand in for github.com.
 case "$GH_REPO_ID" in ""|*/*/*) ;; *) GH_REPO_ID="github.com/$GH_REPO_ID" ;; esac
