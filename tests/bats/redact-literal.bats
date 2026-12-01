@@ -222,3 +222,24 @@ EOF
   [ "$a" -eq "$b" ]
   redact_literal_rules pairs "$SECRETS" | grep -q ' \[REDACTED:A_KEY,B_KEY\]$'
 }
+
+@test "HTML-escaped and doubly JSON-escaped forms are covered, transcript mode is unchanged" {
+  local v='p&ss<wo>rd"x\y'
+  printf 'GH_TOKEN=%s\n' "$v" > "$SECRETS"
+  python3 - "$v" > "$TMPDIR/forms" <<'EOF'
+import json, sys
+v = sys.argv[1]
+html = lambda t: t.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+esc = lambda t: json.dumps(t)[1:-1]
+for f in (v, esc(v), esc(esc(v)), html(esc(v)), esc(html(esc(v))), html(esc(esc(v)))):
+    print(f)
+EOF
+  [ "$(sort -u "$TMPDIR/forms" | wc -l)" -eq 6 ]
+  redact_literal_rules sessions "$SECRETS" > "$TMPDIR/rules"
+  [ "$(sed -E -f "$TMPDIR/rules" "$TMPDIR/forms" | sort -u)" = "[REDACTED:GH_TOKEN]" ]
+  local f
+  while IFS= read -r f; do
+    redact_literal_rules pairs "$SECRETS" | grep -c "^$(printf '%s' "$f" | od -An -v -tx1 | tr -d ' \n') " >/dev/null
+  done < "$TMPDIR/forms"
+  [ "$(redact_literal_rules transcript "$SECRETS" | wc -l)" -eq 2 ]
+}

@@ -189,8 +189,8 @@
     },
     "managed_config_malformed": {
       "kind": "action",
-      "meaning": "A managed config file is not valid JSON or TOML, so sync leaves it untouched and cannot apply the blueprint's settings to it.",
-      "fix": "Fix the file's syntax, or delete it so the next sync writes a fresh copy, then run `aicoding-sync`."
+      "meaning": "A managed config file is not valid JSON or TOML, or (Antigravity's hooks.json) holds a hook entry of a shape that makes the tool drop the whole file, so sync leaves it untouched and cannot apply the blueprint's settings to it.",
+      "fix": "Fix the file's syntax or its own hook entries, or delete it so the next sync writes a fresh copy, then run `aicoding-sync`."
     },
     "managed_install_failed": {
       "kind": "action",

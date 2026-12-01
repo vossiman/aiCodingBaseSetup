@@ -8,7 +8,8 @@
 #
 # Modes:
 #   transcript  s/V/[REDACTED]/g plus the JSON-escaped variant of V.
-#   sessions    s/V/[REDACTED:KEY]/g plus JSON-escaped, plus the base64 runs
+#   sessions    s/V/[REDACTED:KEY]/g plus JSON-escaped (once and twice, with
+#               and without \u0026 style HTML escapes), plus the base64 runs
 #               fully determined by V at each of the three byte alignments,
 #               in both the standard and the URL-safe alphabet.
 #   pairs       the sessions rule set, but one "HEX(PATTERN) MARKER" line
@@ -28,6 +29,15 @@ redact_literal_json_escape() {
   local v="$1"
   v="${v//\\/\\\\}"
   v="${v//\"/\\\"}"
+  printf '%s' "$v"
+}
+
+# The form encoders that protect HTML (Go's default) write inside JSON.
+redact_literal_html_escape() {
+  local v="$1" b='\'
+  v="${v//&/"${b}u0026"}"
+  v="${v//</"${b}u003c"}"
+  v="${v//>/"${b}u003e"}"
   printf '%s' "$v"
 }
 
@@ -89,7 +99,7 @@ _redact_literal_rule() {
 # the caller reports each name.
 redact_literal_rules() {
   local mode="$1" f="${2:-$HOME/.aicodingsetup/.secrets.env}"
-  local line key val marker jval out='' keys=0 expected=0 k core rule i
+  local line key val marker jval jjval hval form out='' keys=0 expected=0 k core rule i
   local -a vals=() names=()
   case "$mode" in transcript|sessions|pairs) ;; *) return 1 ;; esac
   [ -e "$f" ] || return 0
@@ -141,6 +151,14 @@ redact_literal_rules() {
     _add "$val" "${names[$i]}"
     jval="$(redact_literal_json_escape "$val")"
     [ "$jval" != "$val" ] && _add "$jval" "${names[$i]}"
+    if [ "$mode" != transcript ]; then
+      # JSON inside a JSON string, and both again with HTML characters escaped.
+      hval="$(redact_literal_html_escape "$jval")"
+      jjval="$(redact_literal_json_escape "$jval")"
+      for form in "$jjval" "$hval" "$(redact_literal_json_escape "$hval")" "$(redact_literal_html_escape "$jjval")"; do
+        [ "$form" != "$val" ] && [ "$form" != "$jval" ] && _add "$form" "${names[$i]}"
+      done
+    fi
     if [ "$mode" != transcript ] && [ "$(LC_ALL=C; printf '%d' "${#val}")" -ge 12 ]; then
       for k in 0 1 2; do
         core="$(redact_literal_b64_core "$val" "$k")"
