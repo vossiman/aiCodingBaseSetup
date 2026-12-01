@@ -123,8 +123,9 @@ fi
 if [ -z "${AICODINGSETUP_SKIP_NETWORK:-}" ] \
     && [ -f "$t3_envs/${DEVPOD_WORKSPACE_ID:-.none}/aicoding/enabled" ] \
     && command -v t3-start >/dev/null 2>&1; then
-  mkdir -p "$HOME/.cache/aicoding"
-  nohup setsid t3-start --boot </dev/null >>"$HOME/.cache/aicoding/t3-boot.log" 2>&1 &
+  t3_log="$HOME/.cache/aicoding/t3-boot.log"
+  { mkdir -p "${t3_log%/*}" && : >>"$t3_log"; } 2>/dev/null || t3_log=/dev/null
+  nohup setsid t3-start --boot </dev/null >>"$t3_log" 2>&1 &
   echo "INFO: T3 Code boot start dispatched in background"
 fi
 

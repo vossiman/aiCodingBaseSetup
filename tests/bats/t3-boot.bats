@@ -94,6 +94,31 @@ STUB
   if t3_is_running; then false; fi
 }
 
+@test "an unusable log never skips the start, from the updater or from on-start" {
+  t3_fake_setup; : > "$(S)/enabled"
+  enroll
+  printf '#!/bin/sh\necho "$@" >> "$HOME/started"\n' > "$RELEASE/bin/t3-start"
+  mkdir -p "$TMP/onlyt3" && cp "$RELEASE/bin/t3-start" "$TMP/onlyt3/"
+  local n=0 bad
+  for bad in directory parent; do
+    rm -rf "$HOME/.cache"
+    if [ "$bad" = directory ]; then mkdir -p "$LOG"; else : > "$HOME/.cache"; fi
+    sync_boot
+    n=$((n + 1)); t3_wait_for 10 "[ \"\$(wc -l < '$HOME/started')\" = $n ]"
+    (cd "$TMP/work" && AICODINGSETUP_SKIP_NETWORK='' _NVS_STRIPPED=1 PATH="$TMP/onlyt3:/usr/bin:/bin" bash "$RELEASE/on-start.sh")
+    n=$((n + 1)); t3_wait_for 10 "[ \"\$(wc -l < '$HOME/started')\" = $n ]"
+  done
+}
+
+@test "boot: --dir is refused, not dropped" {
+  t3_fake_setup; : > "$(S)/enabled"
+  run "$B/t3-start" --boot --dir "$TMP/work"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"--boot takes no --dir"* ]]
+  [ ! -e "$(S)/serve-dir" ]
+  if t3_is_running; then false; fi
+}
+
 @test "a t3 stopped with t3-stop stays stopped across updater passes and boots" {
   t3_fake_setup
   "$B/t3-start"; "$B/t3-stop"

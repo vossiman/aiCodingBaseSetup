@@ -1049,7 +1049,8 @@ _sync_t3_boot() {
   local root log="$HOME/.cache/aicoding/t3-boot.log"
   root=$(readlink -e -- "${AICODING_DATA_DIR:-$HOME/.local/share/aicoding}/current/aicoding" 2>/dev/null) || return 0
   [ "$root" = "$(readlink -e -- "$AICODING_BLUEPRINT_CLONE" 2>/dev/null)" ] || return 0
-  [ -x "$root/bin/t3-start" ] && mkdir -p "${log%/*}" || return 0
+  [ -x "$root/bin/t3-start" ] || return 0
+  { mkdir -p "${log%/*}" && : >>"$log"; } 2>/dev/null || log=/dev/null
   # Detached, without this pass's locks, variables or working directory: the
   # t3 server and every agent under it would inherit them.
   (

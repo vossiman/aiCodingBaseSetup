@@ -237,7 +237,11 @@ t3_cmd_start() {
       *) t3_die "usage: t3-start [--dir PATH]" ;;
     esac
   done
-  if [ "$boot" = 1 ]; then t3_boot_start; return; fi
+  if [ "$boot" = 1 ]; then
+    [ -z "$dir" ] || t3_die "--boot takes no --dir; run t3-start --dir PATH once, it is remembered"
+    t3_boot_start
+    return
+  fi
   t3_entry
   t3_set_up || t3_die "not set up; run t3-setup (new) or t3-adopt (existing state)"
   [ -n "$(t3_selected_version)" ] || t3_die "no version.json; run t3-setup or t3-adopt"
