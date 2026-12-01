@@ -49,6 +49,11 @@ piped() {
     [[ "$output" != *"Transcript redaction"* ]]
     [ ! -e "$HOME/hook-runs" ]
   done
+  [ "$(grep -cE '^[0-9-]+T[0-9:]+Z WARN: .*no verified runtime enrolled' "$HOME/.cache/aicoding/t3-boot.log")" -eq 3 ]
+  # an unwritable log never fails the start
+  rm -rf "$HOME/.cache"; : > "$HOME/.cache"
+  piped unset
+  [ "$status" -eq 0 ]
 }
 
 @test "legacy piped hook delegates to the enrolled release, whatever the marker" {

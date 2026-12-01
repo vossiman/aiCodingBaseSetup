@@ -92,6 +92,7 @@ DEVCONTAINER="$BLUEPRINT_ROOT/devcontainer.json"
   run env HOME="$scratch" AICODING_DATA_DIR="$scratch/data" bash -c "$command"
   [ "$status" -eq 0 ]
   [[ "$output" == *"not enrolled"* ]]
+  grep -q 'not enrolled' "$scratch/.cache/aicoding/t3-boot.log"
   mkdir -p "$scratch/data/versions/aicoding/fixture" "$scratch/data/current"
   printf 'printf "%%s\\n" "$0" > "$HOME/startup-path"\n' \
     > "$scratch/data/versions/aicoding/fixture/on-start.sh"

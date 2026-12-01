@@ -1038,6 +1038,34 @@ _sync_refresh_and_reexec() {
   return 0
 }
 
+# T3 Code after a late enrollment: a start hook that ran before any runtime was
+# active (legacy curl hook plus install.sh, whose first updater pass enrolls in
+# the background) started nothing, and nothing else would until the next
+# container start. t3-start --boot does nothing unless T3 is enabled, set up and
+# not running. Only the active release is run.
+_sync_t3_boot() {
+  [ -z "${AICODINGSETUP_SKIP_NETWORK:-}" ] || return 0
+  [ -f "${T3_ENVS_ROOT:-$HOME/.t3-envs}/${DEVPOD_WORKSPACE_ID:-.none}/aicoding/enabled" ] || return 0
+  local root log="$HOME/.cache/aicoding/t3-boot.log"
+  root=$(readlink -e -- "${AICODING_DATA_DIR:-$HOME/.local/share/aicoding}/current/aicoding" 2>/dev/null) || return 0
+  [ "$root" = "$(readlink -e -- "$AICODING_BLUEPRINT_CLONE" 2>/dev/null)" ] || return 0
+  [ -x "$root/bin/t3-start" ] && mkdir -p "${log%/*}" || return 0
+  # Detached, without this pass's locks, variables or working directory: the
+  # t3 server and every agent under it would inherit them.
+  (
+    for fd in /proc/"$BASHPID"/fd/*; do
+      fd=${fd##*/}
+      [ "$fd" -gt 2 ] 2>/dev/null && [ "$fd" != 255 ] && eval "exec $fd>&-" 2>/dev/null
+    done
+    for var in "${!AICODING@}"; do
+      case "$var" in AICODING_DATA_DIR|AICODING_STATE_DIR) ;; *) unset "$var" ;; esac
+    done
+    unset _SYNC_REFRESHED _NVS_STRIPPED _AICODINGSETUP_NVS_STRIPPED T3_AICODING_OWNER
+    cd "$HOME" || exit
+    exec nohup setsid "$root/bin/t3-start" --boot </dev/null >>"$log" 2>&1
+  ) &
+}
+
 # Additive system packages (fixed apt list, tmux pin, frogmouth, go, uv).
 # Container profile only: hosts never ran install-time system provisioning.
 _sync_system_provision() {
@@ -1104,6 +1132,7 @@ aicoding_sync() {
 
   # 1. Plumbing — always correct now, but write nothing under --dry-run.
   [ "$mode" != dry-run ] && [ "$profile" != minimal-pi ] && _sync_plumbing
+  [ "$mode" = boot ] && _sync_t3_boot
 
   # 2. Update installed binaries first so dependent config can use the actual
   #    component outcome from this pass.
