@@ -265,6 +265,18 @@ worktree; directories, escaping links, dangling links and cycles are refused.
 Instruction injection uses atomic replacement, preserves existing modes,
 and restores the files after normal exit or handled HUP/INT/TERM signals.
 
+### In T3 Code
+
+`run.sh` starts the reviewer as a child process of your shell. T3 shows only
+the threads it started itself, so the reviewer never appears there, and a
+thread that goes idle while the review runs looks finished. When the T3 Code
+tools are present, start `run.sh` as a background command and pass its task
+ID to `t3_background_wait`, which keeps the thread in Working until the
+review ends. Never start the reviewer itself as a T3 child (`delegate_task`
+with the review as its task): T3 has no read-only mode for children, so such
+a review loses the read-only tools, the throwaway worktree and the
+`Reviewed:` line. Outside T3 nothing changes.
+
 ## Your job when it finishes
 
 The script prints three things, and they are not equally trustworthy:
