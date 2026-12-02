@@ -89,8 +89,8 @@ opened() {
 
 # the PR of the current branch: pr_body <body> [head]
 pr_body() {
-  jq -nc --arg b "$1" --arg h "${2:-$(git rev-parse HEAD)}" --arg u "$URL/7" \
-    '{url:$u,state:"OPEN",body:$b,baseRefName:"main",headRefName:"feat",headRefOid:$h}' \
+  jq -nc --arg b "$1" --arg h "${2:-$(git rev-parse HEAD)}" --arg u "$URL/7" --arg o "$(git rev-parse origin/main)" \
+    '{url:$u,state:"OPEN",body:$b,baseRefName:"main",baseRefOid:$o,headRefName:"feat",headRefOid:$h}' \
     | tee "$GH_STUB/current.json" > "$GH_STUB/7.json"
 }
 review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' "$1"; }
@@ -217,17 +217,57 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   [ ! -e "$GH_STUB/calls" ]
 }
 
+@test "create: creates of which only one runs are one, creates that both run are two" {
+  local c
+  for c in 'if test -f body.md; then gh pr create -F body.md; else gh pr create --fill; fi' \
+      'gh pr create -t a -b y || gh pr create -t a -b y --base main' \
+      $'case "$x" in\n  a) gh pr create -t a -b y ;;\n  *) gh pr create --fill ;;\nesac'; do
+    pre "$c"; silent || { echo "not silent: $c: $output"; false; }
+  done
+  for c in 'gh pr create -t a -b y; gh pr create -t b -b y' $'gh pr create -t a -b y\ngh pr create -t b -b y' \
+      'if true; then echo; fi; gh pr create -t a -b y && gh pr create -t b -b y'; do
+    pre "$c"; denied || { echo "not denied: $c"; false; }
+  done
+}
+
 @test "create: an omitted base is the default branch, so another base is no retry" {
   opened 6 feat
   jq '.baseRefName="release"' "$GH_STUB/6.json" > "$TMPDIR/x"; mv "$TMPDIR/x" "$GH_STUB/6.json"
   pre "gh pr create --head feat --fill"; denied
   pre "gh pr create --head feat --fill --base release"; silent
+  # Another fork's branch of the same name is a new PR.
+  pre "gh pr create --head fork:feat --fill --base release"; denied
   pre 'gh pr create --head "$(git branch --show-current)" -f -B release'; silent
   git config branch.feat.gh-merge-base release
   pre "gh pr create -f"; silent
   git config --unset branch.feat.gh-merge-base
   git symbolic-ref --delete refs/remotes/origin/HEAD
   pre "gh pr create -f"; warned "cannot tell the base"
+}
+
+@test "create: a body file that is not a regular file is unknown, and nothing hangs" {
+  opened 5 other
+  mkfifo "$TMPDIR/body.fifo"
+  jq -nc --arg c "gh pr create -t x -F $TMPDIR/body.fifo" --arg d "$REPO" \
+    '{session_id:"s1",cwd:$d,tool_name:"Bash",tool_input:{command:$c}}' > "$TMPDIR/in.json"
+  run --separate-stderr timeout 20 bash "$GATE" claude pre < "$TMPDIR/in.json"
+  denied
+  pre "gh pr create -t x -F $TMPDIR"; denied
+}
+
+@test "create: the body of --fill is unknown, so commit messages carry no 'Separate PR:'" {
+  opened 5 other
+  git commit -q --allow-empty -m $'x\n\nSeparate PR: owner said so'
+  pre "gh pr create --fill"; denied
+  pre "gh pr create --fill-first"; denied
+}
+
+@test "create: \$(git rev-parse --show-toplevel) is the top of the repo where it runs" {
+  opened 5 other
+  mkdir sub; echo 'Separate PR: owner said so' > body.md
+  local c='cd "$(git rev-parse --show-toplevel)" && gh pr create -t x -F body.md'
+  bash_call pre "$c" "$(jq -nc --arg d "$REPO/sub" '{cwd:$d}')"; silent
+  bash_call pre "cd $TMPDIR && $c"; warned "cannot tell which repository"
 }
 
 @test "create: a PR in another repository than origin is not judged here" {
@@ -318,6 +358,13 @@ $URL/9"
   [ ! -e "$STATE/claude-s1" ]
 }
 
+@test "record: a URL printed by another gh pr call is not taken for the new PR" {
+  jq -nc --arg u "$URL/5" '{url:$u,state:"OPEN",createdAt:"2020-01-01T00:00:00Z"}' > "$GH_STUB/current.json"
+  post "gh pr view --json url -q .url || gh pr create --fill" "$URL/5"
+  [ ! -e "$STATE/claude-s1" ]
+  grep -q '^pr view --json url,state,createdAt' "$GH_STUB/calls"
+}
+
 @test "record: calls that record at the same time lose nothing" {
   local n
   for n in $(seq 1 12); do
@@ -340,6 +387,7 @@ $URL/9"
 }
 
 @test "record: a PR created by a command that failed later is recorded" {
+  jq -nc --arg u "$URL/5" --arg t "$(date -u +%FT%TZ)" '{url:$u,state:"OPEN",createdAt:$t}' > "$GH_STUB/current.json"
   bash_call post "gh pr create -f && gh pr checks --watch" "$(jq -nc --arg u "$URL/5" \
     '{hook_event_name:"PostToolUseFailure",error:"Exit code 8\n\($u)\nsome checks failed"}')"
   [ "$(cat "$STATE/claude-s1")" = "$URL/5" ]
@@ -353,6 +401,8 @@ $URL/9"
   pre "gh pr merge --squash"; denied
   [[ "$(reason)" == *"tier single"*"no 'Independent review' section"*"Owner waiver:"* ]]
   pr_body "$(review 'Tier: single. Review to follow.')"
+  pre "gh pr merge 7"; denied; [[ "$(reason)" == *"says a review is pending"* ]]
+  pr_body "$(review 'Tier: single. Review: TBD.')"
   pre "gh pr merge 7"; denied; [[ "$(reason)" == *"names no reviewer"* ]]
   pr_body "$(review 'Codex gpt-6.2-sol, high: no findings.')"
   pre "gh pr merge $URL/7 -sd"; denied; [[ "$(reason)" == *"no reviewed commit"* ]]
@@ -398,6 +448,18 @@ head: $head")"
   pre "gh pr merge"; denied
   pr_body "$(printf '## Independent review\n\nto do\n\n## Notes\n\ncodex at %s\n' "$head")"
   pre "gh pr merge"; denied
+}
+
+@test "merge: a section that says a review is pending is blocked, whatever else it names" {
+  commit_lines src/a.py 50
+  local head body; head=$(git rev-parse HEAD)
+  for body in $'Reviewer: Codex\nNot yet reviewed\nHead: '"$head" \
+      $'Seat 1: Codex gpt-6.2-astra at '"$head"$', no findings.\nSeat 2: Antigravity neon, pending.' \
+      "Codex at $head. A second round is still to come." "Codex at $head; awaiting Antigravity." \
+      $'| | |\n|---|---|\n| Reviewer | pending |\n| Head | '"$head"' |'; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; denied && [[ "$(reason)" == *"says a review is pending"* ]] || { echo "$body: $output"; false; }
+  done
 }
 
 @test "merge: council needs a review too, none does not" {
@@ -488,7 +550,6 @@ head: $head")"
       $'round | reviewer | head\n--- | --- | ---\n1 | n/a | '"$head" \
       $'| round | reviewer | head |\n| 1 | TBD | '"$head"' |' \
       $'| reviewer | codex opus | head |\n|---|---|---|\n\nHead: '"$head" \
-      $'| | |\n|---|---|\n| Reviewer | pending |\n| Head | '"$head"' |' \
       "Reviewer: TBD (Codex), head $head" "Reviewed by: none, head $head" "Per reviewer and round: $head" \
       $'Head '"$head"$'\n\nGenerated with [Claude Code](https://claude.com/claude-code)' \
       "$(sed -n '/^## Independent review/,$p' "$BLUEPRINT_ROOT/.github/pull_request_template.md" | tail -n +2)
@@ -515,6 +576,24 @@ $head"; do
   done
   pr_body $'## Independent reviewers\n\nCodex at '"$(git rev-parse HEAD)"
   pre "gh pr merge"; denied
+}
+
+@test "merge: a local origin/<base> that is not the PR's base is not rated" {
+  commit_lines src/a.py 50
+  pr_body "x"
+  jq '.baseRefOid="0123456789012345678901234567890123456789"' "$GH_STUB/7.json" > "$TMPDIR/x"; mv "$TMPDIR/x" "$GH_STUB/7.json"
+  pre "gh pr merge 7"; warned "origin/main is behind; fetch and merge again"
+}
+
+@test "merge: editing the PR body and merging in one command is blocked" {
+  commit_lines src/a.py 50
+  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")"
+  local c
+  for c in 'gh pr edit 7 -F review.md && gh pr merge 7' 'gh pr edit 7 --body "x"; gh pr merge 7' \
+      'gh pr merge 7 && gh pr edit 7 --body-file=x'; do
+    pre "$c"; denied && [[ "$(reason)" == *"Edit the PR body in its own call, then merge"* ]] || { echo "$c: $output"; false; }
+  done
+  pre 'gh pr edit 7 --title x && gh pr merge 7'; silent
 }
 
 @test "merge: what cannot be rated is allowed with a warning" {
@@ -562,8 +641,8 @@ gh pr create -t x -F $TMPDIR/new.md && gh pr merge"; silent
   pre "gh pr create -t 'Owner waiver: in the title' -b y && echo 'Owner waiver: x' && gh pr merge"; denied
   pre 'gh pr create -t x -b "$SOMETHING_UNSET" && gh pr merge'; warned "cannot be read"
   pre 'make body | gh pr create -t x -F - && gh pr merge'; warned "cannot be read"
-  # With --fill the commit messages are the body.
-  pre "gh pr create --fill && gh pr merge"; denied
+  # gh builds the body of --fill itself, so it cannot be read here.
+  pre "gh pr create --fill && gh pr merge"; warned "cannot be read"
 }
 
 # --- robustness -------------------------------------------------------------------

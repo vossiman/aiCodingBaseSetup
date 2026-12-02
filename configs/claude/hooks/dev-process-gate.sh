@@ -15,8 +15,10 @@
 # A repo with docs/DEV_PROCESS.md runs its own process and is left alone.
 # Built for an honest session that sometimes takes the easy path, not against
 # evasion. Whatever it cannot find out (no gh, offline, head not checked out,
-# a PR of another repo than origin) is allowed with one warning line. Two tool
-# calls that create a PR at the same moment both pass.
+# a PR of another repo than origin) is allowed with one warning line; the one
+# exception is a new PR whose body it cannot read while this session already
+# has one open, which is denied. Two tool calls that create a PR at the same
+# moment both pass.
 set -u
 harness=${1:-claude} phase=${2:-pre}
 
@@ -39,7 +41,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 IFS= read -r -d '' gate <<'PY'
-import contextlib, datetime, json, os, re, subprocess, sys, time
+import contextlib, datetime, json, os, re, stat, subprocess, sys, time
 
 HARNESS, PHASE = sys.argv[1], sys.argv[2]
 HOME = os.path.expanduser("~")
@@ -210,7 +212,8 @@ VALUE_FLAGS = {
               {"A": "author-email", "b": "body", "F": "body-file", "R": "repo", "t": "subject",
                "h": "help"}),
 }
-RESERVED = {"{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "!", "time"}
+RESERVED = {"{", "}", "if", "then", "elif", "else", "fi", "case", "esac", "while", "until", "do", "done", "!",
+            "time"}
 ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
 
 
@@ -219,27 +222,29 @@ class Shell:
     are data, so a commit message that names a command is not a call.
 
     Text that is known only further on (a heredoc body follows its line) is a
-    box: a list that holds the text, UNKNOWN until it is read."""
+    box: a list that holds the text, UNKNOWN until it is read.
+
+    A call in an arm of if or case, or next to ||, may not run: it is marked
+    "maybe"."""
 
     def __init__(self, text, cwd):
-        self.s = re.sub(r"\$\(\s*git rev-parse --show-toplevel\s*\)", ".", text)
-        self.i, self.cwd, self.vars, self.calls = 0, cwd, {}, []
-        self.files, self.outputs = {}, []
+        self.s, self.i, self.cwd, self.vars, self.calls = text, 0, cwd, {}, []
+        self.files, self.outputs, self.maybe = {}, [], 0
 
     def peek(self, text):
         return self.s.startswith(text, self.i)
 
     def nested(self):
         """Run what is in the brackets, return what it prints."""
-        saved, self.outputs = (self.cwd, dict(self.vars), self.outputs), []
+        saved, self.outputs = (self.cwd, dict(self.vars), self.outputs, self.maybe), []
         self.parse(")")
         printed = self.outputs[0][0] if len(self.outputs) == 1 else UNKNOWN
-        self.cwd, self.vars, self.outputs = saved
+        self.cwd, self.vars, self.outputs, self.maybe = saved
         return printed.rstrip("\n")
 
     def inner(self, text):
         sub = Shell(text, self.cwd)
-        sub.vars, sub.files = dict(self.vars), self.files
+        sub.vars, sub.files, sub.maybe = dict(self.vars), self.files, self.maybe
         sub.parse()
         self.calls += sub.calls
 
@@ -320,7 +325,10 @@ class Shell:
         if path in self.files:
             return self.files[path]
         try:
-            with open(path or "", encoding="utf-8", errors="replace") as stream:
+            # A FIFO or a device would hang the hook or take its data.
+            if not stat.S_ISREG(os.stat(path or "").st_mode):
+                return [UNKNOWN]
+            with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), encoding="utf-8", errors="replace") as stream:
                 return [stream.read(1 << 20)]
         except OSError:
             return [UNKNOWN]
@@ -328,6 +336,7 @@ class Shell:
     def parse(self, until=None):
         words, word, target, pending = [], None, None, []
         quoted, redirects, piped = False, [], None
+        start, alternative = len(self.calls), False
 
         def end_word():
             nonlocal word, target
@@ -365,6 +374,11 @@ class Shell:
                 piped = None
             words, redirects = [], []
 
+        def end_list():
+            nonlocal start, alternative
+            self.maybe -= alternative
+            start, alternative = len(self.calls), False
+
         while self.i < len(self.s):
             c = self.s[self.i]
             if c == "'":
@@ -393,6 +407,7 @@ class Shell:
                 self.i += 2
             elif c == "\n":
                 end_command()
+                end_list()
                 self.i += 1
                 self.heredocs(pending)
                 pending.clear()
@@ -421,10 +436,20 @@ class Shell:
                 end_command()
                 self.i += 1
                 piped = self.outputs[-1] if self.outputs else None
-            elif c in ";&|":
+            elif self.peek("||"):
                 end_command()
-                self.i += 2 if self.peek("||") else 1
-                piped = None
+                for call in self.calls[start:]:
+                    call["maybe"] = True
+                self.maybe += not alternative
+                alternative = True
+                self.i += 2
+            elif self.peek("&&"):
+                end_command()
+                self.i += 2
+            elif c in ";&":
+                end_command()
+                end_list()
+                self.i += 1
             elif c == "(":
                 if word is None:
                     end_command()
@@ -435,15 +460,19 @@ class Shell:
                 end_command()
                 self.i += 1
                 if until:
+                    end_list()
                     return
             else:
                 word = (word or "") + c
                 self.i += 1
         end_command()
+        end_list()
 
     def command(self, words, stdin):
         """Run one command, return what it prints: a box, or None."""
         while words and words[0] in RESERVED:
+            self.maybe += words[0] in ("if", "case")
+            self.maybe -= words[0] in ("fi", "esac") and self.maybe > 0
             words = words[1:]
         local = {}
         while words and ASSIGN.fullmatch(words[0]):
@@ -477,6 +506,9 @@ class Shell:
             return self.content(words[1])
         elif name == "gh":
             self.gh(words[1:], local, stdin)
+        elif name == "git" and words[1:] == ["rev-parse", "--show-toplevel"]:
+            top = self.cwd and git(self.cwd, "rev-parse", "--show-toplevel")
+            return [top + "\n" if top else UNKNOWN]
         return None
 
     @staticmethod
@@ -520,7 +552,11 @@ class Shell:
             elif not arg.startswith("-"):
                 sub, rest = {"new": "create"}.get(arg, arg), rest[:n] + rest[n + 1:]
                 break
+        if sub is None:
+            return
         if sub not in VALUE_FLAGS:
+            self.calls.append({"kind": sub, "edits_body": sub == "edit" and any(
+                re.match(r"-[bF]|--body(-file)?(=|$)", arg) for arg in rest)})
             return
         flags, plain = self.flags(sub, rest)
         if "help" in flags or "dry-run" in flags or "disable-auto" in flags:
@@ -532,7 +568,7 @@ class Shell:
         elif "body" in flags:
             body = [flags["body"]]
         self.calls.append({"kind": sub, "cwd": self.cwd, "flags": flags, "body": body,
-                           "pr": plain[0] if plain else None, "repo": repo or None})
+                           "pr": plain[0] if plain else None, "repo": repo or None, "maybe": self.maybe > 0})
 
     @staticmethod
     def flags(sub, args):
@@ -709,7 +745,7 @@ def has_failed(response, text):
     return bool(re.search(r"(?m)^(?:Exit code:?|Process exited with code) [1-9]\d*\s*$", text))
 
 
-def look_up(creates, among=None):
+def look_up(creates):
     """The new PRs as gh knows them: open and minutes old."""
     found = []
     for call in creates:
@@ -719,8 +755,7 @@ def look_up(creates, among=None):
         pr, _ = pr_view(call["cwd"], branch_of(call) if explicit else None, call["repo"], "url,state,createdAt")
         try:
             born = datetime.datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00"))
-            if (pr["state"] == "OPEN" and time.time() - born.timestamp() < 600
-                    and (among is None or pr["url"] in among)):
+            if pr["state"] == "OPEN" and time.time() - born.timestamp() < 600:
                 found.append(pr["url"])
         except (TypeError, KeyError, ValueError, AttributeError):
             pass
@@ -745,19 +780,18 @@ def record(session, response, calls):
         text, refused = REFUSED.subn("", text)
         if refused and len(creates) == 1:
             return
-        failed = failed or refused
+        if len(calls) > 1:
+            # Another gh pr call may have printed the URL, or the create may not have run.
+            update(session, look_up(creates))
+            return
         # gh prints the new URL on a line of its own.
         lines = [line.strip() for line in re.split(r"\n|\\n", text)]
         found = list(dict.fromkeys(line for line in lines if PR_URL.fullmatch(line)))
-        others = list(dict.fromkeys(m.group() for m in PR_URL.finditer(text)))
-        if not found and len(others) == 1:
-            found = others
-        if len(found) > len(creates):
-            update(session, look_up(creates, found))
-            return
+        found = found or list(dict.fromkeys(m.group() for m in PR_URL.finditer(text)))
+        found = found if len(found) == 1 else []
     if not found and not failed:
         # agy shows a hook no output, and a pipe can swallow the URL.
-        found = look_up(creates[-1:])
+        found = look_up(creates)
     update(session, found)
 
 
@@ -776,11 +810,8 @@ def body_of(call):
     """The new PR's body. UNKNOWN stands where it cannot be told."""
     if call["body"] is not None:
         return call["body"][0]
-    if call["cwd"] and any(f in call["flags"] for f in ("fill", "f", "fill-verbose", "fill-first")):
-        base = base_of(call, branch_of(call))
-        text = base and git(call["cwd"], "log", "--format=%B", "origin/%s..HEAD" % base)
-        return UNKNOWN if text is None else text
-    return ""
+    fill = any(f in call["flags"] for f in ("fill", "f", "fill-verbose", "fill-first"))
+    return UNKNOWN if fill else ""
 
 
 def gate_create(call, session, pending):
@@ -795,7 +826,7 @@ def gate_create(call, session, pending):
         warnings.append("cannot tell which repository this PR is for, so a second open PR was not looked for.")
         return
     urls = [u for u in urls if slug(u.split("/pull/")[0]) == slug(target)]
-    twice = any(slug(target_repo(c)) == slug(target) for c in pending)
+    twice = not call.get("maybe") and any(not c.get("maybe") and slug(target_repo(c)) == slug(target) for c in pending)
     if not urls and not twice:
         return
     if away:
@@ -815,7 +846,8 @@ def gate_create(call, session, pending):
         if pr.get("state") != "OPEN":
             closed.append(url)
             continue
-        if branch and branch == pr.get("headRefName"):
+        # owner:branch may be another fork's branch of the same name.
+        if branch and branch == pr.get("headRefName") and ":" not in call["flags"].get("head", ""):
             # The same PR again: gh refuses it, T3 returns the branch's PR.
             base = base_of(call, branch)
             if base == pr.get("baseRefName") or (call.get("t3") and not call["flags"].get("base")):
@@ -835,8 +867,9 @@ REVIEWER = re.compile(r"(?i)\b(codex|claude|cursor|antigravity|agy|gemini|grok|g
                       r"haiku|fable|astra|sol|luna|neon)\b")
 # A label and the name behind it. The word "reviewer" alone names nobody.
 LABEL = re.compile(r"(?i)\b(?:reviewers?\b[*_`]*[ \t]*:|reviewed by\b)([^\n|]*)")
-NOT_DONE = re.compile(r"(?i)review pending|pending review|not (yet |been )*reviewed|awaiting (a )?review|"
-                      r"generated with|co-authored-by:")
+PENDING = re.compile(r"(?i)\b(pending|awaiting|awaited|not yet|yet to|still to|to come|to follow|"
+                     r"not (been )?reviewed)\b")
+NOT_REVIEW = re.compile(r"(?i)generated with|co-authored-by:")
 SEPARATOR = re.compile(r"(?=.*\|)\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*")
 
 
@@ -889,12 +922,13 @@ def missing_review(body, cwd, base, head):
     section = review_section(body)
     if section is None:
         return "the PR body has no 'Independent review' section"
-    # What tier.sh prints, a review still to come and the commits of fixes
-    # name commits that nobody reviewed.
+    if PENDING.search(section):
+        return "the 'Independent review' section says a review is pending"
+    # What tier.sh prints and the commits of fixes name commits that nobody reviewed.
     section = re.sub(r"(?m)^\W*(head: [0-9a-f]{7}|base: .*counted from.*)\W*$", "", section)
     section, named = without_empty_rows(section)
     parts = [p for p in re.split(r"(?<=[.;])\s+|\n", section)
-             if not NOT_DONE.search(p) and not any(PLACEHOLDER.match(m.group(1)) for m in LABEL.finditer(p))]
+             if not NOT_REVIEW.search(p) and not any(PLACEHOLDER.match(m.group(1)) for m in LABEL.finditer(p))]
     section = re.sub(r"(?i)\bfix\w*\b[^.;|\n]*?\bin\s+(`?[0-9a-f]{7,40}`?(\s*(,|and|&)\s*)*)+", " ", "\n".join(parts))
     if not (named or REVIEWER.search(section) or LABEL.search(section)):
         return "the 'Independent review' section names no reviewer"
@@ -940,7 +974,7 @@ def gate_merge(call, created):
         return
     if call.get("stack"):
         warnings.append("stack: the other layers of this merge were not checked.")
-    pr, error = pr_view(cwd, pr_arg, call["repo"], "url,state,body,baseRefName,headRefName,headRefOid")
+    pr, error = pr_view(cwd, pr_arg, call["repo"], "url,state,body,baseRefName,baseRefOid,headRefName,headRefOid")
     if created and not pr_arg and (error or pr.get("state") != "OPEN"):
         # Created and merged in one command: the PR does not exist yet.
         pr = {"url": "this PR", "state": "OPEN", "body": body_of(created),
@@ -959,6 +993,10 @@ def gate_merge(call, created):
     if not tree:
         warnings.append("local commits are not pushed, so the review of %s was not checked." % url if ahead else
                         "the head of %s is not checked out in this repo, so its review was not checked." % url)
+        return
+    known = git(tree, "rev-parse", "--verify", "--quiet", base + "^{commit}")
+    if pr.get("baseRefOid", known) != known:
+        warnings.append("%s is behind; fetch and merge again to have the review of %s checked." % (base, url))
         return
     printed, error = run(["bash", TIER, "--base", base, tree], tree)
     if error:
@@ -986,12 +1024,17 @@ try:
     if PHASE == "post":
         record(session, response, calls)
     else:
+        if any(c.get("edits_body") for c in calls):
+            for call in calls:
+                if call["kind"] == "merge" and not own_process(call["cwd"]):
+                    deny("this command edits a PR body and merges: the merge would check the old body. "
+                         "Edit the PR body in its own call, then merge.")
         created = []
         for call in calls:
             if call["kind"] == "create":
                 gate_create(call, session, created)
                 created.append(call)
-            else:
+            elif call["kind"] == "merge":
                 gate_merge(call, created[-1] if created else None)
 except Exception as error:  # a broken gate must never block work
     warnings.append("internal error (%s: %s), nothing was checked." % (type(error).__name__, str(error)[:120]))

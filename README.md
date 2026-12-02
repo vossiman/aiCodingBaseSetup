@@ -114,7 +114,8 @@ the session's claim. There is no command-line fallback.
   second open PR of one session in one repo (unless the new body has a `Separate PR:` line with the
   owner's reason), and a merge whose tier from `review-by-harness/tier.sh` needs a review that the PR
   body does not record (unless it has an `Owner waiver: <their words>` line). It leaves repos with their own
-  `docs/DEV_PROCESS.md` alone and allows, with one warning line, whatever it cannot find out. Wired
+  `docs/DEV_PROCESS.md` alone and allows, with one warning line, whatever it cannot find out, except a
+  new PR whose body it cannot read while the session already has one open: that is denied. Wired
   into Claude Code, Codex (managed), Cursor, OpenCode, Antigravity and pi.
   Covered by `tests/bats/dev-process-gate.bats`.
 - **redact-sessions-hook.sh** / **redact-sessions-pending.sh** — Stop, SessionEnd and SessionStart hooks

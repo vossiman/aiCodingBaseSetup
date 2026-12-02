@@ -359,7 +359,9 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    the GitHub API, the website or a command inside a script file. It rates a
    PR only when its exact head is checked out in a worktree of the repo and
    `origin` is the PR's repository, and it allows with one warning line
-   whatever it cannot find out. Of a stack merge it checks only the named PR.
+   whatever it cannot find out, except a new PR whose body it cannot read
+   while the session already has one open: that is denied. Of a stack merge
+   it checks only the named PR.
    Two separate tool calls that create a PR at the same moment both pass.
    Antigravity
    shows a hook no tool output, so there a new PR is recorded only when gh
