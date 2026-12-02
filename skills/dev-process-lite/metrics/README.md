@@ -104,7 +104,9 @@ cases at the end of the report. Where a definition is ours and not obvious:
 - An **interactive session** is neither a worker, a reviewer, a probe nor a
   one-shot run. Old T3 versions wrote `sdk-ts` for interactive sessions; such
   a session counts from its second prompt.
-- A **recorded review** is the audit's word match on the PR body, comments and
+- A **recorded review** is a line `Reviewed: <harness> <model> @ <commit>` in
+  the PR body (the line the merge gate reads, here without the gate's check
+  of the commit), the audit's word match on the PR body, comments and
   GitHub reviews, or a score table (round, reviewer, head, P0/P1, P2, P3,
   open) in the body. A score row counts only with a reviewer (not `TBD`,
   `none`, `-` and the like) and a head that looks like a commit. The word match

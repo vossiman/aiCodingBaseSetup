@@ -350,6 +350,10 @@ REVIEWERS = (
     ('antigravity', re.compile(r'antigravity|gemini|\bneon\b', re.I)),
     ('cursor', re.compile(r'--harness cursor|cursor review|cursor-agent', re.I)),
 )
+# The line the merge gate reads: "Reviewed: <harness> <model> @ <commit>".
+RECORD = re.compile(r'^(?:>[ \t]*)*(?:[-*+][ \t]+)?[*_]*Reviewed[*_]*:[ \t*_]*`?([a-z]+)[^@<>\n]*@[ \t]*`?[0-9a-f]{7,40}\b',
+                    re.I | re.M)
+RECORD_ALIAS = {'agy': 'antigravity'}
 TOKEN = re.compile(r'(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}|'
                    r'[A-Za-z0-9_-]{40,})')
 PR_FIELDS = ('number,title,headRefName,baseRefName,createdAt,mergedAt,state,additions,deletions,'
@@ -414,6 +418,9 @@ def review_state(body, extra):
     who = [name for name, pattern in REVIEWERS
            if any(REVIEW_CONTEXT.search(text[max(0, m.start() - 200):m.end() + 200])
                   for m in pattern.finditer(text))]
+    recorded = [RECORD_ALIAS.get(h.lower(), h.lower()) for h in RECORD.findall(body)]
+    if recorded:
+        return 'reviewed', who + [h for h in dict.fromkeys(recorded) if h not in who]
     pending = bool(REVIEW_PENDING.search(section or body)) and not extra.strip()
     none = bool(REVIEW_NONE.search(section or body))
     if who and not none and not (pending and not REVIEW_DONE.search(section)):
