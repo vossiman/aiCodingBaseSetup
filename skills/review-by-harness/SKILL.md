@@ -269,10 +269,15 @@ and restores the files after normal exit or handled HUP/INT/TERM signals.
 
 `run.sh` starts the reviewer as a child process of your shell. T3 shows only
 the threads it started itself, so the reviewer never appears there, and a
-thread that goes idle while the review runs looks finished. When the T3 Code
-tools are present, start `run.sh` as a background command and pass its task
-ID to `t3_background_wait`, which keeps the thread in Working until the
-review ends. Never start the reviewer itself as a T3 child (`delegate_task`
+thread that goes idle while the review runs looks finished. A foreground run
+keeps the thread in Working by itself, for as long as your shell tool lets a
+command run. Before you run it in the background, check that the tool
+`t3_background_wait` is offered: pass it the background task's ID and the
+thread stays in Working until the review ends. T3 offers that tool per
+provider, and the other T3 tools say nothing about it: on T3 0.1.13 Claude,
+Cursor and OpenCode threads have it and Codex threads do not. Without it, run
+`run.sh` in the foreground, or wait for it the way your harness waits for a
+shell command, and do not end the turn while it runs. Never start the reviewer itself as a T3 child (`delegate_task`
 with the review as its task): T3 has no read-only mode for children, so such
 a review loses the read-only tools, the throwaway worktree and the
 `Reviewed:` line. Outside T3 nothing changes.
