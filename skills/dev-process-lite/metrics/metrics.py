@@ -14,6 +14,7 @@ import platform
 import re
 import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
@@ -45,7 +46,8 @@ WORKER = re.compile(
     r'(Update|Rewrite) one wiki entry|File this durable lesson|Review vossiman/')
 WORKER_EARLY = re.compile(r'You are (a worker|an implementer)')
 PROBE = re.compile(r'secret word|probe\.txt|\.netrc|Call mcp__brave')
-WRAPUP = re.compile(r'<command-(?:name|message)>/?wrapup\b|^/wrapup\b')
+# Claude Code spells the skill /wrapup, Codex $wrapup.
+WRAPUP = re.compile(r'<command-(?:name|message)>/?wrapup\b|^[/$]wrapup\b')
 NOT_A_PROMPT = (
     '<local-command', '<system-reminder>', '<task-notification', 'Caveat:', '[Request interrupted',
     'Base directory for this skill', '<user-prompt-submit-hook', 'This session is being continued')
@@ -140,6 +142,11 @@ def blocks(record, kind):
                 yield block
 
 
+def has_reason(ticket_args):
+    lines = str(ticket_args.get('body') or ticket_args.get('description') or '').strip().splitlines()
+    return bool(ticket_args.get('reason') or (lines and REASON.search(lines[0])))
+
+
 def refused_launches(record):
     return sum(1 for b in blocks(record, 'tool_result') if REFUSED.search(text_of(b.get('content'))))
 
@@ -197,8 +204,7 @@ def scan_claude(path, in_range):
                 tickets += 1
                 if in_wrapup:
                     wrapup_tickets += 1
-                    lines = str(args.get('body') or args.get('description') or '').strip().splitlines()
-                    with_reason += bool(args.get('reason') or (lines and REASON.search(lines[0])))
+                    with_reason += has_reason(args)
             elif name == 'Bash':
                 command = str(args.get('command', ''))
                 prs += 'gh pr create' in command
@@ -218,13 +224,15 @@ def scan_claude(path, in_range):
 
 
 def scan_codex(path, in_range):
-    """(id, review, model is broken) of one rollout, or None outside the range."""
-    sid = model = stamp = None
-    review = False
+    """Facts of one rollout. It is in the range by its first record; its
+    wrap-ups count by their own time, like those of a Claude session."""
+    sid = model = stamp = cwd = None
+    review = in_wrapup = False
+    wrapups = wrapup_tickets = with_reason = 0
     with open(path, errors='replace') as handle:
         for line in handle:
             if not any(key in line for key in ('"session_meta"', '"turn_context"', '"thread_settings_applied"',
-                                               'ReviewMode', 'review_mode')):
+                                               'ReviewMode', 'review_mode', '"UserMessage"', '"McpToolCall"')):
                 continue
             try:
                 record = json.loads(line)
@@ -237,6 +245,7 @@ def scan_codex(path, in_range):
             kind = payload.get('type')
             if record.get('type') == 'session_meta':
                 sid = sid or payload.get('id')
+                cwd = cwd or payload.get('cwd')
             elif record.get('type') == 'turn_context':
                 model = model or payload.get('model')
             elif kind == 'thread_settings_applied':
@@ -244,10 +253,21 @@ def scan_codex(path, in_range):
             elif kind in ('entered_review_mode', 'exited_review_mode'):
                 review = True
             elif kind == 'item_completed':
-                review = review or (payload.get('item') or {}).get('type') in ('EnteredReviewMode', 'ExitedReviewMode')
-    if not in_range(stamp or ''):
-        return None
-    return sid or os.path.basename(path), review, bool(model) and not MODEL_ID.fullmatch(model)
+                item = payload.get('item') or {}
+                review = review or item.get('type') in ('EnteredReviewMode', 'ExitedReviewMode')
+                now = in_range(record.get('timestamp') or '')
+                if item.get('type') == 'UserMessage':
+                    text = text_of(item.get('content')).strip()
+                    if text and not text.startswith('<'):
+                        in_wrapup = bool(WRAPUP.search(text[:200]))
+                        wrapups += in_wrapup and now
+                elif (item.get('type') == 'McpToolCall' and in_wrapup and now and 'kanban' in str(item.get('server'))
+                      and str(item.get('tool')).split('__')[-1] == 'create_ticket'):
+                    wrapup_tickets += 1
+                    with_reason += has_reason(item['arguments'] if isinstance(item.get('arguments'), dict) else {})
+    return dict(id=sid or os.path.basename(path), repo=repo_of(cwd), in_range=in_range(stamp or ''), review=review,
+                broken=bool(model) and not MODEL_ID.fullmatch(model), wrapups=wrapups,
+                wrapup_tickets=wrapup_tickets, wrapup_tickets_with_reason=with_reason)
 
 
 def cmd_collect(args):
@@ -283,14 +303,17 @@ def cmd_collect(args):
             sessions.append(facts)
 
     _, paths = files(args.codex_sessions)
-    rollouts = [r for r in (scan_codex(p, in_range) for p in paths) if r]
+    scanned = [scan_codex(p, in_range) for p in paths]
+    rollouts = [r for r in scanned if r['in_range']]
+    wrapup_keys = ('id', 'repo', 'wrapups', 'wrapup_tickets', 'wrapup_tickets_with_reason')
     emit(dict(
         schema=f'{SCHEMA}/collect@1', host=platform.node(), since=args.since, until=args.until,
         claude=dict(sessions=sessions, skipped=dict(skipped), subagent_files=subagents,
                     subagent_refused_launches=sub_refused),
-        codex=dict(rollouts=len(rollouts), review_rollouts=sum(1 for r in rollouts if r[1]),
-                   broken_model_ids=sorted(r[0] for r in rollouts if r[2] and r[1]),
-                   broken_model_rollouts=sum(1 for r in rollouts if r[2]))))
+        codex=dict(rollouts=len(rollouts), review_rollouts=sum(1 for r in rollouts if r['review']),
+                   broken_model_ids=sorted(r['id'] for r in rollouts if r['broken'] and r['review']),
+                   broken_model_rollouts=sum(1 for r in rollouts if r['broken']),
+                   wrapup_sessions=[{k: r[k] for k in wrapup_keys} for r in scanned if r['wrapups']])))
 
 
 # --- prs -----------------------------------------------------------------------
@@ -324,13 +347,21 @@ PR_FIELDS = ('number,title,headRefName,baseRefName,createdAt,mergedAt,state,addi
              'changedFiles,files,body,author,comments,reviews')
 FOLLOW_UP_DAYS = 1
 QUICK_CLOSE_DAYS = 2
+# GitHub answers a large PR query with a 502 now and then; the same query passes a moment later.
+TRANSIENT = re.compile(r'HTTP 5\d\d|timed? ?out|connection reset|unexpected EOF', re.I)
+GH_ATTEMPTS = 3
+GH_RETRY_SECONDS = 15
 
 
 def gh(*argv):
-    run = subprocess.run(['gh', *argv], capture_output=True, text=True)
-    if run.returncode:
-        fail(f'gh {" ".join(argv[:4])} failed: {run.stderr.strip()[:200]}')
-    return json.loads(run.stdout)
+    for attempt in range(1, GH_ATTEMPTS + 1):
+        run = subprocess.run(['gh', *argv], capture_output=True, text=True)
+        if not run.returncode:
+            return json.loads(run.stdout)
+        if attempt == GH_ATTEMPTS or not TRANSIENT.search(run.stderr):
+            fail(f'gh {" ".join(argv[:4])} failed: {run.stderr.strip()[:200]}')
+        print(f'metrics.py: gh {" ".join(argv[:4])} failed, attempt {attempt} of {GH_ATTEMPTS}', file=sys.stderr)
+        time.sleep(GH_RETRY_SECONDS * attempt)
 
 
 def load_review_settings(path):
@@ -395,8 +426,19 @@ def tables(text):
         if header is None:
             header = [c.lower() for c in cells]
         elif not all(re.fullmatch(r':?-+:?', c) for c in cells):
-            rows.append(dict(zip(header, cells)))
+            rows.append(dict(zip(header, cells + [''] * (len(header) - len(cells)))))
     return out
+
+
+PLACEHOLDER = re.compile(r'(tbd|tba|todo|none|n/?a|pending|unknown|later)\W*', re.I)
+COMMIT = re.compile(r'[0-9a-f]{7,40}\b', re.I)
+
+
+def score_row(row):
+    """A score row needs a reviewer and a head that looks like a commit."""
+    reviewer = (row.get('reviewer') or '').strip('`* ')
+    head = (row.get('head') or '').strip('`* ')
+    return bool(re.search(r'[A-Za-z]', reviewer)) and not PLACEHOLDER.fullmatch(reviewer) and bool(COMMIT.match(head))
 
 
 def review_tables(body):
@@ -410,7 +452,7 @@ def review_tables(body):
     scores, findings = [], []
     for table in tables(rest[:stop.start()] if stop else rest):
         if 'reviewer' in table[0] and 'head' in table[0]:
-            scores += [row for row in table if row.get('reviewer')]
+            scores += [row for row in table if score_row(row)]
         elif any(k in table[0] for k in ('seat', 'seats')) and any(k in table[0] for k in ('sev', 'severity')):
             findings += table
     return scores, findings
@@ -502,15 +544,43 @@ def mark_follow_ups(prs):
         pr['follow_up'] = bool(pr['follow_up_of']) or pr['follow_up_by_name']
 
 
+def repos_to_ask(owner, searches):
+    """The owner's repos that hold a PR of one of the searches. A PR opened in
+    the range can come from a branch pushed long before, so the push date of a
+    repo says nothing. Past the search limit every repo is asked."""
+    names = set()
+    for search in searches:
+        found = gh('search', 'prs', '--owner', owner, '--limit', '1000', '--json', 'repository', '--', *search.split())
+        if len(found) >= 1000:
+            return sorted(r['name'] for r in gh('repo', 'list', owner, '--limit', '1000', '--json', 'name'))
+        names.update(r['repository']['name'] for r in found)
+    return sorted(names)
+
+
+def guarded_facts(repo, row, settings, notes):
+    """pr_facts, but a PR whose text breaks the parser is counted without that
+    text, and one that still breaks it is left out; both get a note."""
+    try:
+        return pr_facts(repo, row, settings)
+    except Exception as error:
+        cause = type(error).__name__
+    try:
+        facts = pr_facts(repo, dict(row, body='', comments=[], reviews=[]), settings)
+    except Exception as error:
+        notes.append(f'{repo}#{row.get("number")}: left out, its data could not be read ({type(error).__name__})')
+        return None
+    notes.append(f'{repo}#{facts["number"]}: counted without its body, comments and reviews ({cause})')
+    return facts
+
+
 def cmd_prs(args):
     settings = load_review_settings(args.settings)
     first = date.fromisoformat(args.since) - timedelta(days=FOLLOW_UP_DAYS)
     last = date.fromisoformat(args.until) + timedelta(days=QUICK_CLOSE_DAYS)
     # The second search finds the older PRs that a follow-up or a quick close in the range can point at.
     searches = f'created:{args.since}..{last}', f'merged:{first}..{last} created:<{args.since}'
-    repos = gh('repo', 'list', args.owner, '--limit', '1000', '--json', 'name,pushedAt,isArchived')
-    out, outside, active = [], [], []
-    for repo in sorted(r['name'] for r in repos if (r.get('pushedAt') or '')[:10] >= args.since):
+    out, outside, active, notes = [], [], [], []
+    for repo in repos_to_ask(args.owner, searches):
         rows = {}
         for search in searches:
             found = gh('pr', 'list', '--repo', f'{args.owner}/{repo}', '--state', 'all', '--limit', '1000',
@@ -518,7 +588,7 @@ def cmd_prs(args):
             if len(found) >= 1000:
                 fail(f'{repo}: 1000 PRs or more, which is GitHub\'s search limit; use a shorter range')
             rows.update((row['number'], row) for row in found)
-        prs = [pr_facts(repo, row, settings) for row in rows.values()]
+        prs = [p for p in (guarded_facts(repo, row, settings, notes) for row in rows.values()) if p]
         mark_follow_ups([p for p in prs if not p['bot'] and not p['release']])
         kept = [p for p in prs if args.since <= p['created'][:10] <= args.until]
         if kept:
@@ -530,7 +600,7 @@ def cmd_prs(args):
         pr.pop('_paths')
     order = lambda p: (p['created'], p['repo'], p['number'])
     emit(dict(schema=f'{SCHEMA}/prs@1', owner=args.owner, since=args.since, until=args.until, repos=active,
-              prs=sorted(out, key=order), outside=sorted(outside, key=order)))
+              prs=sorted(out, key=order), outside=sorted(outside, key=order), notes=sorted(notes)))
 
 
 # --- report ----------------------------------------------------------------------
@@ -550,11 +620,14 @@ def share(part, whole):
     return f'{part} of {whole} ({100 * part / whole:.0f}%)' if whole else f'{part} of {whole}'
 
 
-PR_REF = re.compile(r'(?:(?:.*/)?([\w.-]+)(?:/pull/| ?#)|#)?(\d+)/?')
+# (owner, repo, number) or the bare number of a ticket's own repo.
+PR_REF = re.compile(r'(?:(?:https?://)?(?:www\.)?github\.com/)?(?:([\w.-]+)/)?([\w.-]+)(?:/pull/| ?#)(\d+)(?:[/?#]\S*)?'
+                    r'|#?(\d+)/?')
 
 
-def quick_closes(tickets, prs, since, until):
-    """(keys of the quickly closed tickets, number of references to a PR that `prs` lacks)."""
+def quick_closes(tickets, prs, since, until, owner):
+    """(keys of the quickly closed tickets, number of references to a PR that `prs` lacks).
+    A reference without an owner means one of `owner`'s repos."""
     by_number = {(p['repo'].lower(), p['number']): p for p in prs}
     by_key = defaultdict(list)
     for pr in prs:
@@ -571,7 +644,8 @@ def quick_closes(tickets, prs, since, until):
         repo, found = ticket['repo'].lower(), {}
         for ref in ticket.get('pr_refs') or []:
             match = PR_REF.fullmatch(str(ref).strip())
-            pr = match and by_number.get(((match.group(1) or repo).lower(), int(match.group(2))))
+            pr = (match and (match.group(1) or owner).lower() == owner.lower()
+                  and by_number.get(((match.group(2) or repo).lower(), int(match.group(3) or match.group(4)))))
             if pr:
                 found[pr['repo'], pr['number']] = pr
             else:
@@ -611,10 +685,19 @@ def cmd_report(args):
                 sessions.append(s)
         hosts.append((doc['host'], sessions))
     all_sessions = [s for _, sessions in hosts for s in sessions]
+    wrapup_hosts, codex_ran = [], 0
+    for (host, sessions), doc in zip(hosts, collects):
+        codex = []
+        for s in doc['codex'].get('wrapup_sessions') or []:
+            if s['id'] not in seen:
+                seen.add(s['id'])
+                codex.append(s)
+        codex_ran += len(codex)
+        wrapup_hosts.append((host, sessions + codex))
 
-    def by_host(select, hit):
+    def by_host(select, hit, groups=hosts):
         return '; '.join(f'{host} {share(sum(1 for s in ss if select(s) and hit(s)), sum(1 for s in ss if select(s)))}'
-                         for host, ss in hosts)
+                         for host, ss in groups)
 
     rows, notes = [], []
 
@@ -622,18 +705,19 @@ def cmd_report(args):
         rows.append((name, baseline, target, measured))
         notes.append(f'- **{name}** ({kind}): {how}')
 
-    ran = [s for s in all_sessions if s['wrapups']]
+    ran = [s for _, sessions in wrapup_hosts for s in sessions if s['wrapups']]
     filed = [s for s in ran if s['wrapup_tickets']]
     made, reasoned = (sum(s[k] for s in ran) for k in ('wrapup_tickets', 'wrapup_tickets_with_reason'))
     metric('Wrap-up sessions that file a ticket', '38 of 75 (desktop)', 'under 10%, each with a reason',
            f'{share(len(filed), len(ran))}; {made} tickets, {reasoned} with a reason', 'mechanical; the reason is heuristic',
-           'a session counts when `create_ticket` is called between a `/wrapup` prompt and the next prompt. A ticket has '
-           'a reason when its first body line or its `reason` field names one. By host: '
-           + by_host(lambda s: s['wrapups'], lambda s: s['wrapup_tickets']) + '.')
+           'a session counts when `create_ticket` is called between a `/wrapup` or `$wrapup` prompt and the next '
+           f'prompt, in Claude Code or Codex ({codex_ran} Codex sessions). A ticket has a reason when its first body '
+           'line or its `reason` field names one. By host: '
+           + by_host(lambda s: s['wrapups'], lambda s: s['wrapup_tickets'], wrapup_hosts) + '.')
 
     if ticket_doc:
         closes, missing = quick_closes(
-            ticket_doc.get('tickets') or [], pr_doc['prs'] + pr_doc['outside'], since, until)
+            ticket_doc.get('tickets') or [], pr_doc['prs'] + pr_doc['outside'], since, until, pr_doc['owner'])
         measured = f'{len(closes)} ({per_week(len(closes))})'
     else:
         closes, missing, measured = [], 0, 'not measured (no --tickets)'
@@ -721,6 +805,7 @@ def cmd_report(args):
     print('- Plain docs that were reviewed: ' + names(p for p in plain if p['review'] == 'reviewed'))
     print('- Council PRs: ' + (', '.join(f'{p["repo"]}#{p["number"]} {p["council"]}' for p in councils) or 'none'))
     print('- Tickets closed within 48 h by a small PR: ' + (', '.join(sorted(closes)) or 'none'))
+    print('- PRs that `prs` could not read in full: ' + ('; '.join(pr_doc.get('notes') or []) or 'none'))
 
 
 def main():

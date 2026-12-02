@@ -64,8 +64,9 @@ file:
 3. `pr_refs`: every `references` entry in `work_history` that is a PR link
    (`.../pull/N`). Read the `References:` part of a "completed work" comment
    too. `"#12"` and `12` mean a PR in the ticket's own repo, `"dvw#12"` one in
-   dvw. A PR whose title or branch holds the ticket key is found without a
-   reference.
+   dvw, both of the owner that `prs` read. A reference to another owner's repo,
+   such as `https://github.com/other/dvw/pull/12`, counts as missing. A PR whose
+   title or branch holds the ticket key is found without a reference.
 
 Leave titles and bodies out. Tickets that are not done may be left out.
 
@@ -77,6 +78,11 @@ cases at the end of the report. Where a definition is ours and not obvious:
 
 - A **ticket key** follows the board's rule: the repo name in capitals without
   other signs, then a number. It must hold a letter, so a date is not a key.
+- `prs` first searches all of the owner's PRs created or merged in the range,
+  then asks each repo that holds one; a repo's last push does not matter. Past
+  GitHub's limit of 1000 search results it asks every repo. A PR whose body
+  the script cannot read is counted without its body, comments and reviews;
+  the report lists it under the cases.
 - `prs` also looks outside the range: one day before for PRs that a follow-up
   can point at, two days after for PRs that close a ticket quickly. Those go
   into `outside` and count in no PR metric. The report says how many ticket
@@ -84,7 +90,9 @@ cases at the end of the report. Where a definition is ours and not obvious:
 - The **PR size** leaves out lockfiles and generated files. GitHub lists the
   first 100 files; the lines of files past that count in full.
 - A **wrap-up ticket** is a `create_ticket` call between a `/wrapup` prompt
-  and the next prompt. Retries count.
+  (Claude Code) or a `$wrapup` prompt (Codex, or typed in Claude Code) and the
+  next prompt. Retries count. In Codex the script reads the prompts and the
+  kanban MCP calls of the rollout.
 - A **failed launch** is a Codex review rollout whose model is not a model id,
   or a launch that `run.sh` refused for that reason.
 - An **interactive session** is neither a worker, a reviewer, a probe nor a
@@ -92,7 +100,9 @@ cases at the end of the report. Where a definition is ours and not obvious:
   a session counts from its second prompt.
 - A **recorded review** is the audit's word match on the PR body, comments and
   GitHub reviews, or a score table (round, reviewer, head, P0/P1, P2, P3,
-  open) in the body. A PR that says it in other words is missed.
+  open) in the body. A score row counts only with a reviewer (not `TBD`,
+  `none`, `-` and the like) and a head that looks like a commit. A PR that
+  says it in other words is missed.
 - The **tier** uses the lists and thresholds in `../routes.default.json`. A
   test compares it with `tier.sh`. Known gaps: a repo's own
   `.dev-process/routes.json`, the old path of a rename, and binary files.
