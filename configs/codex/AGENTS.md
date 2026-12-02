@@ -192,25 +192,28 @@ size:
 2. **A leftover ticket names its reason**, in the `reason` field of
    `create_ticket`, or as a first body line `Deferred: <reason>` where the
    tool has no such field: an answer from the owner or a third party; an
-   authorization or paid action; another live session owns the files; or
+   authorization or paid action; another live session owns the files;
    separate work of more than an hour, with the hours in `estimate_hours` or
-   in that line. No ticket for nits or wording. One the owner asks for says so.
+   in that line; or a later phase of an approved plan, with its date in
+   `due_date`. No ticket for nits or wording. One the owner asks for says so.
 3. **One open PR per session and repo.** Later work goes onto that branch
-   until it merges, and several tickets may close in one PR. Docs, comments
-   and renames that come up along the way ride along; they never get their
-   own PR or ticket. Where `tier.sh`, run against the default branch, prints
-   `docs: main` and `docs-only: yes` at tier `none`, the change goes straight
-   to that branch.
+   until it merges, and several tickets may close in one PR. A part that is
+   council tier on its own gets its own PR, with the body line
+   `Separate PR: council tier on its own`. Docs, comments and renames that
+   come up along the way ride along; they never get their own PR or ticket.
+   Where `tier.sh`, run against the default branch, prints `docs: main` and
+   `docs-only: yes` at tier `none`, the change goes straight to that branch.
 4. **Review before merge, on the finished head**, at the tier that
    `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, single or
    council. Fetch first, and add `--base origin/<branch>` when the PR targets
    another branch than the default. That skill says when another round runs.
    No review after merge unless the owner asks.
 5. **Done means merged.** Merge your own PR once every finding above P3 is
-   fixed or declined with a reason and CI is green. When `tier.sh` prints
-   `merge: ask`, or the repo's own instructions on the target branch say to
-   ask, hand it over with one question instead. Never end on a list of
-   offers.
+   fixed or declined with a reason and CI is green. A reviewer's P0 or P1
+   that holds up in the code is fixed, or declined only with the owner's
+   yes. When `tier.sh` prints `merge: ask`, or the repo's own instructions
+   on the target branch say to ask, hand it over with one question instead.
+   Never end on a list of offers.
 
 The `dev-process-lite` skill adds the overseer log, the routes table and the
 worker rules when a session delegates implementation to workers or runs

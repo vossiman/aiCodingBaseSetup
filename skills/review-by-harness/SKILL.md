@@ -63,19 +63,21 @@ PR's own base and head. It never takes its settings from the change it rates.
 It does not try to stop a session that sets out to evade it: such a session
 can simply not run it. The hook `dev-process-gate.sh` checks the two
 countable events on every harness. It blocks a second open PR of the same
-session in a repo, unless the new body has a `Separate PR: <the owner's
-reason>` line. It blocks a merge at tier `single` or `council` unless the
-body's "Independent review" section names a reviewer and a reviewed commit
-that is the PR's head or an ancestor of it, or the body has an
-`Owner waiver: <their words>` line. A table header, a placeholder and the
-unfilled PR template name no reviewer, and no other wording waives. Fenced
-code and HTML comments count for nothing, an indented line is no waiver, and
-a table column titled as a fix names no reviewed commit. Outside a table, a
-pending word
-holds up the merge only in a sentence about the review (a word that starts
-with `review`, a reviewer's name, `round` or `seat`) or on its own. A
-negated form such as "no reviews pending" holds it up too: write that all
-reviews are in. It does
+session in a repo, unless the new body has a `Separate PR: <reason>` line;
+the reason is the owner's, or that the part is council tier on its own. It
+blocks a merge at tier `single` or `council` unless the body records the
+review or has an `Owner waiver: <their words>` line. A review is recorded
+by one line per reviewer and by nothing else (owner decision, 2026-12-02):
+`Reviewed: <harness> <model> @ <commit>`. The commit is the PR's head or an
+ancestor of it that is not on the base branch, and nothing follows it on
+the line. The harness is the first word, by its leading letters, and a line
+with a placeholder in angle brackets records nothing. Tier `single` needs
+one such line. A council needs two of different harnesses, or one and a line
+`Council incomplete: <the seat that could not run, and why>`. The hook
+reads no other text: not the tables, not the section's prose, not a word
+such as "pending". A missing review is a missing line. Fenced code, HTML
+comments and indented lines count for nothing, and no other wording waives.
+It does
 not judge the review itself, nor whether later commits only fix its findings.
 It reads only the T3 Code tools and plain `gh pr create` and `gh pr merge`
 calls: an optional leading `cd <dir> &&` that moves the call, then commands
@@ -111,16 +113,29 @@ Council rules:
 2. Verify each finding as its report arrives. Edit nothing while a seat is
    still reading.
 3. No substitutes. When a seat cannot run, go on with the other one and
-   write "council incomplete" and the reason into the PR body.
+   write a line `Council incomplete: <the seat, and why>` into the PR body.
 4. A council is one round. Later rounds follow "How many rounds" and use
    one seat.
 
 The gate is the same at every tier: merge when every finding above P3 (P0,
-P1 and P2) is fixed or declined with one line of reason. Record it in the PR
+P1 and P2) is fixed or declined with one line of reason. A finding the
+reviewer marked P0 or P1 that holds up in the code is fixed, or declined
+only with the owner's yes: put it to the owner as one question before the
+merge (owner decision, 2026-12-02). Rating it lower does not replace that
+yes. One you rate lower and fix needs no question, and neither does one
+that does not hold up; say why in its row. Record the review in the PR
 body, one row per reviewer and round:
 
 | round | reviewer | head | P0/P1 | P2 | P3 | open |
 |---|---|---|---|---|---|---|
+
+The table is for people. The merge hook reads one line per reviewer, with
+the last commit that reviewer read, and nothing after the commit:
+
+```
+Reviewed: codex gpt-6.2-astra @ f1f6fff
+Reviewed: antigravity gemini-4-neon @ 23e44e3
+```
 
 A P3 is fixed when it takes minutes, else dropped. No finding becomes a
 ticket unless the global Dev process rules allow it. The owner can waive a
@@ -270,7 +285,11 @@ the diff does. Do not commit on the harness's say-so.
 
 When the PR body has an "Independent review" section, fill it: the tier, and
 per reviewer the harness, model, effort, the reviewed commit, and each
-finding with its disposition.
+finding with its disposition. With or without that section, add the
+reviewer's `Reviewed: <harness> <model> @ <commit>` line to the body: the
+merge hook reads nothing else. `run.sh` prints that line ready to paste,
+under `### record for the PR body`. After a later round by the same
+reviewer, replace its commit with the one that round read.
 
 ## How many rounds
 

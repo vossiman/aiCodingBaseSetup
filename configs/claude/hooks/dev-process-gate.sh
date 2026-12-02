@@ -9,8 +9,14 @@
 #
 # pre:  blocks a second open PR of this session in one repo, unless the new
 #       body has a line 'Separate PR: <reason>', and a merge whose tier
-#       (review-by-harness/tier.sh) needs a review the PR body lacks, unless
-#       the body has a line 'Owner waiver: <words>'.
+#       (review-by-harness/tier.sh) needs a review the PR body does not
+#       record, unless the body has a line 'Owner waiver: <words>'. A review
+#       is recorded by one line per reviewer and by nothing else:
+#       'Reviewed: <harness> <model> @ <commit>', the commit being the PR's
+#       head or an ancestor of it that is not on the base branch. Tier
+#       single needs one such line. A council
+#       needs two of different harnesses, or one and a line
+#       'Council incomplete: <reason>'.
 # post: records the PRs this session creates, one URL per line, in
 #       ~/.claude/state/dev-process-gate/<harness>-<session>.
 #
@@ -498,20 +504,29 @@ def record(session, response, calls):
 # --- pre: create ----------------------------------------------------------------
 PLACEHOLDER = re.compile(r"(?i)[\W_]*(?:(?:none|n/a|tbd|tba|todo|pending|not yet|nobody|no one|"
                          r"unknown|unassigned)\b|na\s*$|<|$)")
-SEPARATE = ("For a separate PR with the owner's reason, call gh pr create as its own plain command with "
-            "--body-file <file>, or use the T3 tool, with a line 'Separate PR: <the owner's reason>' in the body.")
+SEPARATE = ("For a separate PR, call gh pr create as its own plain command with --body-file <file>, or use "
+            "the T3 tool, with a line 'Separate PR: <reason>' in the body. The reason is the owner's, or that "
+            "this part is council tier on its own.")
 
 def visible(body):
     """The body without HTML comments and fenced code: examples are not evidence."""
     body = re.sub(r"(?s)<!--.*?-->", "", (body or "").replace("\r\n", "\n"))
-    # A fence may sit in a quote or a list item, also right after the list marker.
-    return re.sub(r"(?ms)^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,}).*?(?:^[ \t>]*\1[`~]*[ \t]*$|\Z)", "", body)
+    # A fence may sit in a quote or a list item, also right after the list
+    # marker. It closes in its own container: a quoted fence line is text
+    # inside a fence that is not quoted.
+    item = r"(?:(?:[-*+]|\d+[.)])[ \t]+)?"
+    return re.sub(r"(?ms)^(?:[ \t]*%s(`{3,}|~{3,}).*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)"
+                  r"|[ \t]*>[ \t>]*%s(`{3,}|~{3,}).*?(?:^[ \t]*>[ \t>]*\2[`~]*[ \t]*$|\Z))" % (item, item),
+                  "", body)
+
+def labelled(body, label):
+    """The text of each line '<label>: <text>' that has real text in it. The
+    line is not indented: indented text is an example or a code block."""
+    found = re.finditer(r"(?mi)^(?:>[ \t]*)*(?:[-*+][ \t]+)?[*_]*%s[*_]*:[ \t*_]*(.*)$" % label, visible(body))
+    return [m.group(1).strip() for m in found if not PLACEHOLDER.match(m.group(1))]
 
 def has_line(body, label):
-    """True when the body has a line '<label>: <text>' with real text in it.
-    The line is not indented: indented text is an example or a code block."""
-    found = re.finditer(r"(?mi)^(?:>[ \t]*)*(?:[-*+][ \t]+)?[*_]*%s[*_]*:[ \t*_]*(.*)$" % label, visible(body))
-    return any(not PLACEHOLDER.match(m.group(1)) for m in found)
+    return bool(labelled(body, label))
 
 def gate_create(call, session, earlier):
     urls = recorded(session)
@@ -562,99 +577,28 @@ def gate_create(call, session, earlier):
     update(session, drop=closed)
 
 # --- pre: merge -----------------------------------------------------------------
-HEX = re.compile(r"(?<![\w-])`?([0-9a-f]{7,40})`?(?![\w-])")
-REVIEWER = re.compile(r"(?i)\b(codex|claude|cursor|antigravity|agy|gemini|grok|gpt-[\w.-]+|opus|sonnet|"
-                      r"haiku|fable|astra|sol|luna|neon)\b")
-# A label and the name behind it. The word "reviewer" alone names nobody.
-LABEL = re.compile(r"(?i)\b(?:reviewers?\b[*_`]*[ \t]*:|reviewed by\b)([^\n|]*)")
-WAIT = r"(?:pending|awaiting|awaited|not yet|yet to|still to|to come|to follow|not (?:been )?reviewed)"
-PENDING = re.compile(r"(?i)\b%s\b" % WAIT)
-# Outside a table a pending word counts in a sentence about a review, or alone.
-ABOUT_REVIEW = re.compile(r"(?i)\b(?:review\w*|round|seat)\b")
-ONLY_PENDING = re.compile(r"(?i)[\W_]*(?:%s\b[\W_]*)+" % WAIT)
-NOT_REVIEW = re.compile(r"(?i)generated with|co-authored-by:")
-# Quoted words are cited, not said: 'a section that says "not yet reviewed"'.
-QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`")
-SEPARATOR = re.compile(r"(?=.*\|)\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*")
+RECORD = "Reviewed: <harness> <model> @ <commit>"
+# The harness by its leading letters, then anything but an @ or the angle
+# brackets of a placeholder, the commit, and nothing after it.
+REVIEWED = re.compile(r"(?i)`?([a-z]{1,30})[^@<>\n]*@[ \t]*`?([0-9a-f]{7,40})`?[ \t.*_]*")
+SAME_HARNESS = {"agy": "antigravity"}
 
-def read_section(section):
-    """(text, named, pending): the section without table headers and without
-    rows whose reviewer cell is a placeholder; named when another row fills
-    that cell; pending when a line outside a table, or a reviewer cell or the
-    cell after it, says the review is still to come."""
-    lines, kept, named, pending, column, block = section.splitlines(), [], False, False, None, False
-    fixes = set()
-    for n, line in enumerate(lines):
-        first, block = not block, "|" in line
-        if not block:
-            column, fixes = None, set()
-            kept.append(line)
-            # A negated form ("no reviews pending") counts too: it is not told from "no findings, review pending".
-            pending = pending or any(PENDING.search(s)
-                                     and (ABOUT_REVIEW.search(s) or REVIEWER.search(s) or ONLY_PENDING.fullmatch(s))
-                                     for s in re.split(r"(?<=[.;!?])\s+", QUOTED.sub("", line)))
-            continue
-        if SEPARATOR.fullmatch(line):
-            continue
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", re.sub(r"^\s*\||\|\s*$", "", line))]
-        titles = [bool(re.fullmatch(r"(?i)[\W_]*reviewers?[\W_]*", c)) for c in cells]
-        follows = lines[n + 1] if n + 1 < len(lines) else ""
-        if SEPARATOR.fullmatch(follows) or (first and not titles[0] and any(titles) and "|" in follows):
-            column = next((k for k, c in enumerate(cells) if re.search(r"(?i)\breviewers?\b", c)), None)
-            # A column of fix commits names commits that nobody reviewed.
-            fixes = {k for k, c in enumerate(cells) if re.search(r"(?i)\bfix", c)}
-            continue
-        at = 1 if titles[0] else column
-        if at is not None:
-            pending = pending or any(PENDING.search(c) for c in cells[at:at + 2])
-            if PLACEHOLDER.match(cells[at] if at < len(cells) else ""):
-                continue
-            named = True
-        kept.append(" | ".join(c for k, c in enumerate(cells) if k not in fixes) if fixes else line)
-    return "\n".join(kept), named, pending
-
-def review_section(body):
-    """The text under 'Independent review', up to the next heading of its level."""
-    lines, level = [], 0
-    for line in body.splitlines():
-        heading = re.match(r"\s{0,3}(#{1,6})\s+(.*)", line)
-        title = re.match(r"[*_]*independent review\b", heading.group(2), re.I) if heading else \
-            re.fullmatch(r"\s*[*_]+independent review[*_:]+\s*", line, re.I)
-        if title:
-            level = len(heading.group(1)) if heading else 6
-            lines.append("")
-        elif heading and level and len(heading.group(1)) <= level:
-            level = 0
-        elif level:
-            lines.append(line)
-    return "\n".join(lines) if lines else None
-
-def missing_review(body, cwd, base, head):
-    """None when the body records a review of the PR's head or an ancestor of
-    it, else what is missing."""
-    section = review_section(visible(body))
-    if section is None:
-        return "the PR body has no 'Independent review' section"
-    # What tier.sh prints and the commits of fixes name commits that nobody reviewed.
-    section = re.sub(r"(?m)^\W*(head: [0-9a-f]{7}|base: .*counted from.*)\W*$", "", section)
-    section, named, pending = read_section(section)
-    if pending:
-        return "the 'Independent review' section says a review is pending"
-    parts = [p for p in re.split(r"(?<=[.;])\s+|\n", section)
-             if not NOT_REVIEW.search(p) and not any(PLACEHOLDER.match(m.group(1)) for m in LABEL.finditer(p))]
-    section = re.sub(r"(?i)\bfix\w*\b[^.;|\n]*?\b(?:in|by|with)\s+(`?[0-9a-f]{7,40}`?(\s*(,|and|&)\s*)*)+", " ",
-                     "\n".join(parts))
-    if not (named or REVIEWER.search(section) or LABEL.search(section)):
-        return "the 'Independent review' section names no reviewer"
-    commits = list(dict.fromkeys(HEX.findall(section)))
-    if not commits:
-        return "the 'Independent review' section names no reviewed commit (7 or more hex digits)"
-    for commit in commits:
-        if (git(cwd, "rev-parse", "--verify", "--quiet", commit + "^{commit}")
-                and is_ancestor(cwd, commit, head) and not is_ancestor(cwd, commit, base)):
-            return None
-    return ("no commit in the 'Independent review' section (%s) is the head or an ancestor of it on this "
-            "branch; after a rebase, name the rebased commit" % ", ".join(commits[:5]))
+def missing_review(body, cwd, base, head, tier):
+    """None when the body's 'Reviewed:' lines record the reviews the tier
+    needs, else what is missing. No other text of the body is read."""
+    found = [m for m in map(REVIEWED.fullmatch, labelled(body, "reviewed")) if m]
+    if not found:
+        return "the PR body has no line '%s'" % RECORD
+    harnesses = {SAME_HARNESS.get(m.group(1).lower(), m.group(1).lower()) for m in found
+                 if git(cwd, "rev-parse", "--verify", "--quiet", m.group(2) + "^{commit}")
+                 and is_ancestor(cwd, m.group(2), head) and not is_ancestor(cwd, m.group(2), base)}
+    if not harnesses:
+        return ("no commit of a 'Reviewed:' line (%s) is the head or an ancestor of it on this branch; after a "
+                "rebase, name the rebased commit" % ", ".join(list(dict.fromkeys(m.group(2) for m in found))[:5]))
+    if tier == "council" and len(harnesses) < 2 and not has_line(body, "council incomplete"):
+        return ("a council needs 'Reviewed:' lines of two harnesses, each with a commit of this branch, or one "
+                "of them and a line 'Council incomplete: <the seat that could not run, and why>'")
+    return None
 
 def checkout_of(cwd, head, branch):
     """(path, ahead): a worktree of this repo that has the PR head checked out,
@@ -718,12 +662,12 @@ def gate_merge(call):
     rated = dict(re.findall(r"(?m)^([\w-]+): (.*)$", printed))
     body = pr.get("body") or ""
     if rated.get("tier") in ("single", "council") and not has_line(body, "owner waiver"):
-        missing = missing_review(body, tree, base, head)
+        missing = missing_review(body, tree, base, head, rated["tier"])
         if missing:
             deny("%s needs a review before the merge: tier %s (%s). Missing: %s. Run the review "
-                 "(skill review-by-harness) and record reviewer and reviewed commit in the PR body. "
+                 "(skill review-by-harness) and add one line per reviewer to the PR body: '%s'. "
                  "Only the owner can waive it, with a line 'Owner waiver: <their words>' in the body."
-                 % (url, rated["tier"], rated.get("reason"), missing))
+                 % (url, rated["tier"], rated.get("reason"), missing, RECORD))
     if rated.get("merge") == "ask":
         warnings.append("this repo is set to 'merge: ask': the owner is asked before %s is merged." % url)
 

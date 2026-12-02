@@ -397,6 +397,9 @@ echo "### PR #$PR  $TITLE"
 echo "### $HEAD_REF -> $BASE  @ $(git -C "$WT" rev-parse --short HEAD)"
 echo "### harness: $HARNESS   worktree: $WT"
 echo "### requested model: ${REVIEW_MODEL:-adapter-default}   effort: ${REVIEW_EFFORT:-model-defined}"
+# The line the merge hook reads (dev-process-gate.sh), ready to paste whole.
+echo "### record for the PR body, the next line as it is:"
+echo "Reviewed: $HARNESS${REVIEW_MODEL:+ $REVIEW_MODEL} @ $(git -C "$WT" rev-parse --short=12 HEAD)"
 
 # A merged (or already-fast-forwarded) PR has no diff against its base. Left
 # unchecked, the harness gets an empty patch, answers with nothing, and the

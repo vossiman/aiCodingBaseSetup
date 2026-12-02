@@ -2,7 +2,8 @@
 
 Date: 2026-12-01. Status: approved by the owner on 2026-12-01. Phase 1
 shipped in aiCodingBaseSetup#317. Phases 2 and 3 shipped on 2026-12-02,
-except the first measurement, which is due on 2026-12-22 (section 6).
+except the first measurement, which is due on 2026-12-22 (section 6). Four
+decisions of 2026-12-02 are at the end of section 6.
 
 ## 1. Summary
 
@@ -349,16 +350,17 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    `configs/claude/hooks/dev-process-gate.sh` for Claude Code, Codex, Cursor,
    OpenCode, Antigravity and pi. On PR creation: if this session already
    has an open PR in the repo, block and point at it, unless the new body
-   has a `Separate PR:` line with the owner's reason. On merge: refuse when
-   the tier is single or council and no review is recorded for the head or
-   an ancestor of it. The owner's waiver is a line `Owner waiver: <their
-   words>` in the PR body; no other wording waives. HTML comments and fenced
-   code count for neither line, nor for the review section; neither line
-   counts when it is indented, and a table column titled as a fix names no
-   reviewed commit. Outside a table,
-   a pending word holds up the merge only in a sentence about the review (a
-   word that starts with `review`, a reviewer's name, `round` or `seat`) or
-   on its own; a negated form such as "no reviews pending" holds it up too.
+   has a `Separate PR: <reason>` line: the owner's reason, or that the part
+   is council tier on its own. On merge: refuse when the tier is single or
+   council and no review is recorded for the head or an ancestor of it. A
+   review is recorded by one line per reviewer and by nothing else:
+   `Reviewed: <harness> <model> @ <commit>`, with nothing after the commit,
+   which is the head or an ancestor of it that is not on the base branch.
+   Tier single needs one such line; a council needs two of different
+   harnesses, or one and a line `Council incomplete: <reason>`. The owner's
+   waiver is a line `Owner waiver: <their words>` in the PR body; no other
+   wording waives. HTML comments and fenced code count for none of these
+   lines, and none counts when it is indented.
    A repo is left alone when the PR's target branch (for a
    create, the default branch) has `docs/DEV_PROCESS.md`, as long as the
    call targets that repo.
@@ -408,7 +410,11 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    substitutions, conditionals), and nearly all of about thirty findings in
    three review rounds were in that model. It was replaced by this plainer
    design, which reads only what it can read for certain and takes a stated
-   default for the rest.
+   default for the rest. That version still read the review from the prose
+   and tables of the "Independent review" section. In the four review rounds
+   of #320 most P1s were in that reading (a negated "pending", a fix-commit
+   column, an example in a fence), so on 2026-12-02 the fixed `Reviewed:`
+   line replaced it.
 3. **Repos opt in or out.** `"docs": "main"` where CI does not test docs and
    a push to `main` deploys nothing. `"merge": "ask"` where the owner wants to
    be asked. A repo whose own instructions still say "ask before merging"
@@ -434,6 +440,30 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
 After 20 council reviews: keep the second seat if it produced a verified P1
 or P2 that the first seat missed in at least 30% of PRs. If not, drop to a
 single Astra seat.
+
+### Decisions after the first run (2026-12-02)
+
+The run that shipped phases 2 and 3 left four questions. The owner decided:
+
+1. **One PR per part that is council tier on its own.** #319 carried three
+   tickets, grew to 5,087 lines and had a P1 in each of three rounds, all in
+   the gate hook. Split, the other parts merged at once and the hook alone
+   went 2, 1, 1, 0 verified P1s. Rule 3 and policy section 4 say so, and the
+   gate takes the body line `Separate PR: council tier on its own`. The bar
+   is what `tier.sh` prints for the part on its own: by default 800 changed
+   lines of code, or 200 on sensitive paths, and a repo may set both. So
+   this brings no micro PRs back.
+2. **No new deferral reason for "blocked on a date".** The board's `planned`
+   reason with a `due_date` covers a later phase of an approved plan. Rule 2
+   and policy section 2 now name it.
+3. **The review record is a fixed line.** See item 2 above. `run.sh` prints
+   the line ready to paste. A PR body without it is blocked with a message
+   that shows it.
+4. **The session rates findings, with one exception.** A finding the
+   reviewer marked P0 or P1 that holds up in the code is fixed, or declined
+   only with the owner's yes. Rating it lower and fixing it needs no
+   question, and neither does a finding that does not hold up. In #320 that
+   would have been one question in four rounds.
 
 ## 7. pstack and tstack
 
