@@ -1,0 +1,814 @@
+[
+ {
+  "number": 1,
+  "title": "Before the range",
+  "headRefName": "b1",
+  "baseRefName": "main",
+  "createdAt": "2026-11-08T09:00:00Z",
+  "mergedAt": "2026-11-09T23:00:00Z",
+  "state": "MERGED",
+  "additions": 300,
+  "deletions": 0,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "src/a.py",
+    "additions": 300,
+    "deletions": 0
+   }
+  ],
+  "body": "",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 2,
+  "title": "Small fix (ALPHA-7)",
+  "headRefName": "b2",
+  "baseRefName": "main",
+  "createdAt": "2026-11-10T10:00:00Z",
+  "mergedAt": "2026-11-10T10:00:00Z",
+  "state": "MERGED",
+  "additions": 15,
+  "deletions": 5,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "src/a.py",
+    "additions": 15,
+    "deletions": 5
+   }
+  ],
+  "body": "",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 3,
+  "title": "Notes",
+  "headRefName": "b3",
+  "baseRefName": "main",
+  "createdAt": "2026-11-10T11:00:00Z",
+  "mergedAt": "2026-11-10T11:00:00Z",
+  "state": "MERGED",
+  "additions": 30,
+  "deletions": 0,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "docs/notes.md",
+    "additions": 30,
+    "deletions": 0
+   }
+  ],
+  "body": "## Summary\nPRIVATE-MARKER\n\n## Independent review\n\ncodex, two findings, fixed",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 4,
+  "title": "Big",
+  "headRefName": "b4",
+  "baseRefName": "main",
+  "createdAt": "2026-11-10T12:00:00Z",
+  "mergedAt": "2026-11-10T12:00:00Z",
+  "state": "MERGED",
+  "additions": 1400,
+  "deletions": 0,
+  "changedFiles": 2,
+  "files": [
+   {
+    "path": "src/b.py",
+    "additions": 900,
+    "deletions": 0
+   },
+   {
+    "path": "pubspec.lock",
+    "additions": 500,
+    "deletions": 0
+   }
+  ],
+  "body": "## Summary\nPRIVATE-MARKER\n\n## Independent review\n\nTier: council.\n\n| round | reviewer | head | P0/P1 | P2 | P3 | open |\n|---|---|---|---|---|---|---|\n| 1 | codex `gpt-6.2-astra`, high | abc1234 | 2 | 0 | 0 | 0 |\n| 1 | antigravity `gemini-4-neon`, high | `abc1234` | 1 | 1 | 0 | 0 |\n| 2 | codex `gpt-6.2-astra`, high | def5678 | 0 | 0 | 0 | 0 |\n\n### Round 1\n\n| # | Seat | Sev | Finding | Disposition |\n|---|---|---|---|---|\n| 1 | Astra | P1 | PRIVATE-MARKER | Fixed |\n| 2 | Astra, Neon | P1 | x \\| y | Fixed |\n| 3 | Neon | P2 | z | Fixed |\n\n## Test plan\n- [x] y",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 5,
+  "title": "Big two",
+  "headRefName": "b5",
+  "baseRefName": "main",
+  "createdAt": "2026-11-11T12:00:00Z",
+  "mergedAt": "2026-11-11T12:00:00Z",
+  "state": "MERGED",
+  "additions": 850,
+  "deletions": 0,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "src/c.py",
+    "additions": 850,
+    "deletions": 0
+   }
+  ],
+  "body": "## Summary\nPRIVATE-MARKER\n\n## Independent review\n\nTier: council.\n\n| round | reviewer | head | P0/P1 | P2 | P3 | open |\n|---|---|---|---|---|---|---|\n| 1 | codex `gpt-6.2-astra`, high | abc1234 | 2 | 1 | 0 | 0 |\n| 1 | antigravity `gemini-4-neon`, high | `abc1234` | 1 | 1 | 0 | 0 |\n| 2 | codex `gpt-6.2-astra`, high | def5678 | 0 | 0 | 0 | 0 |\n",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 6,
+  "title": "Update deps",
+  "headRefName": "b6",
+  "baseRefName": "main",
+  "createdAt": "2026-11-11T13:00:00Z",
+  "mergedAt": "2026-11-11T13:00:00Z",
+  "state": "MERGED",
+  "additions": 2,
+  "deletions": 2,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "package.json",
+    "additions": 2,
+    "deletions": 2
+   }
+  ],
+  "body": "",
+  "author": {
+   "login": "app/renovate",
+   "is_bot": true
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 7,
+  "title": "Release 1.2",
+  "headRefName": "b7",
+  "baseRefName": "main",
+  "createdAt": "2026-11-11T14:00:00Z",
+  "mergedAt": "2026-11-11T14:00:00Z",
+  "state": "MERGED",
+  "additions": 1,
+  "deletions": 1,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "VERSION",
+    "additions": 1,
+    "deletions": 1
+   }
+  ],
+  "body": "",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 8,
+  "title": "Hook",
+  "headRefName": "b8",
+  "baseRefName": "main",
+  "createdAt": "2026-11-12T09:00:00Z",
+  "mergedAt": "2026-11-12T09:00:00Z",
+  "state": "MERGED",
+  "additions": 250,
+  "deletions": 0,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "hooks/gate.sh",
+    "additions": 250,
+    "deletions": 0
+   }
+  ],
+  "body": "No independent review, codex was down.",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 9,
+  "title": "Spec",
+  "headRefName": "b9",
+  "baseRefName": "main",
+  "createdAt": "2026-11-12T10:00:00Z",
+  "mergedAt": "2026-11-12T10:00:00Z",
+  "state": "MERGED",
+  "additions": 40,
+  "deletions": 0,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "docs/specs/x.md",
+    "additions": 40,
+    "deletions": 0
+   }
+  ],
+  "body": "",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 10,
+  "title": "Post-merge fixup",
+  "headRefName": "b10",
+  "baseRefName": "main",
+  "createdAt": "2026-11-12T11:00:00Z",
+  "mergedAt": "2026-11-12T11:00:00Z",
+  "state": "MERGED",
+  "additions": 5,
+  "deletions": 0,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "src/z.py",
+    "additions": 5,
+    "deletions": 0
+   }
+  ],
+  "body": "",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 11,
+  "title": "Declined seat",
+  "headRefName": "b11",
+  "baseRefName": "main",
+  "createdAt": "2026-11-13T09:00:00Z",
+  "mergedAt": "2026-11-13T09:00:00Z",
+  "state": "MERGED",
+  "additions": 801,
+  "deletions": 0,
+  "changedFiles": 1,
+  "files": [
+   {
+    "path": "src/d.py",
+    "additions": 801,
+    "deletions": 0
+   }
+  ],
+  "body": "## Summary\nPRIVATE-MARKER\n\n## Independent review\n\nTier: council.\n\n| round | reviewer | head | P0/P1 | P2 | P3 | open |\n|---|---|---|---|---|---|---|\n| 1 | codex `gpt-6.2-astra`, high | abc1234 | 2 | 0 | 0 | 0 |\n| 1 | antigravity `gemini-4-neon`, high | `abc1234` | 0 | 0 | 0 | 0 |\n| 2 | codex `gpt-6.2-astra`, high | def5678 | 0 | 0 | 0 | 0 |\n\n### Round 1\n\n| # | Seat | Sev | Finding | Disposition |\n|---|---|---|---|---|\n| 1 | Astra | P1 | PRIVATE-MARKER | Fixed |\n| 2 | Astra, Neon | P1 | x \\| y | Fixed |\n| 3 | Neon | P1 | z | Declined: by design |\n",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ },
+ {
+  "number": 12,
+  "title": "Huge",
+  "headRefName": "b12",
+  "baseRefName": "main",
+  "createdAt": "2026-11-13T10:00:00Z",
+  "mergedAt": "2026-11-13T10:00:00Z",
+  "state": "MERGED",
+  "additions": 1000,
+  "deletions": 0,
+  "changedFiles": 120,
+  "files": [
+   {
+    "path": "src/m0.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m1.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m2.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m3.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m4.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m5.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m6.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m7.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m8.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m9.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m10.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m11.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m12.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m13.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m14.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m15.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m16.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m17.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m18.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m19.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m20.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m21.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m22.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m23.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m24.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m25.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m26.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m27.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m28.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m29.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m30.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m31.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m32.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m33.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m34.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m35.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m36.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m37.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m38.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m39.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m40.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m41.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m42.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m43.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m44.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m45.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m46.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m47.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m48.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m49.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m50.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m51.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m52.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m53.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m54.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m55.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m56.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m57.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m58.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m59.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m60.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m61.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m62.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m63.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m64.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m65.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m66.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m67.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m68.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m69.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m70.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m71.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m72.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m73.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m74.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m75.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m76.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m77.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m78.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m79.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m80.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m81.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m82.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m83.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m84.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m85.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m86.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m87.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m88.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m89.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m90.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m91.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m92.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m93.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m94.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m95.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m96.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m97.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m98.py",
+    "additions": 1,
+    "deletions": 0
+   },
+   {
+    "path": "src/m99.py",
+    "additions": 1,
+    "deletions": 0
+   }
+  ],
+  "body": "",
+  "author": {
+   "login": "vossiman",
+   "is_bot": false
+  },
+  "comments": [],
+  "reviews": []
+ }
+]
