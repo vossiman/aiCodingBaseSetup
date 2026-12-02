@@ -122,13 +122,26 @@ check_prs() {
 # What the merge gate would answer for this PR. Nothing is merged: the gate's
 # pre phase only reads.
 merge_gate() {
-  local hook="$HOME/.claude/hooks/dev-process-gate.sh" call answer
+  local hook="$HOME/.claude/hooks/dev-process-gate.sh" call raw answer rc err sep=$'\x1e'
+  # Codex runs its own managed copy, which is updated on its own schedule.
+  local managed="${CODEX_MANAGED_DIR:-/etc/codex}/hooks/dev-process-gate.sh"
+  [ -n "${CODEX_THREAD_ID:-}" ] && [ -f "$managed" ] && hook=$managed
   [ -f "$hook" ] || { echo "not checked, the gate hook is not installed"; return 0; }
   command -v jq >/dev/null || { echo "not checked, jq is not installed"; return 0; }
   call=$(jq -nc --arg d "$PWD" --arg c "gh pr merge $1" \
     '{session_id:"wrapup-check",cwd:$d,tool_name:"Bash",tool_input:{command:$c}}')
-  answer=$(timeout 90 bash "$hook" claude pre <<<"$call" 2>/dev/null) \
-    || { echo "not checked, the gate hook did not finish"; return 0; }
+  # stdout, exit code and stderr, apart: an empty answer with a message on
+  # stderr was not a check.
+  raw=$({ err=$(timeout 90 bash "$hook" claude pre <<<"$call" 2>&1 >&3)
+          printf '%s%s%s%s' "$sep" "$?" "$sep" "$err"; } 3>&1)
+  answer=${raw%%"$sep"*} raw=${raw#*"$sep"}
+  rc=${raw%%"$sep"*} err=${raw#*"$sep"}
+  [ "$rc" = 0 ] || { echo "not checked, the gate hook did not finish"; return 0; }
+  if [ -z "$answer" ] && [ -n "$err" ]; then
+    err=$(sed -n 's/^dev-process-gate: //p' <<<"$err" | head -1)
+    echo "not checked. ${err:-the gate hook printed an error}"
+    return 0
+  fi
   [ -n "$answer" ] || { echo "no objection"; return 0; }
   jq -r 'def text: sub("^dev-process-gate: "; "") | gsub("\\s+"; " ");
     if .hookSpecificOutput.permissionDecision == "deny"

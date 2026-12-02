@@ -55,6 +55,10 @@ hold the merge up; the conditions of section 6 still apply. "blocks the merge"
 names the tier and what is missing. After "not checked" or a note, establish
 the review state yourself, from `tier.sh` and the PR body.
 
+Then deal with each open PR of this session, with or without a ticket: run
+the review it still lacks and merge it, as far as section 6 allows. One that
+stays open carries over by its URL, and its body says what is left.
+
 ## 3. Tickets
 
 Use the `kanban` MCP. Its server instructions are canonical and win over this
@@ -72,9 +76,8 @@ For each ticket:
   ticket in Waiting closes through `resolve_feedback` instead.
 - Complete it only with evidence, once its acceptance criteria are met on the
   target branch. Merged is enough. Do not check deployment.
-- For this session's open PR, run a missing review and merge it when section 6
-  allows. Otherwise release with reason `feedback` and name the
-  `feedback_target`.
+- When its PR stays open after section 2, release with reason `feedback` and
+  name the `feedback_target`.
 - Read the body as a stranger would. If it describes an old plan, update it.
 - Release any claim you still hold before finishing.
 
@@ -108,7 +111,8 @@ The owner's explicit invocation authorizes these, for work that is mine:
 - run the review this session's open PR still lacks, when
   `bash ~/.claude/skills/review-by-harness/tier.sh` prints tier `single` (after
   a fetch, and with `--base origin/<branch>` when the PR targets another branch
-  than the default). Use the `review-by-harness` skill, fix what holds up on
+  than the default) and the PR's URL names the repository behind `origin`,
+  which is where the review fetches it from. Use the `review-by-harness` skill, fix what holds up on
   the branch and add the reviewer's `Reviewed:` line to the PR body. The rounds
   follow that skill. When they would take the wrap-up past about an hour, stop
   after the round at hand, push its fixes and let the PR carry over. At tier
@@ -172,6 +176,7 @@ this run could not fix:
 These are not blockers. They carry over:
 
 - unfinished work with a ticket whose handoff lets a stranger continue
+- an open PR of this session whose body says what is left, such as its review
 - a decision or merge that waits on the owner, written on its ticket with what
   the owner needs to know
 - work running outside this session, such as a remote job, with its watch points
@@ -183,8 +188,9 @@ a carry-over item off the list.
 Then list, leaving out empty groups:
 
 - **Blockers:** numbered, with what each needs and who acts.
-- **Carries over:** one per line, with the ticket and who acts next. Put what
-  waits on the owner first, then an open PR that still needs its review.
+- **Carries over:** one per line, with the ticket, or the PR where there is no
+  ticket, and who acts next. Put what waits on the owner first, then an open
+  PR that still needs its review.
 - **Next session:** when work carries over, one line per piece of work that the
   owner can paste to start it, naming the ticket and the first step.
 - **Fixed:** what this run changed.

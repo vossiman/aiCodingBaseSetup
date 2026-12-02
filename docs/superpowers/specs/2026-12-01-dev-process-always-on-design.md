@@ -466,9 +466,10 @@ a fifth about wrap-up. The owner decided:
    question, and neither does a finding that does not hold up. In #320 that
    would have been one question in four rounds.
 5. **Wrap-up follows the process.** `/wrapup` runs a review that this
-   session's open PR still lacks when the tier is single, and merges. A
-   council PR carries over. Its `check.sh` prints what the merge gate would
-   answer for the open PR. The skill points at rules 2 and 5 where it used
+   session's open PR still lacks when the tier is single, and merges. A PR
+   that still needs a council review carries over; one whose review is
+   settled merges under the usual conditions. Its `check.sh` prints what the
+   merge gate would answer for the open PR. The skill points at rules 2 and 5 where it used
    to restate them, and the global section names it: a check of the rules,
    not a second chance.
 

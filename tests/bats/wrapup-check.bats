@@ -22,6 +22,9 @@ done
 EOF
   chmod +x "$WORK/bin/gh"
   export PATH="$WORK/bin:$PATH"
+  # The gate copy that check.sh asks must not depend on who runs the suite.
+  unset CODEX_THREAD_ID
+  export CODEX_MANAGED_DIR="$WORK/etc-codex"
 
   git init -q --bare "$WORK/origin.git"
   git clone -q "$WORK/origin.git" "$WORK/repo" 2>/dev/null
@@ -155,6 +158,7 @@ gate_stub() {
   cat > "$HOME/.claude/hooks/dev-process-gate.sh" <<'STUB'
 #!/usr/bin/env bash
 { printf '%s ' "$@"; cat; echo; } >> "$HOME/gate.log"
+[ -z "${GATE_STUB_ERR:-}" ] || printf '%s\n' "$GATE_STUB_ERR" >&2
 printf '%s' "${GATE_STUB_OUT:-}"
 exit "${GATE_STUB_STATUS:-0}"
 STUB
@@ -197,6 +201,38 @@ github_origin() {
   GATE_STUB_STATUS=3 run bash "$CHECK"
   [ "$status" -eq 0 ]
   [[ "$output" == *"#7 merge gate: not checked, the gate hook did not finish"* ]]
+}
+
+@test "a gate that says on stderr that it checked nothing is not 'no objection'" {
+  github_origin
+  gate_stub
+  export GH_STUB_JSON='[{"number":7,"title":"t","url":"u","isDraft":false,"mergeable":"MERGEABLE","statusCheckRollup":[]}]'
+  GATE_STUB_ERR='dev-process-gate: python3 is missing, nothing was checked' run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: not checked. python3 is missing, nothing was checked"* ]]
+  GATE_STUB_ERR='Traceback (most recent call last):' run bash "$CHECK"
+  [[ "$output" == *"#7 merge gate: not checked. the gate hook printed an error"* ]]
+  if [[ "$output" == *Traceback* ]]; then false; fi
+  # With an answer on stdout, the same text on stderr is the note itself.
+  GATE_STUB_ERR='dev-process-gate: x' GATE_STUB_OUT='{"systemMessage":"dev-process-gate: x was not checked."}' run bash "$CHECK"
+  [[ "$output" == *"#7 merge gate: note. x was not checked."* ]]
+}
+
+@test "under Codex the managed copy of the gate is asked" {
+  github_origin
+  gate_stub
+  export GH_STUB_JSON='[{"number":7,"title":"t","url":"u","isDraft":false,"mergeable":"MERGEABLE","statusCheckRollup":[]}]'
+  export CODEX_MANAGED_DIR="$WORK/etc-codex"
+  mkdir -p "$CODEX_MANAGED_DIR/hooks"
+  printf '#!/usr/bin/env bash\ncat >/dev/null\necho managed >> "$HOME/managed.log"\n' > "$CODEX_MANAGED_DIR/hooks/dev-process-gate.sh"
+  run env -u CODEX_THREAD_ID bash "$CHECK"
+  [ -e "$HOME/gate.log" ]
+  [ ! -e "$HOME/managed.log" ]
+  rm "$HOME/gate.log"
+  CODEX_THREAD_ID=t-1 run bash "$CHECK"
+  [[ "$output" == *"#7 merge gate: no objection"* ]]
+  [ -e "$HOME/managed.log" ]
+  [ ! -e "$HOME/gate.log" ]
 }
 
 @test "without an open PR the merge gate is not asked" {
