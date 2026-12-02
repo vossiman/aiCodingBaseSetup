@@ -353,7 +353,9 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    the tier is single or council and no review is recorded for the head or
    an ancestor of it. The owner's waiver is a line `Owner waiver: <their
    words>` in the PR body; no other wording waives. HTML comments and fenced
-   code count for neither line, nor for the review section. Outside a table,
+   code count for neither line, nor for the review section; neither line
+   counts when it is indented, and a table column titled as a fix names no
+   reviewed commit. Outside a table,
    a pending word holds up the merge only in a sentence about the review (a
    word that starts with `review`, a reviewer's name, `round` or `seat`) or
    on its own; a negated form such as "no reviews pending" holds it up too.

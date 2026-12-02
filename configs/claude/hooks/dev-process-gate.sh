@@ -227,7 +227,7 @@ MENTION = re.compile(r"%s.*?%s.*?%s" % (WORD % "gh", WORD % "pr", WORD % "(creat
 # Words in a commit message, a search pattern or other prose are not a call.
 STARTS = (r"(?:(?:^|[;&|\n(){])(?:[ \t]*(?:if|elif|then|else|do|while|until|!)(?![\w-]))*"
           r"|\b(?:bash|sh|zsh|dash|ksh)\b[^\n;&|]*?[ \t]-\w*c[ \t]+['\"])")
-LEADING_CD = re.compile(r"\s*cd[ \t]+(?:([^\s'\"$`\\;&|<>(){}#]+)|'([^'$`\\\n]*)'|\"([^\"$`\\\n]*)\")[ \t]*&&")
+LEADING_CD = re.compile(r"\s*cd[ \t]+(?:([^\s'\"$`\\;&|<>(){}#]+)|'([^'$`\\\n]*)'|\"([^\"$`\\\n]*)\")[ \t]*(?:&&|;)")
 FLAG_WORDS = r"(?:-\S+(?:[ \t]+[^-\s]\S*)?[ \t]+)*"
 CALL_AT = re.compile(
     STARTS + r"[ \t]*(?:\w+=\S*[ \t]+)*"
@@ -276,7 +276,7 @@ def gh_call(words, cwd):
     if sub not in VALUE_FLAGS:
         return None
     flags, plain = flags_of(sub, rest)
-    if any(flags.get(k, "false").lower() not in ("false", "0") for k in ("help", "dry-run", "disable-auto")):
+    if any(flags.get(k, "false").lower() not in ("false", "f", "0") for k in ("help", "dry-run", "disable-auto")):
         return None
     body, body_file = None, flags.get("body-file")
     if body_file is None and "body" in flags:
@@ -504,12 +504,13 @@ SEPARATE = ("For a separate PR with the owner's reason, call gh pr create as its
 def visible(body):
     """The body without HTML comments and fenced code: examples are not evidence."""
     body = re.sub(r"(?s)<!--.*?-->", "", (body or "").replace("\r\n", "\n"))
-    # A fence may sit in a quote or a list item.
-    return re.sub(r"(?ms)^[ \t>]*(`{3,}|~{3,}).*?(?:^[ \t>]*\1[`~]*[ \t]*$|\Z)", "", body)
+    # A fence may sit in a quote or a list item, also right after the list marker.
+    return re.sub(r"(?ms)^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,}).*?(?:^[ \t>]*\1[`~]*[ \t]*$|\Z)", "", body)
 
 def has_line(body, label):
-    """True when the body has a line '<label>: <text>' with real text in it."""
-    found = re.finditer(r"(?mi)^[ \t>*_-]*%s[*_]*:[ \t*_]*(.*)$" % label, visible(body))
+    """True when the body has a line '<label>: <text>' with real text in it.
+    The line is not indented: indented text is an example or a code block."""
+    found = re.finditer(r"(?mi)^(?:>[ \t]*)*(?:[-*+][ \t]+)?[*_]*%s[*_]*:[ \t*_]*(.*)$" % label, visible(body))
     return any(not PLACEHOLDER.match(m.group(1)) for m in found)
 
 def gate_create(call, session, earlier):
@@ -582,10 +583,11 @@ def read_section(section):
     that cell; pending when a line outside a table, or a reviewer cell or the
     cell after it, says the review is still to come."""
     lines, kept, named, pending, column, block = section.splitlines(), [], False, False, None, False
+    fixes = set()
     for n, line in enumerate(lines):
         first, block = not block, "|" in line
         if not block:
-            column = None
+            column, fixes = None, set()
             kept.append(line)
             # A negated form ("no reviews pending") counts too: it is not told from "no findings, review pending".
             pending = pending or any(PENDING.search(s)
@@ -599,6 +601,8 @@ def read_section(section):
         follows = lines[n + 1] if n + 1 < len(lines) else ""
         if SEPARATOR.fullmatch(follows) or (first and not titles[0] and any(titles) and "|" in follows):
             column = next((k for k, c in enumerate(cells) if re.search(r"(?i)\breviewers?\b", c)), None)
+            # A column of fix commits names commits that nobody reviewed.
+            fixes = {k for k, c in enumerate(cells) if re.search(r"(?i)\bfix", c)}
             continue
         at = 1 if titles[0] else column
         if at is not None:
@@ -606,7 +610,7 @@ def read_section(section):
             if PLACEHOLDER.match(cells[at] if at < len(cells) else ""):
                 continue
             named = True
-        kept.append(line)
+        kept.append(" | ".join(c for k, c in enumerate(cells) if k not in fixes) if fixes else line)
     return "\n".join(kept), named, pending
 
 def review_section(body):

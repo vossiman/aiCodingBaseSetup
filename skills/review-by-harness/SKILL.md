@@ -69,7 +69,9 @@ body's "Independent review" section names a reviewer and a reviewed commit
 that is the PR's head or an ancestor of it, or the body has an
 `Owner waiver: <their words>` line. A table header, a placeholder and the
 unfilled PR template name no reviewer, and no other wording waives. Fenced
-code and HTML comments count for nothing. Outside a table, a pending word
+code and HTML comments count for nothing, an indented line is no waiver, and
+a table column titled as a fix names no reviewed commit. Outside a table, a
+pending word
 holds up the merge only in a sentence about the review (a word that starts
 with `review`, a reviewer's name, `round` or `seat`) or on its own. A
 negated form such as "no reviews pending" holds it up too: write that all

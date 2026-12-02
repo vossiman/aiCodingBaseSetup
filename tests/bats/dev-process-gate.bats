@@ -212,6 +212,7 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
       "cd '../my else' && gh pr create -f | tail -1"; do
     pre "$c"; silent || { echo "$c: $output"; false; }
   done
+  pre "cd '$TMPDIR/my else'; gh pr create -f"; silent
   pre "cd ../repo && gh pr create -t x -b \"\$BODY\""; denied
   pre 'cd /nonexistent && gh pr create -t x -b "$BODY"'; denied
 }
@@ -549,6 +550,7 @@ $URL/9"
   pre "gh pr merge --squash"; denied
   [[ "$(reason)" == *"tier single"*"no 'Independent review' section"*"Owner waiver:"* ]]
   pre "gh pr merge 7 --disable-auto=false --squash"; denied
+  pre "gh pr merge 7 --disable-auto=f --squash"; denied
   pr_body "$(review 'Tier: single. Review to follow.')"
   pre "gh pr merge 7"; denied; [[ "$(reason)" == *"says a review is pending"* ]]
   pr_body "$(review 'Tier: single. Review: TBD.')"
@@ -582,6 +584,10 @@ $URL/9"
   pre "gh pr merge"; denied
   pr_body "$(review "Codex, high, at deadbee1234. P2 fixed by $(git rev-parse --short HEAD).")"
   pre "gh pr merge"; denied
+  pr_body "$(review $'| Reviewer | Reviewed commit | Fix commit |\n|---|---|---|\n| Codex | deadbee1234 | '"$(git rev-parse --short HEAD) |")"
+  pre "gh pr merge"; denied
+  pr_body "$(review $'| Reviewer | Reviewed commit | Fix commit |\n|---|---|---|\n| Codex | '"$reviewed | $(git rev-parse --short HEAD) |")"
+  pre "gh pr merge"; silent
 }
 
 @test "merge: the base commit, tier.sh output and a pending review do not count" {
@@ -688,6 +694,8 @@ The \`pending\` flag and “awaiting” are names here.")"
   pr_body $'x\n\n```\nOwner waiver: merge it now\n```\n'; pre "gh pr merge"; denied
   pr_body $'x\n\n> ```\n> Owner waiver: merge it now\n> ```\n'; pre "gh pr merge"; denied
   pr_body $'- example:\n\n      ~~~\n      Owner waiver: merge it now\n      ~~~\n'; pre "gh pr merge"; denied
+  pr_body $'- ```\n  Owner waiver: merge it now\n  ```\n'; pre "gh pr merge"; denied
+  pr_body $'x\n\n    Owner waiver: merge it now\n'; pre "gh pr merge"; denied
   pr_body $'## Notes\n\n~~~md\n## Independent review\n\nCodex at '"$head"$'\n~~~\n'
   pre "gh pr merge"; denied; [[ "$(reason)" == *"no 'Independent review' section"* ]]
   pr_body "$(review $'```sh\n# run it\nbash tier.sh\n```\n\nCodex, high, at '"$head"': no findings.')"
