@@ -267,20 +267,65 @@ and restores the files after normal exit or handled HUP/INT/TERM signals.
 
 ### In T3 Code
 
-`run.sh` starts the reviewer as a child process of your shell. T3 shows only
+`run.sh` starts the reviewer as a child process of a shell. T3 shows only
 the threads it started itself, so the reviewer never appears there, and a
-thread that goes idle while the review runs looks finished. A foreground run
-keeps the thread in Working by itself, for as long as your shell tool lets a
-command run. Before you run it in the background, check that the tool
-`t3_background_wait` is offered: pass it the background task's ID and the
-thread stays in Working until the review ends. T3 offers that tool per
-provider, and the other T3 tools say nothing about it: on T3 0.1.13 Claude,
-Cursor and OpenCode threads have it and Codex threads do not. Without it, run
-`run.sh` in the foreground, or wait for it the way your harness waits for a
-shell command, and do not end the turn while it runs. Never start the reviewer itself as a T3 child (`delegate_task`
-with the review as its task): T3 has no read-only mode for children, so such
-a review loses the read-only tools, the throwaway worktree and the
-`Reviewed:` line. Outside T3 nothing changes.
+thread that goes idle while the review runs looks finished.
+
+**When `delegate_task` is offered, give each reviewer a wrapper child**
+(owner decision, 2026-12-02). The child is a T3 thread under yours whose
+only job is to run `run.sh` and report. The owner then sees one agent per
+reviewer, in Working for as long as the review runs, and the reviewer itself
+stays inside `run.sh` with its read-only tools and throwaway worktree. Start
+one child per reviewer, a council's two side by side, on the Claude provider
+with the Haiku family at low effort: the child needs `t3_background_wait`,
+which Claude threads have, and it does no thinking of its own. Where Claude
+is not offered, take the cheapest model of another provider whose threads
+have that tool, and with none run `run.sh` yourself. The child's task is
+this text with the command filled in:
+
+```
+You are a thin wrapper around a review script. Your only job is to run one
+command, wait for it to finish, and report what it printed. You review
+nothing yourself.
+
+Run exactly this command, as a background command:
+
+<the full run.sh command, with absolute paths>
+
+Right after starting it, call `t3_background_wait` with the background
+task's ID, then wait for the completion notification. Do not poll, and do
+not start the command a second time.
+
+Run no other command that changes anything, start no subagents, and add,
+drop or reword no finding. If the command fails, report the exit code and
+the last 40 lines of output as they are, and do not retry.
+
+When it finishes, reply with the exit code and the script's output from the
+first `###` heading to the end, verbatim, in a code block. State no run
+time.
+```
+
+The child's reply tells you that the run ended; it is not the review. Read
+the findings from `.review-round/review.md` in the review worktree, and
+check the `Reviewed:` line the child quotes against `run.json` and
+`reviewed-head` beside it before the line goes into the PR body. On
+aiCodingBaseSetup #324 the wrapper's report matched the file word for word
+and still stated a run time of twelve minutes for a run of two and a half.
+
+Never give a child the review itself as its task: T3 has no read-only mode
+for children, so such a review loses the read-only tools, the throwaway
+worktree and the `Reviewed:` line.
+
+Without `delegate_task` you run `run.sh` yourself: outside T3, where nothing
+changes, and as a T3 child, which starts no children of its own. In a T3
+thread a foreground run keeps the thread in Working by itself, for as long
+as your shell tool lets a command run. Before you run it in the background,
+check that the tool `t3_background_wait` is offered: pass it the background
+task's ID and the thread stays in Working until the review ends. T3 offers
+that tool per provider, and the other T3 tools say nothing about it: on T3
+0.1.13 Claude, Cursor and OpenCode threads have it and Codex threads do not.
+Without it, run `run.sh` in the foreground, or wait for it the way your
+harness waits for a shell command, and do not end the turn while it runs.
 
 ## Your job when it finishes
 
