@@ -12,15 +12,12 @@
       { "command": "bash \"{{HOME}}/.claude/hooks/cursor-shell-guard.sh\"", "failClosed": true }
     ],
     "preToolUse": [
-      { "command": "bash \"{{HOME}}/.claude/hooks/dev-process-gate.sh\" cursor pre", "timeout": 60 },
       { "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" cursor preToolUse", "failClosed": true }
     ],
     "postToolUse": [
-      { "command": "bash \"{{HOME}}/.claude/hooks/dev-process-gate.sh\" cursor post", "timeout": 60 },
       { "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" cursor postToolUse" }
     ],
     "postToolUseFailure": [
-      { "command": "bash \"{{HOME}}/.claude/hooks/dev-process-gate.sh\" cursor post", "timeout": 60 },
       { "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" cursor postToolUseFailure" }
     ],
     "subagentStart": [

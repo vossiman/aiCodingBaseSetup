@@ -16,8 +16,7 @@ AICODING_ROOT_STATUS="${AICODING_ROOT_STATUS:-/var/lib/aicoding-root/status}"
 # Every script requirements.toml references, all from configs/claude/hooks:
 # codex runs the same hook contract, so the same files serve both CLIs.
 CODEX_MANAGED_HOOKS=(bw-deny-files.sh kanban-work-hook.sh redact-sessions-hook.sh
-  redact-sessions-pending.sh memory-hint.sh check-archived-docs.sh agent-working.sh
-  dev-process-gate.sh)
+  redact-sessions-pending.sh memory-hint.sh check-archived-docs.sh agent-working.sh)
 
 # codex_managed_state <blueprint-root>: compare /etc/codex with the blueprint.
 # 0 current, 1 needs writing, 2 blueprint sources missing, 3 requirements.toml

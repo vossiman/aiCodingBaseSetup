@@ -22,7 +22,7 @@
     },
     ".gemini/config/hooks.json": {
       "source": "configs/antigravity/hooks.json",
-      "owned": ["aicoding-guard", "aicoding-guard-process", "aicoding-kanban", "aicoding-redact"],
+      "owned": ["aicoding-guard", "aicoding-kanban", "aicoding-redact"],
       "seeded": []
     },
     ".gemini/antigravity-cli/settings.json": {
