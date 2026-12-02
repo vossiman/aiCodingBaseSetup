@@ -123,6 +123,31 @@ pr() { jq -r --argjson n "$1" ".prs[] | select(.number == \$n) | $2" "$TMPDIR/pr
   [ "$(jq -c .claude.subagent_refused_launches "$TMPDIR/collect.json")" = '{"agent-1":1}' ]
 }
 
+@test "collect: a run.sh refusal in a Codex command's output counts once, across hosts too" {
+  local refusal='--model is not a model id. Take the arguments from: bash routes.sh <entry> <role> --review-args'
+  command_item() {  # <time> <call id> <output>
+    jq -nc --arg t "$1" --arg id "$2" --arg out "$3" '{timestamp: $t, type: "event_msg",
+      payload: {type: "item_completed", item: {type: "CommandExecution", id: $id, aggregated_output: $out}}}'
+  }
+  {
+    jq -nc '{timestamp: "2026-11-11T09:00:00.000Z", type: "session_meta", payload: {id: "c-ref", cwd: "/home/u/local_dev/alpha"}}'
+    jq -nc '{timestamp: "2026-11-11T09:00:00.000Z", type: "turn_context", payload: {model: "gpt-6.2-sol"}}'
+    command_item 2026-11-11T09:00:01.000Z call-1 "$refusal"
+    jq -nc --arg out "$refusal" '{timestamp: "2026-11-11T09:00:01.000Z", type: "response_item",
+      payload: {type: "custom_tool_call_output", call_id: "call-1", output: [{type: "text", text: $out}]}}'
+    command_item 2026-11-11T09:00:02.000Z call-2 "    echo \"$refusal\" >&2"
+    command_item 2026-11-11T09:00:03.000Z call-3 'all fine'
+    command_item 2026-11-20T09:00:00.000Z call-4 "$refusal"
+  } > "$F/codex/2026/11/10/rollout-refused.jsonl"
+  collect
+  [ "$(jq -c .codex.refused_launches "$TMPDIR/collect.json")" = '["c-ref:call-1"]' ]
+  prs
+  jq '.host = "server"' "$TMPDIR/collect.json" > "$TMPDIR/server.json"
+  python3 "$M" report --collect "$TMPDIR/collect.json" "$TMPDIR/server.json" --prs "$TMPDIR/prs.json" > "$TMPDIR/report.md"
+  grep -qF '| Failed review launches | 26 (3.8 a week) | 0 | 5 (8.8 a week) |' "$TMPDIR/report.md"
+  grep -qF 'plus 3 launches that `run.sh` refused for that reason (1 of them in Codex sessions)' "$TMPDIR/report.md"
+}
+
 @test "collect: runs from stdin as a single file and prints no transcript text" {
   cd "$TMPDIR"
   python3 - collect --since 2026-11-10 --until 2026-11-13 \
@@ -263,6 +288,26 @@ pr() { jq -r --argjson n "$1" ".prs[] | select(.number == \$n) | $2" "$TMPDIR/pr
   [ "$(pr 95 '"\(.review) \(.review_rows) \(.council)"')" = "reviewed 1 null" ]
   [ "$(pr 96 '"\(.review) \(.review_rows)"')" = "none 0" ]
   [ "$(jq -c .notes "$TMPDIR/prs.json")" = '[]' ]
+}
+
+@test "prs: a reviewer named only in an unfilled score row is no review, prose outside the table still counts" {
+  local table='## Independent review
+
+| round | reviewer | head | P0/P1 | P2 | P3 | open |
+|---|---|---|---|---|---|---|
+| 1 | Codex | TBD | | | | |'
+  add_pr pr 95 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 ".body = $(jq -n --arg t "$table" '$t')"
+  add_pr pr 96 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 \
+    ".body = $(jq -n --arg t "$table" '"Codex reviewed it, no findings.\n\n" + $t')"
+  add_pr pr 97 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 \
+    ".body = $(jq -n --arg t "$table" '$t') | .comments = [{body: \"Codex review: no findings\"}]"
+  add_pr pr 98 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 \
+    ".body = $(jq -n --arg t "$table" '$t + "\n\nCodex review pending, round 1 to follow."')"
+  prs
+  [ "$(pr 95 '"\(.review) \(.review_rows) \(.reviewers | length)"')" = "none 0 0" ]
+  [ "$(pr 96 '"\(.review) \(.reviewers | join(","))"')" = "reviewed codex" ]
+  [ "$(pr 97 '"\(.review) \(.reviewers | join(","))"')" = "reviewed codex" ]
+  [ "$(pr 98 .review)" = reviewed ]
 }
 
 @test "prs: a PR that breaks the parser is a note and the run goes on" {
@@ -428,6 +473,26 @@ CASES
   python3 "$M" report --collect "$TMPDIR/collect.json" --prs "$TMPDIR/prs.json" --tickets "$TMPDIR/tickets.json" > "$TMPDIR/report.md"
   grep -qF 'by a small PR: ALPHA-40, ALPHA-70' "$TMPDIR/report.md"
   grep -qF '2 references name a PR that the `prs` file does not hold' "$TMPDIR/report.md"
+}
+
+@test "report: a quick close that names a PR missing from prs is left out and listed" {
+  collect; prs
+  [ "$(pr 10 .lines)" -le 50 ]
+  [ "$(pr 4 .lines)" -gt 200 ]
+  jq '.tickets = [
+    {key: "ALPHA-20", pr_refs: ["#10", "#77"]},
+    {key: "ALPHA-21", pr_refs: ["#4", "#77"]},
+    {key: "ALPHA-22", pr_refs: ["#77"]},
+    {key: "ALPHA-23", pr_refs: ["#10"]}
+    ] | .tickets[] += {repo: "alpha", status: "done", created_at: "2026-11-12T09:00:00", done_at: "2026-11-12T13:00:00"}' \
+    "$F/tickets.json" > "$TMPDIR/tickets.json"
+  python3 "$M" report --collect "$TMPDIR/collect.json" --prs "$TMPDIR/prs.json" --tickets "$TMPDIR/tickets.json" > "$TMPDIR/report.md"
+  cat "$TMPDIR/report.md"
+  grep -qF '| 47 (6.9 a week) | under 5 | 1 (1.8 a week) |' "$TMPDIR/report.md"
+  grep -qF 'by a small PR: ALPHA-23' "$TMPDIR/report.md"
+  grep -qF 'name a PR missing from `prs`, not counted: ALPHA-20, ALPHA-22' "$TMPDIR/report.md"
+  grep -qF '3 references name a PR that the `prs` file does not hold. 2 tickets with such a reference are left out' \
+    "$TMPDIR/report.md"
 }
 
 @test "collect: /wrapup and \$wrapup, in Claude Code and in Codex, count the same tickets" {

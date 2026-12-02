@@ -229,10 +229,13 @@ def scan_codex(path, in_range):
     sid = model = stamp = cwd = None
     review = in_wrapup = False
     wrapups = wrapup_tickets = with_reason = 0
+    refusals = []
     with open(path, errors='replace') as handle:
         for line in handle:
+            # A command's output is read only when it may hold a refusal: most of a rollout is output.
             if not any(key in line for key in ('"session_meta"', '"turn_context"', '"thread_settings_applied"',
-                                               'ReviewMode', 'review_mode', '"UserMessage"', '"McpToolCall"')):
+                                               'ReviewMode', 'review_mode', '"UserMessage"', '"McpToolCall"',
+                                               'is not a model id')):
                 continue
             try:
                 record = json.loads(line)
@@ -265,9 +268,14 @@ def scan_codex(path, in_range):
                       and str(item.get('tool')).split('__')[-1] == 'create_ticket'):
                     wrapup_tickets += 1
                     with_reason += has_reason(item['arguments'] if isinstance(item.get('arguments'), dict) else {})
-    return dict(id=sid or os.path.basename(path), repo=repo_of(cwd), in_range=in_range(stamp or ''), review=review,
+                elif (item.get('type') == 'CommandExecution' and now
+                      and REFUSED.search(str(item.get('aggregated_output') or ''))):
+                    refusals.append(str(item.get('id') or record.get('timestamp')))
+    sid = sid or os.path.basename(path)
+    return dict(id=sid, repo=repo_of(cwd), in_range=in_range(stamp or ''), review=review,
                 broken=bool(model) and not MODEL_ID.fullmatch(model), wrapups=wrapups,
-                wrapup_tickets=wrapup_tickets, wrapup_tickets_with_reason=with_reason)
+                wrapup_tickets=wrapup_tickets, wrapup_tickets_with_reason=with_reason,
+                refused_launches=[f'{sid}:{call}' for call in refusals])
 
 
 def cmd_collect(args):
@@ -307,12 +315,13 @@ def cmd_collect(args):
     rollouts = [r for r in scanned if r['in_range']]
     wrapup_keys = ('id', 'repo', 'wrapups', 'wrapup_tickets', 'wrapup_tickets_with_reason')
     emit(dict(
-        schema=f'{SCHEMA}/collect@1', host=platform.node(), since=args.since, until=args.until,
+        schema=f'{SCHEMA}/collect@2', host=platform.node(), since=args.since, until=args.until,
         claude=dict(sessions=sessions, skipped=dict(skipped), subagent_files=subagents,
                     subagent_refused_launches=sub_refused),
         codex=dict(rollouts=len(rollouts), review_rollouts=sum(1 for r in rollouts if r['review']),
                    broken_model_ids=sorted(r['id'] for r in rollouts if r['broken'] and r['review']),
                    broken_model_rollouts=sum(1 for r in rollouts if r['broken']),
+                   refused_launches=sorted(call for r in scanned for call in r['refused_launches']),
                    wrapup_sessions=[{k: r[k] for k in wrapup_keys} for r in scanned if r['wrapups']])))
 
 
@@ -441,16 +450,46 @@ def score_row(row):
     return bool(re.search(r'[A-Za-z]', reviewer)) and not PLACEHOLDER.fullmatch(reviewer) and bool(COMMIT.match(head))
 
 
-def review_tables(body):
-    """(score rows, finding rows) of the PR body's "Independent review" part."""
+def review_part(body):
+    """(start, end) of the PR body's "Independent review" part, without its heading, or None."""
     match = re.search(r'^(#+) *Independent review\b.*$', body, re.I | re.M)
     if not match:
+        return None
+    stop = re.search(r'^#{1,%d} ' % len(match.group(1)), body[match.end():], re.M)
+    return match.end(), match.end() + stop.start() if stop else len(body)
+
+
+def header_cells(line):
+    return [c.strip().lower() for c in re.split(r'(?<!\\)\|', line.strip().strip('|'))]
+
+
+def without_score_tables(body):
+    """The body without the score tables of its "Independent review" part.
+    Only score_row decides whether such a table is a review; the word match
+    would take a reviewer named in an unfilled row as one."""
+    part = review_part(body)
+    if not part:
+        return body
+    kept, table = [], []
+    for line in body[part[0]:part[1]].splitlines(keepends=True) + ['']:
+        if line.strip().startswith('|'):
+            table.append(line)
+            continue
+        cells = header_cells(table[0]) if table else []
+        if not ('reviewer' in cells and 'head' in cells):
+            kept += table
+        table = []
+        kept.append(line)
+    return body[:part[0]] + ''.join(kept) + body[part[1]:]
+
+
+def review_tables(body):
+    """(score rows, finding rows) of the PR body's "Independent review" part."""
+    part = review_part(body)
+    if not part:
         return [], []
-    level = len(match.group(1))
-    rest = body[match.end():]
-    stop = re.search(r'^#{1,%d} ' % level, rest, re.M)
     scores, findings = [], []
-    for table in tables(rest[:stop.start()] if stop else rest):
+    for table in tables(body[part[0]:part[1]]):
         if 'reviewer' in table[0] and 'head' in table[0]:
             scores += [row for row in table if score_row(row)]
         elif any(k in table[0] for k in ('seat', 'seats')) and any(k in table[0] for k in ('sev', 'severity')):
@@ -508,8 +547,9 @@ def pr_facts(repo, pr, settings):
     tier, needs_review = tier_of(listed, settings, unlisted)
     body, title, head = pr.get('body') or '', pr['title'], pr['headRefName']
     extra = '\n'.join((x.get('body') or '') for k in ('comments', 'reviews') for x in pr.get(k) or [])
-    state, who = review_state(body, extra)
+    state, who = review_state(without_score_tables(body), extra)
     scores, _ = review_tables(body)
+    who = [name for name, pattern in REVIEWERS if name in who or any(pattern.search(r['reviewer']) for r in scores)]
     author = pr.get('author') or {}
     login = author.get('login') or ''
     bot = bool(author.get('is_bot') or login.startswith('app/') or re.match(r'(renovate|dependabot)/', head))
@@ -605,14 +645,14 @@ def cmd_prs(args):
 
 # --- report ----------------------------------------------------------------------
 
-def load(path, kind):
+def load(path, kind, version=1):
     try:
         with open(path) as handle:
             doc = json.load(handle)
     except (OSError, ValueError) as error:
         fail(f'cannot read {path}: {error}')
-    if not isinstance(doc, dict) or doc.get('schema') != f'{SCHEMA}/{kind}@1':
-        fail(f'{path} is not a {SCHEMA}/{kind}@1 document')
+    if not isinstance(doc, dict) or doc.get('schema') != f'{SCHEMA}/{kind}@{version}':
+        fail(f'{path} is not a {SCHEMA}/{kind}@{version} document')
     return doc
 
 
@@ -626,14 +666,15 @@ PR_REF = re.compile(r'(?:(?:https?://)?(?:www\.)?github\.com/)?(?:([\w.-]+)/)?([
 
 
 def quick_closes(tickets, prs, since, until, owner):
-    """(keys of the quickly closed tickets, number of references to a PR that `prs` lacks).
-    A reference without an owner means one of `owner`'s repos."""
+    """(keys of the quickly closed tickets, number of references to a PR that `prs` lacks,
+    keys of the tickets that a missing PR leaves open). A reference without an
+    owner means one of `owner`'s repos."""
     by_number = {(p['repo'].lower(), p['number']): p for p in prs}
     by_key = defaultdict(list)
     for pr in prs:
         for key in pr['ticket_keys']:
             by_key[key].append(pr)
-    hits, missing = [], 0
+    hits, missing, unknown = [], 0, []
     for ticket in tickets:
         created, done = ticket['created_at'], ticket.get('done_at')
         if ticket['status'] != 'done' or not since <= created[:10] <= until:
@@ -641,7 +682,7 @@ def quick_closes(tickets, prs, since, until, owner):
         hours = (datetime.fromisoformat(done[:19]) - datetime.fromisoformat(created[:19])).total_seconds() / 3600
         if hours > 48:
             continue
-        repo, found = ticket['repo'].lower(), {}
+        repo, found, lacking = ticket['repo'].lower(), {}, 0
         for ref in ticket.get('pr_refs') or []:
             match = PR_REF.fullmatch(str(ref).strip())
             pr = (match and (match.group(1) or owner).lower() == owner.lower()
@@ -649,18 +690,22 @@ def quick_closes(tickets, prs, since, until, owner):
             if pr:
                 found[pr['repo'], pr['number']] = pr
             else:
-                missing += 1
+                lacking += 1
+        missing += lacking
         for pr in by_key.get(ticket['key'], []):
             if pr['repo'].lower() == repo:
                 found[pr['repo'], pr['number']] = pr
         sizes = [pr['lines'] for pr in found.values()]
-        if sizes and min(sizes) <= 50 and max(sizes) <= 200:
+        # A PR of unknown size may be the small one or one above 200; only a known one above 200 decides.
+        if lacking and max(sizes, default=0) <= 200:
+            unknown.append(ticket['key'])
+        elif sizes and min(sizes) <= 50 and max(sizes) <= 200:
             hits.append(ticket['key'])
-    return hits, missing
+    return hits, missing, unknown
 
 
 def cmd_report(args):
-    collects = [load(p, 'collect') for p in args.collect]
+    collects = [load(p, 'collect', 2) for p in args.collect]
     pr_doc = load(args.prs, 'prs')
     ticket_doc = load(args.tickets, 'tickets') if args.tickets else None
     for ticket in (ticket_doc or {}).get('tickets') or []:
@@ -716,16 +761,18 @@ def cmd_report(args):
            + by_host(lambda s: s['wrapups'], lambda s: s['wrapup_tickets'], wrapup_hosts) + '.')
 
     if ticket_doc:
-        closes, missing = quick_closes(
+        closes, missing, unknown = quick_closes(
             ticket_doc.get('tickets') or [], pr_doc['prs'] + pr_doc['outside'], since, until, pr_doc['owner'])
         measured = f'{len(closes)} ({per_week(len(closes))})'
     else:
-        closes, missing, measured = [], 0, 'not measured (no --tickets)'
+        closes, missing, unknown, measured = [], 0, [], 'not measured (no --tickets)'
     metric('Tickets closed within 48 h by a PR of 50 lines or fewer', '47 (6.9 a week)', 'under 5', measured,
            'mechanical; the link is heuristic',
            'tickets created in the range and done within 48 hours, linked to a PR by a reference or by the key in the '
            'PR title or branch, with one PR of 50 lines or fewer and none above 200. The PR itself may be created '
-           f'outside the range. {missing} references name a PR that the `prs` file does not hold.')
+           f'outside the range. {missing} references name a PR that the `prs` file does not hold. {len(unknown)} '
+           'tickets with such a reference are left out: no PR of theirs is known to be above 200 lines, so the rule '
+           'cannot decide them.')
 
     prs = [p for p in pr_doc['prs'] if not p['bot'] and not p['release']]
     bots = sum(1 for p in pr_doc['prs'] if p['bot'])
@@ -760,15 +807,17 @@ def cmd_report(args):
     metric('Docs-only PRs reviewed', '29%', 'specs and public text only', share(reviewed(docs), len(docs)), 'heuristic',
            f'same review rule. Of the reviewed ones {reviewed(plain)} are plain docs that need no review (tier none).')
     broken = {i for d in collects for i in d['codex']['broken_model_ids']}
-    refusals = {}
+    refusals, codex_refusals = {}, set()
     for doc in collects:
         refusals.update({s['id']: s['refused_launches'] for s in doc['claude']['sessions']})
         refusals.update(doc['claude']['subagent_refused_launches'])
-    refused = sum(refusals.values())
+        codex_refusals.update(doc['codex']['refused_launches'])
+    refused = sum(refusals.values()) + len(codex_refusals)
     metric('Failed review launches', '26 (3.8 a week)', '0',
            f'{len(broken) + refused} ({per_week(len(broken) + refused)})', 'mechanical',
            f'{len(broken)} Codex rollouts whose model is not a model id (the baseline counts only these), plus {refused} '
-           'launches that `run.sh` refused for that reason. A refusal in a background log that nobody read is missed. '
+           f'launches that `run.sh` refused for that reason ({len(codex_refusals)} of them in Codex sessions). A '
+           'refusal in a background log that nobody read is missed. '
            'By host: ' + '; '.join(f'{d["host"]} {len(d["codex"]["broken_model_ids"])}' for d in collects) + '.')
     multi = [s for s in all_sessions if s['multi']]
     metric('Multi-task sessions that invoked the process', '25 of 104 (24%)', 'comparison only',
@@ -805,6 +854,8 @@ def cmd_report(args):
     print('- Plain docs that were reviewed: ' + names(p for p in plain if p['review'] == 'reviewed'))
     print('- Council PRs: ' + (', '.join(f'{p["repo"]}#{p["number"]} {p["council"]}' for p in councils) or 'none'))
     print('- Tickets closed within 48 h by a small PR: ' + (', '.join(sorted(closes)) or 'none'))
+    print('- Tickets closed within 48 h that name a PR missing from `prs`, not counted: '
+          + (', '.join(sorted(unknown)) or 'none'))
     print('- PRs that `prs` could not read in full: ' + ('; '.join(pr_doc.get('notes') or []) or 'none'))
 
 

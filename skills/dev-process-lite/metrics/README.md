@@ -86,7 +86,9 @@ cases at the end of the report. Where a definition is ours and not obvious:
 - `prs` also looks outside the range: one day before for PRs that a follow-up
   can point at, two days after for PRs that close a ticket quickly. Those go
   into `outside` and count in no PR metric. The report says how many ticket
-  references it could not find.
+  references it could not find. A quick close needs every linked PR to be at
+  most 200 lines, so a ticket that names a missing PR is left out of that
+  count and listed under the cases, unless a known PR of it is above 200.
 - The **PR size** leaves out lockfiles and generated files. GitHub lists the
   first 100 files; the lines of files past that count in full.
 - A **wrap-up ticket** is a `create_ticket` call between a `/wrapup` prompt
@@ -94,15 +96,21 @@ cases at the end of the report. Where a definition is ours and not obvious:
   next prompt. Retries count. In Codex the script reads the prompts and the
   kanban MCP calls of the rollout.
 - A **failed launch** is a Codex review rollout whose model is not a model id,
-  or a launch that `run.sh` refused for that reason.
+  or a launch that `run.sh` refused for that reason. The refusal is read from
+  the output of a Claude Code tool call or a Codex command, and counts once
+  per session and call even when two hosts' files hold it. `report` reads only
+  `collect` files that record Codex refusals (`collect@2`); collect again for
+  an older one.
 - An **interactive session** is neither a worker, a reviewer, a probe nor a
   one-shot run. Old T3 versions wrote `sdk-ts` for interactive sessions; such
   a session counts from its second prompt.
 - A **recorded review** is the audit's word match on the PR body, comments and
   GitHub reviews, or a score table (round, reviewer, head, P0/P1, P2, P3,
   open) in the body. A score row counts only with a reviewer (not `TBD`,
-  `none`, `-` and the like) and a head that looks like a commit. A PR that
-  says it in other words is missed.
+  `none`, `-` and the like) and a head that looks like a commit. The word match
+  does not read the score tables of the "Independent review" part, so a
+  reviewer named only in an unfilled row is no review. A PR that says it in
+  other words is missed.
 - The **tier** uses the lists and thresholds in `../routes.default.json`. A
   test compares it with `tier.sh`. Known gaps: a repo's own
   `.dev-process/routes.json`, the old path of a rename, and binary files.
