@@ -292,9 +292,13 @@ Run exactly this command, as a background command:
 
 <the full run.sh command, with absolute paths>
 
-Right after starting it, call `t3_background_wait` with the background
-task's ID, then wait for the completion notification. Do not poll, and do
-not start the command a second time.
+Before you start it, load the tool `t3_background_wait` and read its
+parameters. Right after starting the command, call that tool with `taskIds`
+set to a list holding the background task's ID, and check that the reply
+lists the ID under `matched`. Then wait for the completion notification. If
+the tool is missing or the ID is not matched, do not end your turn: wait for
+the command the way your shell tool waits. Do not poll, and do not start the
+command a second time.
 
 Run no other command that changes anything, start no subagents, and add,
 drop or reword no finding. If the command fails, report the exit code and
@@ -305,12 +309,16 @@ first `###` heading to the end, verbatim, in a code block. State no run
 time.
 ```
 
-The child's reply tells you that the run ended; it is not the review. Read
-the findings from `.review-round/review.md` in the review worktree, and
-check the `Reviewed:` line the child quotes against `run.json` and
-`reviewed-head` beside it before the line goes into the PR body. On
-aiCodingBaseSetup #324 the wrapper's report matched the file word for word
-and still stated a run time of twelve minutes for a run of two and a half.
+The child's reply tells you that the run ended; it is not the review, and a
+child that reports a failed run has itself completed. Record a review only
+when the run reviewed: the reported exit code is 0, the output has no line
+that starts with `!!!`, and `.review-round/review.md` exists in the review
+worktree. Read the findings from that file, and check the `Reviewed:` line
+the child quotes against `run.json` and `reviewed-head` beside it before the
+line goes into the PR body. On aiCodingBaseSetup #324 the wrapper's report
+matched the file word for word and still stated a run time of twelve minutes
+for a run of two and a half; on #325 its first wait call was refused for a
+wrong parameter name before it tried again.
 
 Never give a child the review itself as its task: T3 has no read-only mode
 for children, so such a review loses the read-only tools, the throwaway
@@ -350,7 +358,8 @@ per reviewer the harness, model, effort, the reviewed commit, and each
 finding with its disposition. With or without that section, add the
 reviewer's `Reviewed: <harness> <model> @ <commit>` line to the body: the
 merge hook reads nothing else. `run.sh` prints that line ready to paste,
-under `### record for the PR body`. After a later round by the same
+under `### record for the PR body`, and only once the review pass has run:
+a failed or refused run prints none. After a later round by the same
 reviewer, replace its commit with the one that round read.
 
 ## How many rounds

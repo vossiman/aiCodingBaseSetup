@@ -166,6 +166,20 @@ add_project_agents() {
   git -C "$WT" diff --quiet HEAD
 }
 
+@test "the Reviewed line is printed after the review pass" {
+  run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -eq 0 ]
+  grep -qE '^Reviewed: stub @ [0-9a-f]{12}$' <<<"$output"
+  [ "$(grep -n '^Reviewed: ' <<<"$output" | cut -d: -f1)" -gt "$(grep -n '^### phase A: review$' <<<"$output" | cut -d: -f1)" ]
+}
+
+@test "a failed review prints no Reviewed line" {
+  STUB_FAIL=1 run "$SKILL/run.sh" 1 "$REPO" --harness stub --review-only
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'!!! review failed'* ]]
+  if grep -q '^Reviewed: ' <<<"$output"; then false; fi
+}
+
 @test "every shipped skill counts as managed, so install.sh never reports it as unmanaged" {
   # The 2026-09-08 host install flagged review-by-harness as "not managed by
   # this installer" because MANAGED_SKILLS was a hand-kept list.
