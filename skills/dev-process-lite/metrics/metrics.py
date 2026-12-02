@@ -350,9 +350,13 @@ REVIEWERS = (
     ('antigravity', re.compile(r'antigravity|gemini|\bneon\b', re.I)),
     ('cursor', re.compile(r'--harness cursor|cursor review|cursor-agent', re.I)),
 )
-# The line the merge gate reads: "Reviewed: <harness> <model> @ <commit>".
-RECORD = re.compile(r'^(?:>[ \t]*)*(?:[-*+][ \t]+)?[*_]*Reviewed[*_]*:[ \t*_]*`?([a-z]+)[^@<>\n]*@[ \t]*`?[0-9a-f]{7,40}\b',
-                    re.I | re.M)
+# The line the merge gate reads, "Reviewed: <harness> <model> @ <commit>", by
+# the rules of configs/claude/hooks/dev-process-gate.sh, without its check that
+# the commit is on the branch.
+RECORD_LINE = re.compile(r'^(?:>[ \t]*)*(?:[-*+][ \t]+)?[*_]*Reviewed[*_]*:[ \t*_]*(.*)$', re.I | re.M)
+RECORD = re.compile(r'`?([a-z]{1,30})[^@<>\n]*@[ \t]*`?[0-9a-f]{7,40}`?[ \t.*_]*', re.I)
+RECORD_EMPTY = re.compile(r'[\W_]*(?:(?:none|n/a|tbd|tba|todo|pending|not yet|nobody|no one|unknown|unassigned)\b'
+                          r'|na\s*$|<|$)', re.I)
 RECORD_ALIAS = {'agy': 'antigravity'}
 TOKEN = re.compile(r'(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}|'
                    r'[A-Za-z0-9_-]{40,})')
@@ -411,6 +415,25 @@ def tier_of(files, settings, unlisted=0):
     return 'none', needs_review
 
 
+def visible(body):
+    """The body without HTML comments and fenced code, as the merge gate reads it."""
+    body = re.sub(r'(?s)<!--.*?-->', '', body.replace('\r\n', '\n'))
+    item = r'(?:(?:[-*+]|\d+[.)])[ \t]+)?'
+    return re.sub(r'(?ms)^(?:[ \t]*%s(`{3,}|~{3,}).*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)'
+                  r'|[ \t]*>[ \t>]*%s(`{3,}|~{3,}).*?(?:^[ \t]*>[ \t>]*\2[`~]*[ \t]*$|\Z))' % (item, item),
+                  '', body)
+
+
+def recorded_reviewers(body):
+    """The harness of each filled "Reviewed:" line of the body."""
+    found = []
+    for line in RECORD_LINE.finditer(visible(body)):
+        match = None if RECORD_EMPTY.match(line.group(1)) else RECORD.fullmatch(line.group(1).strip())
+        if match:
+            found.append(RECORD_ALIAS.get(match.group(1).lower(), match.group(1).lower()))
+    return list(dict.fromkeys(found))
+
+
 def review_state(body, extra):
     match = REVIEW_SECTION.search(body)
     section = match.group(1) if match else ''
@@ -418,9 +441,9 @@ def review_state(body, extra):
     who = [name for name, pattern in REVIEWERS
            if any(REVIEW_CONTEXT.search(text[max(0, m.start() - 200):m.end() + 200])
                   for m in pattern.finditer(text))]
-    recorded = [RECORD_ALIAS.get(h.lower(), h.lower()) for h in RECORD.findall(body)]
+    recorded = recorded_reviewers(body)
     if recorded:
-        return 'reviewed', who + [h for h in dict.fromkeys(recorded) if h not in who]
+        return 'reviewed', who + [h for h in recorded if h not in who]
     pending = bool(REVIEW_PENDING.search(section or body)) and not extra.strip()
     none = bool(REVIEW_NONE.search(section or body))
     if who and not none and not (pending and not REVIEW_DONE.search(section)):
@@ -556,7 +579,8 @@ def pr_facts(repo, pr, settings):
     extra = '\n'.join((x.get('body') or '') for k in ('comments', 'reviews') for x in pr.get(k) or [])
     state, who = review_state(without_score_tables(body), extra)
     scores, _ = review_tables(body)
-    who = [name for name, pattern in REVIEWERS if name in who or any(pattern.search(r['reviewer']) for r in scores)]
+    known = [name for name, pattern in REVIEWERS if name in who or any(pattern.search(r['reviewer']) for r in scores)]
+    who = known + [name for name in who if name not in known]
     author = pr.get('author') or {}
     login = author.get('login') or ''
     bot = bool(author.get('is_bot') or login.startswith('app/') or re.match(r'(renovate|dependabot)/', head))
@@ -807,8 +831,9 @@ def cmd_report(args):
     owed = [p for p in big if p['tier'] != 'none']
     metric('PRs of 200 lines or more with a recorded review', '64 to 72%', '100%, or waived by the owner',
            share(reviewed(big), len(big)), 'heuristic',
-           'the PR body, a comment or a GitHub review names a reviewer next to a review word, or the body has a score '
-           'table. A review that only a transcript shows is missed, and a waiver counts as no review. Without PRs of '
+           'the PR body has a line "Reviewed: <harness> <model> @ <commit>" (the commit is not checked) or a score '
+           'table, or the body, a comment or a GitHub review names a reviewer next to a review word. '
+           'A review that only a transcript shows is missed, and a waiver counts as no review. Without PRs of '
            f'tier none: {share(reviewed(owed), len(owed))}.')
     plain = [p for p in docs if p['tier'] == 'none']
     metric('Docs-only PRs reviewed', '29%', 'specs and public text only', share(reviewed(docs), len(docs)), 'heuristic',
