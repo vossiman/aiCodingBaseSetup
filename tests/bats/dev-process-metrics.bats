@@ -290,6 +290,24 @@ pr() { jq -r --argjson n "$1" ".prs[] | select(.number == \$n) | $2" "$TMPDIR/pr
   [ "$(jq -c .notes "$TMPDIR/prs.json")" = '[]' ]
 }
 
+@test "prs: the gate's Reviewed line is a recorded review for any harness, its unfilled form is none" {
+  body() { printf '%s\n' '## Independent review' '' 'Tier single.' '' "$@" | jq -Rs .; }
+  add_pr pr 95 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 ".body = $(body 'Reviewed: cursor composer-3 @ abc1234')"
+  add_pr pr 96 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 \
+    ".body = $(body '- **Reviewed:** claude claude-sonnet-5-5 @ `abc1234def0`' 'Reviewed: agy gemini-4-neon @ abc1234')"
+  add_pr pr 97 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 \
+    ".body = $(body 'Reviewed: <harness> <model> @ <commit>' 'The line is `Reviewed: cursor composer-3 @ abc1234`.' \
+      'Reviewed: cursor composer-3 @ TBD' 'Reviewed: none @ abc1234' 'Reviewed: cursor composer-3 @ abc1234 later' \
+      '```' 'Reviewed: cursor composer-3 @ abc1234' '```' '<!--' 'Reviewed: cursor composer-3 @ abc1234' '-->')"
+  add_pr pr 98 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 \
+    ".body = $(body 'Reviewed: Jane Doe @ abc1234.' 'Codex reviewed it too, no findings.')"
+  prs
+  [ "$(pr 95 '"\(.review) \(.reviewers | join(","))"')" = "reviewed cursor" ]
+  [ "$(pr 96 '"\(.review) \(.reviewers | join(","))"')" = "reviewed claude,antigravity" ]
+  [ "$(pr 97 '"\(.review) \(.reviewers | length)"')" = "none 0" ]
+  [ "$(pr 98 '"\(.review) \(.reviewers | join(","))"')" = "reviewed codex,jane" ]
+}
+
 @test "prs: a reviewer named only in an unfilled score row is no review, prose outside the table still counts" {
   local table='## Independent review
 
