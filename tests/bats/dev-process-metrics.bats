@@ -18,12 +18,21 @@ setup() {
 printf '%s\n' "$*" >> "$GH_LOG"
 case "$1 $2" in
   "repo list") cat "$GH_FIXTURES/repos.json" ;;
+  "search prs")
+    # Every repo with a fixture PR, or GitHub's limit when GH_SEARCH_FULL is set.
+    if [ -n "${GH_SEARCH_FULL:-}" ]; then jq -n '[range(1000) | {repository: {name: "alpha"}}]'; exit; fi
+    for f in "$GH_FIXTURES"/pr-*.json "$GH_FIXTURES"/older-*.json; do
+      [ -f "$f" ] || continue
+      r=${f##*/}; r=${r#*-}
+      jq --arg r "${r%.json}" '[.[] | {repository: {name: $r}}]' "$f"
+    done | jq -s 'add // []' ;;
   "pr list")
     repo=${4##*/}
+    if [ "$repo" = "${GH_FAIL_REPO:-}" ]; then echo "HTTP 502" >&2; exit 1; fi
     while [ $# -gt 1 ] && [ "$1" != --search ]; do shift; done
     case "${2:-}" in
       *merged:*) cat "$GH_FIXTURES/older-$repo.json" 2>/dev/null || echo '[]' ;;
-      *) cat "$GH_FIXTURES/pr-$repo.json" ;;
+      *) cat "$GH_FIXTURES/pr-$repo.json" 2>/dev/null || echo '[]' ;;
     esac ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
@@ -40,9 +49,10 @@ collect() {
 }
 prs() { python3 "$M" prs --since 2026-11-10 --until 2026-11-13 > "$TMPDIR/prs.json"; }
 session() { jq -r --arg id "$1" ".claude.sessions[] | select(.id == \$id) | $2" "$TMPDIR/collect.json"; }
-# One more alpha PR in the stub's answer: add_pr <pr|older> <number> <created> <merged> <path> <lines> [jq filter]
+# One more PR in the stub's answer, of alpha or $REPO:
+# add_pr <pr|older> <number> <created> <merged> <path> <lines> [jq filter]
 add_pr() {
-  local file="$GH_FIXTURES/$1-alpha.json"
+  local file="$GH_FIXTURES/$1-${REPO:-alpha}.json"
   [ -f "$file" ] || echo '[]' > "$file"
   jq --argjson n "$2" --arg created "$3" --arg merged "$4" --arg path "$5" --argjson lines "$6" \
     ". + [{number: \$n, title: \"Change\", headRefName: \"b\(\$n)\", baseRefName: \"main\", createdAt: \$created,
@@ -215,8 +225,68 @@ pr() { jq -r --argjson n "$1" ".prs[] | select(.number == \$n) | $2" "$TMPDIR/pr
   [ "$(jq -c .repos "$TMPDIR/prs.json")" = '["alpha"]' ]
 }
 
+@test "prs: a repo pushed before the range is asked when the search finds a PR in it" {
+  REPO=asleep add_pr pr 5 2026-11-11T09:00:00Z 2026-11-11T10:00:00Z src/a.py 10
+  prs
+  [ "$(jq -c .repos "$TMPDIR/prs.json")" = '["alpha","asleep"]' ]
+  [ "$(jq -r '.prs[] | select(.repo == "asleep") | .number' "$TMPDIR/prs.json")" = 5 ]
+  grep -qF -- 'search prs --owner vossiman --limit 1000 --json repository -- created:2026-11-10..2026-11-15' "$GH_LOG"
+  grep -qF -- '-- merged:2026-11-09..2026-11-15 created:<2026-11-10' "$GH_LOG"
+  if grep -q '^repo list' "$GH_LOG"; then false; fi
+}
+
+@test "prs: past GitHub's search limit every repo is asked" {
+  GH_SEARCH_FULL=1 prs
+  grep -qF 'repo list vossiman' "$GH_LOG"
+  grep -qF 'pr list --repo vossiman/asleep' "$GH_LOG"
+  grep -qF 'pr list --repo vossiman/empty' "$GH_LOG"
+  [ "$(jq '.prs | length' "$TMPDIR/prs.json")" = 11 ]
+}
+
+@test "prs: a cut-short score row or a placeholder reviewer is no review" {
+  table() {
+    printf '%s\n' '## Independent review' '' '| round | reviewer | head | P0/P1 | P2 | P3 | open |' \
+      '|---|---|---|---|---|---|---|' "$@"
+  }
+  add_pr pr 95 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 ".body = $(table '| 1 | Claude |' \
+    '| 1 | codex `gpt-6.2-astra` | abc1234 | 0 | 0 | 0 | 0 |' | jq -Rs .)"
+  add_pr pr 96 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 ".body = $(table '| 1 | TBD | abc1234 | 0 | 0 | 0 | 0 |' \
+    '| 1 | - | abc1234 | 0 | 0 | 0 | 0 |' '| 1 | none | `abc1234` |' '| 1 | N/A | abc1234 |' \
+    '| 1 | Alice | TBD | 0 | 0 | 0 | 0 |' '| 1 | Alice | | 0 | 0 | 0 | 0 |' | jq -Rs .)"
+  prs
+  [ "$(pr 95 '"\(.review) \(.review_rows) \(.council)"')" = "reviewed 1 null" ]
+  [ "$(pr 96 '"\(.review) \(.review_rows)"')" = "none 0" ]
+  [ "$(jq -c .notes "$TMPDIR/prs.json")" = '[]' ]
+}
+
+@test "prs: a PR that breaks the parser is a note and the run goes on" {
+  add_pr pr 95 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 '.body = "## Independent review\nBREAK"'
+  add_pr pr 96 2026-11-13T11:00:00Z 2026-11-13T11:00:00Z x 1 'del(.additions)'
+  cd "$(dirname "$M")"
+  python3 -c '
+import sys, metrics
+real = metrics.council_of
+def council_of(body):
+    if "BREAK" in body:
+        raise ValueError("a body the parser cannot read")
+    return real(body)
+metrics.council_of = council_of
+sys.argv = ["metrics.py", "prs", "--since", "2026-11-10", "--until", "2026-11-13"]
+metrics.main()' > "$TMPDIR/prs.json"
+  [ "$(jq '.prs | length' "$TMPDIR/prs.json")" = 12 ]
+  [ "$(pr 95 '"\(.review) \(.lines)"')" = "none 1" ]
+  [ -z "$(pr 96 .number)" ]
+  [ "$(jq -r '.notes[]' "$TMPDIR/prs.json")" = 'alpha#95: counted without its body, comments and reviews (ValueError)
+alpha#96: left out, its data could not be read (KeyError)' ]
+  run grep -c 'a body the parser' "$TMPDIR/prs.json"
+  [ "$output" = 0 ]
+  collect
+  python3 "$M" report --collect "$TMPDIR/collect.json" --prs "$TMPDIR/prs.json" > "$TMPDIR/report.md"
+  grep -qF -- '- PRs that `prs` could not read in full: alpha#95: counted without' "$TMPDIR/report.md"
+}
+
 @test "prs: a failing gh stops the run" {
-  rm "$GH_FIXTURES/pr-alpha.json"
+  export GH_FAIL_REPO=alpha
   run python3 "$M" prs --since 2026-11-10 --until 2026-11-13
   [ "$status" -eq 2 ]
   [[ "$output" == *"gh pr list --repo vossiman/alpha failed"* ]]
@@ -319,6 +389,65 @@ CASES
   python3 "$M" report --collect "$TMPDIR/collect.json" --prs "$TMPDIR/prs.json" --tickets "$TMPDIR/tickets.json" > "$TMPDIR/report.md"
   grep -qF 'by a small PR: BETA-1, BETA-2' "$TMPDIR/report.md"
   grep -qF '2 references name a PR that the `prs` file does not hold' "$TMPDIR/report.md"
+}
+
+@test "report: a reference to another owner's repo is missing, not a PR of the owner's repo" {
+  collect; prs
+  jq '.tickets = [
+    {key: "ALPHA-40", pr_refs: ["https://github.com/Vossiman/alpha/pull/10/files"]},
+    {key: "ALPHA-50", pr_refs: ["https://github.com/other/alpha/pull/10"]},
+    {key: "ALPHA-60", pr_refs: ["other/alpha#10"]},
+    {key: "ALPHA-70", pr_refs: ["vossiman/alpha/pull/10"]}
+    ] | .tickets[] += {repo: "alpha", status: "done", created_at: "2026-11-12T09:00:00", done_at: "2026-11-12T13:00:00"}' \
+    "$F/tickets.json" > "$TMPDIR/tickets.json"
+  python3 "$M" report --collect "$TMPDIR/collect.json" --prs "$TMPDIR/prs.json" --tickets "$TMPDIR/tickets.json" > "$TMPDIR/report.md"
+  grep -qF 'by a small PR: ALPHA-40, ALPHA-70' "$TMPDIR/report.md"
+  grep -qF '2 references name a PR that the `prs` file does not hold' "$TMPDIR/report.md"
+}
+
+@test "collect: /wrapup and \$wrapup, in Claude Code and in Codex, count the same tickets" {
+  local t=2026-11-11T09:00:0
+  claude() {  # <session> <wrap-up prompt>
+    {
+      jq -nc --arg id "$1" --arg text "$2" --arg t "${t}1.000Z" '{type: "user", timestamp: $t, sessionId: $id,
+        cwd: "/home/u/local_dev/alpha", entrypoint: "cli", message: {role: "user", content: $text}}'
+      for body in 'Separate work, about three hours' 'Tidy the docs' after; do
+        [ "$body" = after ] && jq -nc --arg id "$1" --arg t "${t}5.000Z" '{type: "user", timestamp: $t,
+          sessionId: $id, message: {role: "user", content: "thanks"}}'
+        jq -nc --arg id "$1" --arg body "$body" --arg t "${t}6.000Z" '{type: "assistant", timestamp: $t,
+          sessionId: $id, message: {role: "assistant", content: [{type: "tool_use",
+          name: "mcp__kanban__create_ticket", input: {title: "x", body: $body}}]}}'
+      done
+    } > "$F/claude/-alpha/$1.jsonl"
+  }
+  claude s-wrap-slash '<command-message>wrapup</command-message>
+<command-name>/wrapup</command-name>'
+  claude s-wrap-plain '/wrapup'
+  claude s-wrap-dollar '$wrapup'
+  item() { jq -nc --arg t "${t}$1.000Z" --argjson item "$2" '{timestamp: $t, type: "event_msg",
+    payload: {type: "item_completed", item: $item}}'; }
+  ticket() { item 6 "$(jq -nc --arg body "$1" '{type: "McpToolCall", server: "kanban", tool: "create_ticket",
+    status: "completed", arguments: {title: "x", body: $body}}')"; }
+  {
+    jq -nc --arg t "${t}0.000Z" '{timestamp: $t, type: "session_meta", payload: {id: "c-wrap", cwd: "/home/u/local_dev/alpha"}}'
+    jq -nc --arg t "${t}0.000Z" '{timestamp: $t, type: "turn_context", payload: {model: "gpt-6.2-sol"}}'
+    item 1 '{"type": "UserMessage", "content": [{"type": "text", "text": "$wrapup"}]}'
+    ticket 'Separate work, about three hours'
+    item 6 '{"type": "McpToolCall", "server": "memory-router", "tool": "create_ticket", "arguments": {}}'
+    ticket 'Tidy the docs'
+    item 5 '{"type": "UserMessage", "content": [{"type": "text", "text": "thanks"}]}'
+    ticket after
+  } > "$F/codex/2026/11/10/rollout-wrap.jsonl"
+  collect
+  for s in s-wrap-slash s-wrap-plain s-wrap-dollar; do
+    [ "$(session $s '"\(.wrapups) \(.wrapup_tickets) \(.wrapup_tickets_with_reason) \(.tickets_created)"')" = "1 2 1 3" ]
+  done
+  [ "$(jq -c '.codex.wrapup_sessions' "$TMPDIR/collect.json")" = \
+    '[{"id":"c-wrap","repo":"alpha","wrapup_tickets":2,"wrapup_tickets_with_reason":1,"wrapups":1}]' ]
+  prs
+  python3 "$M" report --collect "$TMPDIR/collect.json" "$TMPDIR/collect.json" --prs "$TMPDIR/prs.json" > "$TMPDIR/report.md"
+  grep -qF '| under 10%, each with a reason | 5 of 6 (83%); 10 tickets, 5 with a reason |' "$TMPDIR/report.md"
+  grep -qF '(1 Codex sessions)' "$TMPDIR/report.md"
 }
 
 @test "report: week 1 of two ISO years is two weeks" {
