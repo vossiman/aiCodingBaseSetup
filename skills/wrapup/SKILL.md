@@ -74,8 +74,11 @@ For each ticket:
 Fix each unfinished finding, follow-up or leftover now. File a ticket only for
 one the global Dev process rules let you defer: it needs an answer from the
 owner or a third party, an authorization or a paid action, another live session
-owns the files, or it is separate work of more than an hour. Put that reason,
-and the estimate for the last one, in the first line of the ticket body. Nits
+owns the files, it is separate work of more than an hour, or it is a later
+phase of an approved plan. Put that reason, with the estimate for the work of
+more than an hour and the date for the plan phase, in the `reason` field of
+`create_ticket`, or in the first line of the ticket body where the tool has no
+such field. Nits
 and wording are fixed or dropped, never ticketed. Work found and finished in
 this session needs no retrospective ticket.
 

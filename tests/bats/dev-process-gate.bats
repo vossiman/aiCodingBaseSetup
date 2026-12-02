@@ -109,6 +109,8 @@ pr_body() {
     | tee "$GH_STUB/current.json" > "$GH_STUB/7.json"
 }
 review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' "$1"; }
+# the record line of one reviewer: reviewed [commit] [reviewer]
+reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git rev-parse HEAD)}"; }
 
 # --- fast path --------------------------------------------------------------------
 
@@ -546,99 +548,117 @@ $URL/9"
 
 @test "merge: tier single without a recorded review is blocked with what is missing" {
   commit_lines src/a.py 50
-  pr_body "no section"
+  local head; head=$(git rev-parse HEAD)
+  pr_body "no line"
   pre "gh pr merge --squash"; denied
-  [[ "$(reason)" == *"tier single"*"no 'Independent review' section"*"Owner waiver:"* ]]
+  [[ "$(reason)" == *"tier single"*"no line 'Reviewed: <harness> <model> @ <commit>'"*"Owner waiver:"* ]]
   pre "gh pr merge 7 --disable-auto=false --squash"; denied
   pre "gh pr merge 7 --disable-auto=f --squash"; denied
-  pr_body "$(review 'Tier: single. Review to follow.')"
-  pre "gh pr merge 7"; denied; [[ "$(reason)" == *"says a review is pending"* ]]
-  pr_body "$(review 'Tier: single. Review: TBD.')"
-  pre "gh pr merge 7"; denied; [[ "$(reason)" == *"names no reviewer"* ]]
-  pr_body "$(review 'Codex gpt-6.2-sol, high: no findings.')"
-  pre "gh pr merge $URL/7 -sd"; denied; [[ "$(reason)" == *"no reviewed commit"* ]]
-  pr_body "$(review 'Codex gpt-6.2-sol, high, at deadbee1234: no findings.')"
-  pre "gh pr merge"; denied; [[ "$(reason)" == *"deadbee1234"*"after a rebase"* ]]
+  local body
+  for body in "Reviewed: TBD" "Reviewed: <harness> <model> @ <commit>" "Reviewed: none @ $head" "Reviewed: pending" \
+      "Reviewed: codex gpt-6.2-sol" "Reviewed: codex gpt-6.2-sol at $head" $'Reviewed:\n\ncodex @ '"$head" \
+      "Reviewed by codex @ $head" "Reviewed: @ $head"; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge 7"; denied && [[ "$(reason)" == *"no line 'Reviewed: <harness> <model> @ <commit>'"* ]] \
+      || { echo "$body: $output"; false; }
+  done
+  pr_body "$(review "$(reviewed deadbee1234)")"
+  pre "gh pr merge $URL/7 -sd"; denied; [[ "$(reason)" == *"deadbee1234"*"after a rebase"* ]]
 }
 
-@test "merge: a review of the head is enough, as a sentence, a table or a list" {
+@test "merge: a 'Reviewed:' line of the head is enough, in any place and with the usual markup" {
   commit_lines src/a.py 50
-  local sha; sha=$(git rev-parse --short HEAD)
-  local body
-  for body in "Codex gpt-6.2-sol, high, at $sha: no findings." \
-      $'| round | reviewer | head | P0/P1 |\n|---|---|---|---|\n| 1 | codex `gpt-6.2-sol` | '"\`$sha\`"' | 0 |' \
-      $'- Reviewer: Jane Doe\n\n- Reviewed commit: '"$(git rev-parse HEAD)" \
-      $'### Round 1\n\nOpus, high, '"$sha"', 2 P2, fixed in 0123456.'; do
+  local sha head body; sha=$(git rev-parse --short HEAD); head=$(git rev-parse HEAD)
+  for body in "Reviewed: codex gpt-6.2-sol @ $sha" "Reviewed: Codex gpt-6.2-sol, high @ $head" \
+      "- Reviewed: codex gpt-6.2-sol @ \`$sha\`" "> Reviewed: codex @ $sha" "**Reviewed:** codex gpt-6.2-sol @ $sha." \
+      "reviewed: \`codex\` gpt-6.2-sol @$sha" "Reviewed: Jane Doe @ $sha"; do
     pr_body "$(review "$body")"
     pre "gh pr merge --squash"; silent || { echo "$body: $output"; false; }
   done
+  # The section is for people: the line counts without it too.
+  pr_body "Reviewed: codex gpt-6.2-sol @ $sha"; pre "gh pr merge"; silent
+  # GitHub's web editor saves CRLF.
+  pr_body "$(review "$(reviewed)" | sed 's/$/\r/')"; pre "gh pr merge"; silent
 }
 
-@test "merge: a fix commit after the reviewed commit is fine, a fix commit alone is not a review" {
+@test "merge: a fix commit after the reviewed commit is fine, a commit named elsewhere is not a review" {
   commit_lines src/a.py 50
   local reviewed; reviewed=$(git rev-parse --short HEAD)
   commit_lines src/b.py 20
-  pr_body "$(review "Codex, high, reviewed \`$reviewed\`. Fixed in \`$(git rev-parse --short HEAD)\`.")"
+  local head; head=$(git rev-parse --short HEAD)
+  pr_body "$(review "$(reviewed "$reviewed")"$'\n\n'"3 P2, all fixed in \`$head\`.")"
   pre "gh pr merge"; silent
-  pr_body "$(review "Codex, high: 3 P2, all fixed in $reviewed and $(git rev-parse --short HEAD).")"
+  pr_body "$(review "$(reviewed deadbee1234)"$'\n\n'"Codex, high: 3 P2, all fixed in $reviewed and $head.")"
+  pre "gh pr merge"; denied; [[ "$(reason)" == *"deadbee1234"* ]]
+  pr_body "$(review $'| Reviewer | Reviewed commit | Fix commit |\n|---|---|---|\n| Codex | '"$reviewed | $head |")"
   pre "gh pr merge"; denied
-  pr_body "$(review "Codex, high, at deadbee1234. P2 fixed by $(git rev-parse --short HEAD).")"
-  pre "gh pr merge"; denied
-  pr_body "$(review $'| Reviewer | Reviewed commit | Fix commit |\n|---|---|---|\n| Codex | deadbee1234 | '"$(git rev-parse --short HEAD) |")"
-  pre "gh pr merge"; denied
-  pr_body "$(review $'| Reviewer | Reviewed commit | Fix commit |\n|---|---|---|\n| Codex | '"$reviewed | $(git rev-parse --short HEAD) |")"
-  pre "gh pr merge"; silent
 }
 
-@test "merge: the base commit, tier.sh output and a pending review do not count" {
+@test "merge: the base commit, tier.sh output, comments and examples record no review" {
   commit_lines src/a.py 50
   local head; head=$(git rev-parse --short=7 HEAD)
-  pr_body "$(review "Codex reviews from $(git rev-parse --short main).")"
-  pre "gh pr merge"; denied
-  pr_body "$(review "Codex.
-head: $head")"
-  pre "gh pr merge"; denied
-  pr_body "$(review "Codex at $head, review pending")"
-  pre "gh pr merge"; denied
-  pr_body "$(review "<!-- codex at $head -->")"
-  pre "gh pr merge"; denied
-  pr_body "$(printf '## Independent review\n\nto do\n\n## Notes\n\ncodex at %s\n' "$head")"
-  pre "gh pr merge"; denied
+  pr_body "$(review "$(reviewed "$(git rev-parse --short main)")")"
+  pre "gh pr merge"; denied; [[ "$(reason)" == *"is the head or an ancestor"* ]]
+  local body
+  for body in "Codex."$'\n'"head: $head" "<!-- $(reviewed "$head") -->" "    $(reviewed "$head")" \
+      $'```\n'"$(reviewed "$head")"$'\n```' $'- ```\n  '"$(reviewed "$head")"$'\n  ```' \
+      $'> ~~~md\n> '"$(reviewed "$head")"$'\n> ~~~' "| $(reviewed "$head") |"; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; denied && [[ "$(reason)" == *"no line 'Reviewed:"* ]] || { echo "$body: $output"; false; }
+  done
+  # A line after a fence counts, also when the closing fence is longer than the opening one.
+  pr_body "$(review $'```sh\nbash tier.sh\n````\n\n'"$(reviewed "$head")")"
+  pre "gh pr merge"; silent
 }
 
-@test "merge: a section that says a review is pending is blocked, whatever else it names" {
+@test "merge: nothing but the line is read, and nothing may follow the commit on it" {
   commit_lines src/a.py 50
   local head body; head=$(git rev-parse HEAD)
-  for body in $'Reviewer: Codex\nNot yet reviewed\nHead: '"$head" \
-      $'Seat 1: Codex gpt-6.2-astra at '"$head"$', no findings.\nSeat 2: Antigravity neon, pending.' \
-      "Codex at $head. A second round is still to come." "Codex at $head; awaiting Antigravity." \
-      $'| | |\n|---|---|\n| Reviewer | pending |\n| Head | '"$head"' |' \
-      $'| round | reviewer | head |\n|---|---|---|\n| 1 | Codex | not yet reviewed |\n\nHead '"$head"; do
+  # Prose and tables that name a reviewer and the head are no record.
+  for body in "Codex gpt-6.2-sol, high, at $head: no findings." "Reviewer: Jane Doe, reviewed commit $head" \
+      $'| round | reviewer | head | P0/P1 |\n|---|---|---|---|\n| 1 | codex `gpt-6.2-sol` | '"$head"' | 0 |' \
+      "$(sed -n '/^## Independent review/,$p' "$BLUEPRINT_ROOT/.github/pull_request_template.md" | tail -n +2)
+$head"; do
     pr_body "$(review "$body")"
-    pre "gh pr merge"; denied && [[ "$(reason)" == *"says a review is pending"* ]] || { echo "$body: $output"; false; }
+    pre "gh pr merge"; denied && [[ "$(reason)" == *"no line 'Reviewed:"* ]] || { echo "$body: $output"; false; }
+  done
+  for body in "$(reviewed) pending" "$(reviewed) (round 2)" "$(reviewed), second review to follow" \
+      "Reviewed: codex @ $head @ $head"; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; denied || { echo "$body: $output"; false; }
+  done
+  # No word around the line is interpreted: a missing review is a missing line.
+  for body in "$(reviewed)"$'\n\nNo reviews pending. CI pending.' \
+      "$(reviewed)"$'\n\n| # | sev | finding | status |\n|---|---|---|---|\n| 1 | P2 | Count pending jobs | not yet needed |'; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; silent || { echo "$body: $output"; false; }
   done
 }
 
-@test "merge: pending words in a findings table do not hold up a finished review" {
-  commit_lines src/a.py 50
-  local head; head=$(git rev-parse HEAD)
-  pr_body "$(review "Codex gpt-6.2-sol, high, at $head.
-
-| # | sev | finding | status |
-|---|---|---|---|
-| 1 | P2 | Count pending jobs correctly | fixed |
-| 2 | P3 | Retry awaiting webhooks | declined, not yet needed |")"
-  pre "gh pr merge"; silent
-  pr_body "$(review $'| round | reviewer | head | note |\n|---|---|---|---|\n| 1 | Codex | '"$head"$' | pending jobs fixed |')"
-  pre "gh pr merge"; silent
-  pr_body "$(review "Codex at $head. Round 2 found that a section that says \"not yet reviewed\" passed; fixed.
-The \`pending\` flag and “awaiting” are names here.")"
-  pre "gh pr merge"; silent
-}
-
-@test "merge: council needs a review too, none does not" {
+@test "merge: a council needs two harnesses, or one and a 'Council incomplete:' line; none needs nothing" {
   commit_lines src/a.py 900
-  pr_body "x"; pre "gh pr merge"; denied; [[ "$(reason)" == *"tier council"* ]]
+  local first; first=$(git rev-parse --short HEAD)
+  pr_body "x"; pre "gh pr merge"; denied; [[ "$(reason)" == *"tier council"*"no line 'Reviewed:"* ]]
+  commit_lines src/b.py 5
+  local head; head=$(git rev-parse --short HEAD)
+  local astra="codex gpt-6.2-astra" neon="antigravity gemini-4-neon"
+  # One seat, also when it read two commits or is written in two ways.
+  local body
+  for body in "$(reviewed "$head" "$astra")" "$(reviewed "$first" "$astra")"$'\n'"$(reviewed "$head" "$astra")" \
+      "$(reviewed "$first" "Codex astra")"$'\n'"$(reviewed "$head" "$astra")" \
+      "$(reviewed "$head" "$astra")"$'\n'"$(reviewed deadbee1234 "$neon")" \
+      "$(reviewed "$head" "$astra")"$'\nCouncil incomplete: <reason>' \
+      "$(reviewed "$head" "$astra")"$'\nThe council is incomplete, see below.'; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; denied && [[ "$(reason)" == *"a council needs 'Reviewed:' lines of two harnesses"* ]] \
+      || { echo "$body: $output"; false; }
+  done
+  # The second seat read the first head, the first seat read the fixes too.
+  pr_body "$(review "$(reviewed "$head" "$astra")"$'\n'"$(reviewed "$first" "$neon")")"
+  pre "gh pr merge"; silent
+  pr_body "$(review "$(reviewed "$head" "$astra")"$'\nCouncil incomplete: antigravity ran out of quota')"
+  pre "gh pr merge"; silent
+  pr_body "Council incomplete: antigravity ran out of quota"; pre "gh pr merge"; denied
   git switch -q -c small main; commit_lines src/a.py 5
   pr_body "x"; pre "gh pr merge"; silent
 }
@@ -665,46 +685,20 @@ The \`pending\` flag and “awaiting” are names here.")"
 
 @test "merge: a T3 merge without number is denied, unless the repo runs its own process" {
   commit_lines src/a.py 50
-  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")"
+  pr_body "$(review "$(reviewed)")"
   t3 pre merge '{"expectedHeadSha":"x"}'; denied
   [[ "$(reason)" == *"name the PR with number so its review can be checked."* ]]
   t3 pre merge '{"number":7,"expectedHeadSha":"x"}'; silent
   grep -q '^pr view 7 -R owner/repo ' "$GH_STUB/calls"
 }
 
-@test "merge: a pending word outside a table counts only in a sentence about the review, or alone" {
+@test "merge: fenced code and indented lines are no waiver" {
   commit_lines src/a.py 50
-  local head body; head=$(git rev-parse HEAD)
-  for body in "Codex at $head. P2: Fix pending jobs. Fixed." "Codex at $head. CI pending." \
-      "Codex at $head; the follow-up is still to come in another ticket."; do
-    pr_body "$(review "$body")"
-    pre "gh pr merge"; silent || { echo "$body: $output"; false; }
-  done
-  for body in "Codex at $head. Review pending on abc1234." $'Codex at '"$head"$'\nNot yet reviewed' \
-      $'Codex at '"$head"$'.\n\nPending.' "Codex at $head. Not yet." \
-      "Codex at $head: no findings, second review pending." "Codex at $head. No reviews pending."; do
-    pr_body "$(review "$body")"
-    pre "gh pr merge"; denied && [[ "$(reason)" == *"says a review is pending"* ]] || { echo "$body: $output"; false; }
-  done
-}
-
-@test "merge: fenced code is not evidence" {
-  commit_lines src/a.py 50
-  local head; head=$(git rev-parse HEAD)
   pr_body $'x\n\n```\nOwner waiver: merge it now\n```\n'; pre "gh pr merge"; denied
   pr_body $'x\n\n> ```\n> Owner waiver: merge it now\n> ```\n'; pre "gh pr merge"; denied
   pr_body $'- example:\n\n      ~~~\n      Owner waiver: merge it now\n      ~~~\n'; pre "gh pr merge"; denied
   pr_body $'- ```\n  Owner waiver: merge it now\n  ```\n'; pre "gh pr merge"; denied
   pr_body $'x\n\n    Owner waiver: merge it now\n'; pre "gh pr merge"; denied
-  pr_body $'## Notes\n\n~~~md\n## Independent review\n\nCodex at '"$head"$'\n~~~\n'
-  pre "gh pr merge"; denied; [[ "$(reason)" == *"no 'Independent review' section"* ]]
-  pr_body "$(review $'```sh\n# run it\nbash tier.sh\n```\n\nCodex, high, at '"$head"': no findings.')"
-  pre "gh pr merge"; silent
-  # GitHub's web editor saves CRLF, and a closing fence may be longer than the opening one.
-  pr_body "$(review $'```sh\nbash tier.sh\n```\n\nCodex, high, at '"$head"': no findings.' | sed 's/$/\r/')"
-  pre "gh pr merge"; silent
-  pr_body "$(review $'```sh\nbash tier.sh\n````\n\nCodex, high, at '"$head"': no findings.')"
-  pre "gh pr merge"; silent
 }
 
 @test "merge: merge ask prints a reminder and does not block" {
@@ -727,7 +721,7 @@ The \`pending\` flag and “awaiting” are names here.")"
   git worktree add -q --detach "$TMPDIR/at-head" "$pushed"
   pre "gh pr merge 7"; denied
   # The PR head is checked out here, the reviewed commit is only local.
-  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")" "$pushed"
+  pr_body "$(review "$(reviewed)")" "$pushed"
   pre "gh pr merge 7"; denied; [[ "$(reason)" == *"is the head or an ancestor"* ]]
 }
 
@@ -750,51 +744,11 @@ The \`pending\` flag and “awaiting” are names here.")"
 
 @test "merge: a T3 stack merge checks the named PR and says the other layers were not checked" {
   commit_lines src/a.py 50
-  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")"
+  pr_body "$(review "$(reviewed)")"
   t3 pre merge '{"number":7,"expectedHeadSha":"x","stack":true}'; warned "other layers of this merge were not checked"
   t3 pre merge '{"number":7,"expectedHeadSha":"x","stack":false}'; silent
   pr_body "x"
   t3 pre merge '{"number":7,"expectedHeadSha":"x","stack":true}'; denied
-}
-
-@test "merge: a table header, a placeholder and the unfilled template name no reviewer" {
-  commit_lines src/a.py 50
-  local head body; head=$(git rev-parse HEAD)
-  for body in \
-      $'| round | reviewer | head | P0/P1 |\n|---|---|---|---|\n| 1 | TBD | '"$head"$' | |' \
-      $'| round | reviewer | head |\n|---|---|---|\n| 1 | none | '"$head"$' |\n| 2 | - | '"$head"$' |\n| 3 | | '"$head"$' |' \
-      $'| round | reviewer | head |\n|---|---|---|\n| 1 | <harness/model> | '"$head"$' |' \
-      $'round | reviewer | head\n--- | --- | ---\n1 | n/a | '"$head" \
-      $'| round | reviewer | head |\n| 1 | TBD | '"$head"' |' \
-      $'| Reviewer | TBD |\n| Head | '"$head"' |' \
-      $'| reviewer | codex opus | head |\n|---|---|---|\n\nHead: '"$head" \
-      "Reviewer: TBD (Codex), head $head" "Reviewed by: none, head $head" "Per reviewer and round: $head" \
-      $'Head '"$head"$'\n\nGenerated with [Claude Code](https://claude.com/claude-code)' \
-      "$(sed -n '/^## Independent review/,$p' "$BLUEPRINT_ROOT/.github/pull_request_template.md" | tail -n +2)
-$head"; do
-    pr_body "$(review "$body")"
-    pre "gh pr merge"; denied && [[ "$(reason)" == *"names no reviewer"* ]] || { echo "$body: $output"; false; }
-  done
-  for body in \
-      $'| round | reviewer | head |\n|---|---|---|\n| 1 | Jane Doe | '"$head"' |' \
-      $'| round | reviewer | head |\n|---|---|---|\n| 1 | TBD | |\n| 2 | Jane Doe | '"$head"' |' \
-      $'| | |\n|---|---|\n| **Reviewer** | Jane Doe |\n| Head | '"$head"' |' \
-      "**Reviewer:** Jane Doe, head $head" "Reviewed by Jane Doe at $head" \
-      "Reviewer | Codex gpt-6.2-sol | $head | 0 findings"; do
-    pr_body "$(review "$body")"
-    pre "gh pr merge"; silent || { echo "$body: $output"; false; }
-  done
-}
-
-@test "merge: text after 'Independent review' in the heading is fine" {
-  commit_lines src/a.py 50
-  local heading
-  for heading in '## Independent review (council)' '### Independent review: round 2' '## **Independent review** of the head ##'; do
-    pr_body "$heading"$'\n\nCodex, high, at '"$(git rev-parse HEAD): no findings."
-    pre "gh pr merge"; silent || { echo "$heading: $output"; false; }
-  done
-  pr_body $'## Independent reviewers\n\nCodex at '"$(git rev-parse HEAD)"
-  pre "gh pr merge"; denied
 }
 
 @test "merge: no local merge base with origin/<base> takes the warning path" {
@@ -827,7 +781,7 @@ $head"; do
 
 @test "merge: a merge is checked only as the first command, after another one it is denied" {
   commit_lines src/a.py 50
-  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")"
+  pr_body "$(review "$(reviewed)")"
   local c
   for c in 'git switch b && gh pr merge --squash' 'gh pr create --fill && gh pr merge topic --squash' \
       'gh pr edit 7 --base main && gh pr merge 7 --squash' 'gh pr edit 7 -F review.md && gh pr merge 7' \

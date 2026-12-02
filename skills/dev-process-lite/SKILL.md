@@ -25,7 +25,8 @@ The scripts and the policy sit beside this file, in
    skill), its role and route, the files it owns, the acceptance criteria
    and what to hand back. Choose `implementer` or `complex-implementer` by
    policy section 4 and record the choice under Decisions.
-6. Run one review per PR (one PR per run, policy section 4) with
+6. Run one review per PR (one PR per run, or one per part that is council
+   tier on its own, policy section 4) with
    `review-by-harness`, at the tier
    `bash ~/.claude/skills/review-by-harness/tier.sh` prints. Take each
    reviewer's arguments from

@@ -111,9 +111,13 @@ the session's claim. There is no command-line fallback.
   Also runs on **Codex** — same script, installed as a managed hook (see Secrets).
   Covered by `tests/bats/secrets-deny-hook.bats` and `tests/bats/codex-managed-hooks.bats`.
 - **dev-process-gate.sh**: checks the two countable events of the global Dev process rules. It blocks a
-  second open PR of one session in one repo (unless the new body has a `Separate PR:` line with the
-  owner's reason), and a merge whose tier from `review-by-harness/tier.sh` needs a review that the PR
-  body does not record (unless it has an `Owner waiver: <their words>` line). It reads only the T3 Code
+  second open PR of one session in one repo (unless the new body has a `Separate PR: <reason>` line: the
+  owner's reason, or that the part is council tier on its own), and a merge whose tier from
+  `review-by-harness/tier.sh` needs a review that the PR body does not record (unless it has an
+  `Owner waiver: <their words>` line). A review is recorded by one line per reviewer and by nothing else:
+  `Reviewed: <harness> <model> @ <commit>`, the commit being the PR's head or an ancestor of it. Tier
+  single needs one line; a council needs two of different harnesses, or one and a
+  `Council incomplete: <reason>` line. It reads only the T3 Code
   tools and plain `gh pr` calls (an optional leading `cd <dir> &&` that moves the call, then commands
   joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`, newline, shell keyword or word
   that starts with `#`). A merge is checked only as the first command: after another command, or as a T3

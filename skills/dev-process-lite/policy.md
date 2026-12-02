@@ -1,9 +1,8 @@
 # dev-process-lite policy
 
 This policy applies when a session delegates implementation to workers or
-runs unattended, in a repo without `docs/DEV_PROCESS.md` (which wins where it
-exists). The five rules of the global Dev process section bind every
-session; this refines them for a run.
+runs unattended, in a repo without `docs/DEV_PROCESS.md`. It refines the
+five global Dev process rules, which bind every session, for a run.
 
 ## 1. Overseer log
 
@@ -19,8 +18,7 @@ from whatever launched it. A Cursor overseer has no such variable, so it
 picks `cursor-<UTC time>-<random>` once at the start
 (`cursor-$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' ')`),
 creates the run directory with `mkdir` (no `-p`, so a clash fails) and
-writes the id in Plan. Add `.claude/dev-process-runs/` to the file that
-`git rev-parse --git-path info/exclude` names when the repo does not ignore it.
+writes the id in Plan.
 
 Append an entry at each milestone (task prepared, handed off, accepted,
 blocked or abandoned; review done; PR opened), never per tool call. Hard
@@ -61,13 +59,10 @@ data.
   goes onto the open PR's branch before merge. A change to Markdown, a
   comment, a name or a link never gets its own ticket, branch or PR. A nit
   is fixed when it takes minutes, else dropped; it is never ticketed.
-- **File a ticket only when the run cannot do the work.** The accepted
-  reasons are closed, and the ticket's first line names one:
-  1. it needs an answer from the owner or a third party (a ticket in
-     Waiting, or a link to one);
-  2. it needs a paid action or another authorization the run does not hold;
-  3. another live session owns the files;
-  4. it is separate work of more than about an hour, with the estimate.
+- **File a ticket only when the run cannot do the work**, for one of the
+  reasons that global rule 2 lists, named in the ticket's `reason` field.
+  That list is closed. An answer from the owner or a third party means a
+  ticket in Waiting, or a link to one.
 - **Search the board first.** A finding an open ticket covers becomes a
   comment there; findings sharing a cause go into one ticket with a
   checklist. Before filing a third ticket, re-read the list.
@@ -91,7 +86,9 @@ the owner only when:
   above the project's stated cap, a message sent outside the repo, a
   production or storage change, a release;
 - the next step would be destructive or could not be undone;
-- every remaining task is blocked on a person's answer.
+- every remaining task is blocked on a person's answer;
+- a reviewer's P0 or P1 holds up in the code and the overseer would decline
+  it, not fix it: one question before that PR merges (global rule 5).
 
 Merging a reviewed, green PR and cleaning up the run's own worktrees need
 no owner go, unless `tier.sh` prints `merge: ask` or the repo's own
@@ -135,7 +132,7 @@ A task never moves down.
 earlier step, the implementer does not edit them. A test change needs the
 overseer's approval, recorded under Decisions with the reason.
 
-**Review.** One integrated review per run with `review-by-harness`, at the
+**Review.** One review per PR with `review-by-harness`, at the
 tier `bash ~/.claude/skills/review-by-harness/tier.sh` prints: none, the
 `reviewer` route, or the `council-1` and `council-2` routes side by side
 (that skill has the council rules). `routes.sh <entry> <role> --review-args`
@@ -145,5 +142,8 @@ reviewer is from another vendor than the entry harness.
 
 **Integration.** Worker branches never open their own PRs. The overseer
 merges the accepted worker diffs into one integration branch it owns, and
-that branch's PR gets the review. One PR per run: independent PRs only when
-the owner's plan asks for them in those words, recorded under Decisions.
+that branch's PR gets the review. One PR per run, or one per part that is
+council tier on its own, with the body line
+`Separate PR: council tier on its own`; smaller parts ride along. Other
+independent PRs only when the owner's plan asks for them in those words.
+Record the split under Decisions.

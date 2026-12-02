@@ -28,7 +28,7 @@ section() {
   [[ "$c" == *'A repo with `docs/DEV_PROCESS.md` follows that document and its own skills.'* ]]
   [[ "$c" == *'`dev-process-lite`'* ]]
   [[ "$c" == *'`assess-run`'* ]]
-  [ "$(grep -c . <<<"$c")" -le 32 ]
+  [ "$(grep -c . <<<"$c")" -le 35 ]
 }
 
 # The numbered rules of a file's Dev process section, up to the blank line.
