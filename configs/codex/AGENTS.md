@@ -218,6 +218,8 @@ size:
 The `dev-process-lite` skill adds the overseer log, the routes table and the
 worker rules when a session delegates implementation to workers or runs
 unattended. Assess a finished run from a fresh session with `assess-run`.
+The `wrapup` skill is the owner's end-of-session check of these rules, not a
+second chance: a session that followed them leaves it nothing to fix.
 
 ## Worktree isolation and session coordination
 

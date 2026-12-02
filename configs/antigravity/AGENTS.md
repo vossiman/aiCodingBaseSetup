@@ -213,6 +213,8 @@ arguments come from
 line names `--harness antigravity`, stop and ask the owner.
 Antigravity cannot start a `dev-process-lite` run: start runs that delegate
 implementation to workers or run unattended from Claude, Codex or Cursor.
+The `wrapup` skill is the owner's end-of-session check of these rules, not a
+second chance: a session that followed them leaves it nothing to fix.
 
 ## Worktree isolation and session coordination
 

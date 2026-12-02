@@ -2,7 +2,7 @@
 
 Date: 2026-12-01. Status: approved by the owner on 2026-12-01. Phase 1
 shipped in aiCodingBaseSetup#317. Phases 2 and 3 shipped on 2026-12-02,
-except the first measurement, which is due on 2026-12-22 (section 6). Four
+except the first measurement, which is due on 2026-12-22 (section 6). Five
 decisions of 2026-12-02 are at the end of section 6.
 
 ## 1. Summary
@@ -443,7 +443,8 @@ single Astra seat.
 
 ### Decisions after the first run (2026-12-02)
 
-The run that shipped phases 2 and 3 left four questions. The owner decided:
+The run that shipped phases 2 and 3 left four questions, and the owner asked
+a fifth about wrap-up. The owner decided:
 
 1. **One PR per part that is council tier on its own.** #319 carried three
    tickets, grew to 5,087 lines and had a P1 in each of three rounds, all in
@@ -464,6 +465,12 @@ The run that shipped phases 2 and 3 left four questions. The owner decided:
    only with the owner's yes. Rating it lower and fixing it needs no
    question, and neither does a finding that does not hold up. In #320 that
    would have been one question in four rounds.
+5. **Wrap-up follows the process.** `/wrapup` runs a review that this
+   session's open PR still lacks when the tier is single, and merges. A
+   council PR carries over. Its `check.sh` prints what the merge gate would
+   answer for the open PR. The skill points at rules 2 and 5 where it used
+   to restate them, and the global section names it: a check of the rules,
+   not a second chance.
 
 ## 7. pstack and tstack
 

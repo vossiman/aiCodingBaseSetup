@@ -149,6 +149,65 @@ teardown() {
   [[ "$output" == *"#7 t u draft=false mergeable=MERGEABLE failing_checks=1 pending_checks=1"* ]]
 }
 
+# A stand-in for the gate hook: prints $GATE_STUB_OUT and logs its input.
+gate_stub() {
+  mkdir -p "$HOME/.claude/hooks"
+  cat > "$HOME/.claude/hooks/dev-process-gate.sh" <<'STUB'
+#!/usr/bin/env bash
+{ printf '%s ' "$@"; cat; echo; } >> "$HOME/gate.log"
+printf '%s' "${GATE_STUB_OUT:-}"
+exit "${GATE_STUB_STATUS:-0}"
+STUB
+}
+
+github_origin() {
+  mkdir "$WORK/github.com"
+  git clone -q --bare "$WORK/origin.git" "$WORK/github.com/origin.git"
+  git remote set-url origin "$WORK/github.com/origin.git"
+}
+
+@test "an open PR is reported with what the merge gate would answer" {
+  github_origin
+  export GH_STUB_JSON='[{"number":7,"title":"t","url":"u","isDraft":false,"mergeable":"MERGEABLE","statusCheckRollup":[]}]'
+  run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: not checked, the gate hook is not installed"* ]]
+
+  gate_stub
+  run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: no objection"* ]]
+  # The gate is asked about this PR in this repo, as a merge that it only reads.
+  grep -q '^claude pre ' "$HOME/gate.log"
+  sed 's/^claude pre //' "$HOME/gate.log" | head -1 | jq -e --arg d "$(pwd -P)" \
+    '.cwd == $d and .tool_name == "Bash" and .tool_input.command == "gh pr merge 7"'
+
+  export GATE_STUB_OUT='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"dev-process-gate: u needs a review before the merge: tier single (50 changed lines of code). Missing: the PR body has no line."}}'
+  run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: blocks the merge. u needs a review before the merge: tier single (50 changed lines of code). Missing: the PR body has no line."* ]]
+
+  export GATE_STUB_OUT='{"systemMessage":"dev-process-gate: local commits are not pushed, so the review of u was not checked."}'
+  run bash "$CHECK"
+  [[ "$output" == *"#7 merge gate: note. local commits are not pushed, so the review of u was not checked."* ]]
+
+  GATE_STUB_OUT='not json' run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: not checked, the gate hook printed no JSON"* ]]
+  GATE_STUB_STATUS=3 run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: not checked, the gate hook did not finish"* ]]
+}
+
+@test "without an open PR the merge gate is not asked" {
+  github_origin
+  gate_stub
+  run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"none on main"* ]]
+  [ ! -e "$HOME/gate.log" ]
+}
+
 @test "a worktree of a submodule lists the submodule checkout, not its git dir" {
   git init -q "$WORK/sub"
   git -C "$WORK/sub" commit -q --allow-empty -m first

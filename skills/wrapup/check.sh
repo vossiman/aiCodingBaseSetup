@@ -9,7 +9,7 @@ failed=0
 
 usage() {
   printf 'usage: check.sh [repo-path ...]\n'
-  printf 'Reports git, PR, worktree, submodule and out/ state. Defaults to the current directory.\n'
+  printf 'Reports git, PR, merge gate, worktree, submodule and out/ state. Defaults to the current directory.\n'
 }
 
 section() {
@@ -110,7 +110,31 @@ check_prs() {
       | ([.statusCheckRollup[]? | select(.conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .conclusion == "CANCELLED")] | length) as $failing
       | ([.statusCheckRollup[]? | select((.status // "COMPLETED") != "COMPLETED")] | length) as $pending
       | "#\(.number) \(.title) \(.url) draft=\(.isDraft) mergeable=\(.mergeable) failing_checks=\($failing) pending_checks=\($pending)"') || return 1
-  if [ -n "$prs" ]; then printf '%s\n' "$prs"; else echo "none on $branch"; fi
+  [ -n "$prs" ] || { echo "none on $branch"; return 0; }
+  local line
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    line=${line%% *}
+    printf '%s merge gate: %s\n' "$line" "$(merge_gate "${line#\#}")"
+  done <<<"$prs"
+}
+
+# What the merge gate would answer for this PR. Nothing is merged: the gate's
+# pre phase only reads.
+merge_gate() {
+  local hook="$HOME/.claude/hooks/dev-process-gate.sh" call answer
+  [ -f "$hook" ] || { echo "not checked, the gate hook is not installed"; return 0; }
+  command -v jq >/dev/null || { echo "not checked, jq is not installed"; return 0; }
+  call=$(jq -nc --arg d "$PWD" --arg c "gh pr merge $1" \
+    '{session_id:"wrapup-check",cwd:$d,tool_name:"Bash",tool_input:{command:$c}}')
+  answer=$(timeout 90 bash "$hook" claude pre <<<"$call" 2>/dev/null) \
+    || { echo "not checked, the gate hook did not finish"; return 0; }
+  [ -n "$answer" ] || { echo "no objection"; return 0; }
+  jq -r 'def text: sub("^dev-process-gate: "; "") | gsub("\\s+"; " ");
+    if .hookSpecificOutput.permissionDecision == "deny"
+    then "blocks the merge. " + (.hookSpecificOutput.permissionDecisionReason // "" | text)
+    else "note. " + (.systemMessage // "the answer was not understood" | text) end' <<<"$answer" 2>/dev/null \
+    || echo "not checked, the gate hook printed no JSON"
 }
 
 live_session_cwds() {

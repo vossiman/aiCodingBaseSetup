@@ -49,6 +49,12 @@ A non-zero exit or a `[FAILED]` section means a check did not run, which is a
 blocker. List the background processes you started, then stop them or wait for
 them.
 
+For an open PR of the current branch, `open-prs` also prints what the merge
+gate would answer, as `merge gate:`. "no objection" means the gate does not
+hold the merge up; the conditions of section 6 still apply. "blocks the merge"
+names the tier and what is missing. After "not checked" or a note, establish
+the review state yourself, from `tier.sh` and the PR body.
+
 ## 3. Tickets
 
 Use the `kanban` MCP. Its server instructions are canonical and win over this
@@ -66,21 +72,17 @@ For each ticket:
   ticket in Waiting closes through `resolve_feedback` instead.
 - Complete it only with evidence, once its acceptance criteria are met on the
   target branch. Merged is enough. Do not check deployment.
-- For this session's open PR, merge it when section 6 allows. Otherwise release
-  with reason `feedback` and name the `feedback_target`.
+- For this session's open PR, run a missing review and merge it when section 6
+  allows. Otherwise release with reason `feedback` and name the
+  `feedback_target`.
 - Read the body as a stranger would. If it describes an old plan, update it.
 - Release any claim you still hold before finishing.
 
 Fix each unfinished finding, follow-up or leftover now. File a ticket only for
-one the global Dev process rules let you defer: it needs an answer from the
-owner or a third party, an authorization or a paid action, another live session
-owns the files, it is separate work of more than an hour, or it is a later
-phase of an approved plan. Name the reason in the `reason` field of
-`create_ticket`: `larger_work` takes the hours in `estimate_hours`, and
-`planned` the date in `due_date`. Where the tool has no such field, the reason
-is the first body line, `Deferred: <reason>`, with the hours or the date. Nits
-and wording are fixed or dropped, never ticketed. Work found and finished in
-this session needs no retrospective ticket.
+one that rule 2 of the global Dev process section lets you defer, and name the
+reason the way that rule says. Nits and wording are fixed or dropped, never
+ticketed. Work found and finished in this session needs no retrospective
+ticket.
 
 With no kanban MCP or no valid handle, skip the ticket writes, run the other
 steps, and report a blocker.
@@ -103,15 +105,21 @@ Follow whatever the repo's `CLAUDE.md` or `AGENTS.md` asks for at session end.
 The owner's explicit invocation authorizes these, for work that is mine:
 
 - commit and push to this session's feature branch
-- merge this session's own PR, when all of these hold:
-  `bash ~/.claude/skills/review-by-harness/tier.sh` prints `merge: auto` (after
+- run the review this session's open PR still lacks, when
+  `bash ~/.claude/skills/review-by-harness/tier.sh` prints tier `single` (after
   a fetch, and with `--base origin/<branch>` when the PR targets another branch
-  than the default), the repo's instructions on the target branch do not say to
-  ask, CI is green, and every known finding above P3 is fixed or declined with
-  a reason. A finding the reviewer marked P0 or P1 that holds up in the code is
-  fixed, or declined only with the owner's yes to that finding; invoking this
-  skill is not that yes. Unless the tier is `none` or the owner waived the review, the
-  review rounds must also be over as the `review-by-harness` skill counts them,
+  than the default). Use the `review-by-harness` skill, fix what holds up on
+  the branch and add the reviewer's `Reviewed:` line to the PR body. The rounds
+  follow that skill. When they would take the wrap-up past about an hour, stop
+  after the round at hand, push its fixes and let the PR carry over. At tier
+  `council` do not start the review: the PR carries over, with the tier and
+  the review as the next session's first step. In a repo with
+  `docs/DEV_PROCESS.md`, that document decides about the review
+- merge this session's own PR as rule 5 of the global Dev process section
+  allows, with the tier and the `merge:` line from the same `tier.sh` call.
+  Invoking this skill is not the owner's yes to declining a finding, and it
+  waives no review. Unless the tier is `none` or the owner waived the review,
+  the review rounds must be over as the `review-by-harness` skill counts them,
   with only fixes for its findings after the last reviewed head
 - delete this session's merged worktrees and local branches
 - stop processes this session started
@@ -176,7 +184,7 @@ Then list, leaving out empty groups:
 
 - **Blockers:** numbered, with what each needs and who acts.
 - **Carries over:** one per line, with the ticket and who acts next. Put what
-  waits on the owner first.
+  waits on the owner first, then an open PR that still needs its review.
 - **Next session:** when work carries over, one line per piece of work that the
   owner can paste to start it, naming the ticket and the first step.
 - **Fixed:** what this run changed.
