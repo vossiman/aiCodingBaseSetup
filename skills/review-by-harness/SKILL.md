@@ -75,7 +75,7 @@ with `review`, a reviewer's name, `round` or `seat`) or on its own. It does
 not judge the review itself, nor whether later commits only fix its findings.
 It reads only the T3 Code tools and plain `gh pr create` and `gh pr merge`
 calls: an optional leading `cd <dir> &&` that moves the call, then commands
-joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, bracket,
+joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`,
 newline, shell keyword or word that starts with `#`. A merge is checked only
 as the first command: after another command, or as a T3 merge without
 `number`, it is denied. It does not try to understand any other command:

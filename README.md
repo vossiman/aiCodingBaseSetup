@@ -115,7 +115,7 @@ the session's claim. There is no command-line fallback.
   owner's reason), and a merge whose tier from `review-by-harness/tier.sh` needs a review that the PR
   body does not record (unless it has an `Owner waiver: <their words>` line). It reads only the T3 Code
   tools and plain `gh pr` calls (an optional leading `cd <dir> &&` that moves the call, then commands
-  joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, bracket, newline, shell keyword or word
+  joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`, newline, shell keyword or word
   that starts with `#`). A merge is checked only as the first command: after another command, or as a T3
   merge without `number`, it is denied. Any other command is not parsed: its merge is allowed with one
   warning line, and its create is denied only while the session already has an open PR in the repo.

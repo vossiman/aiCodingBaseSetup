@@ -17,7 +17,7 @@
 # What it reads: the T3 Code tools pull_request_create and pull_request_merge,
 # and a PLAIN shell command. A leading 'cd <dir> &&' (one word or one quoted
 # path) moves the call there first. The rest is plain when it is commands
-# joined by && or ; with no $, backtick, |, <, >, brackets, braces, newline,
+# joined by && or ; with no $, backtick, |, <, >, ( ), { }, newline,
 # shell keyword or word that starts with #. A merge is checked only as the
 # first command; after another command, or as a T3 merge without number, it
 # is denied. Anything else that calls gh pr create or merge where a command
@@ -274,7 +274,7 @@ def gh_call(words, cwd):
     if sub not in VALUE_FLAGS:
         return None
     flags, plain = flags_of(sub, rest)
-    if {"help", "dry-run", "disable-auto"} & set(flags):
+    if any(flags.get(k, "false").lower() not in ("false", "0") for k in ("help", "dry-run", "disable-auto")):
         return None
     body, body_file = None, flags.get("body-file")
     if body_file is None and "body" in flags:
@@ -413,7 +413,8 @@ def update(session, add=(), drop=()):
             os.replace(temporary, path)
             for name in os.listdir(STATE):
                 old = os.path.join(STATE, name)
-                if name != ".lock" and time.time() - os.path.getmtime(old) > 60 * 86400:
+                own = re.match(r"(claude|codex|cursor|antigravity|opencode|pi)-", name)
+                if own and time.time() - os.path.getmtime(old) > 60 * 86400:
                     os.unlink(old)
     except OSError:
         pass
@@ -497,8 +498,8 @@ SEPARATE = ("For a separate PR with the owner's reason, call gh pr create as a p
 
 def visible(body):
     """The body without HTML comments and fenced code: examples are not evidence."""
-    body = re.sub(r"(?s)<!--.*?-->", "", body or "")
-    return re.sub(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,}).*?(?:^[ \t]{0,3}\1[ \t]*$|\Z)", "", body)
+    body = re.sub(r"(?s)<!--.*?-->", "", (body or "").replace("\r\n", "\n"))
+    return re.sub(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,}).*?(?:^[ \t]{0,3}\1[`~]*[ \t]*$|\Z)", "", body)
 
 def has_line(body, label):
     """True when the body has a line '<label>: <text>' with real text in it."""
@@ -539,8 +540,10 @@ def gate_create(call, session, earlier):
             closed.append(url)
             continue
         # The same PR again: gh refuses it, T3 returns the branch's PR. An
-        # owner:branch head may be another fork's branch of the same name.
-        if call["kind"] != "complex" and branch == pr.get("headRefName") and ":" not in flags.get("head", ""):
+        # owner:branch head may be another fork's branch of the same name, and
+        # after another command the checkout may be on another branch.
+        if (call["kind"] != "complex" and not call.get("at") and branch == pr.get("headRefName")
+                and ":" not in flags.get("head", "")):
             if base == pr.get("baseRefName") or (call.get("t3") and not flags.get("base")):
                 continue
             if not base:
@@ -562,6 +565,7 @@ PENDING = re.compile(r"(?i)\b%s\b" % WAIT)
 # Outside a table a pending word counts in a sentence about a review, or alone.
 ABOUT_REVIEW = re.compile(r"(?i)\b(?:review\w*|round|seat)\b")
 ONLY_PENDING = re.compile(r"(?i)[\W_]*(?:%s\b[\W_]*)+" % WAIT)
+NO_PENDING = re.compile(r"(?i)\b(?:no|none|nothing)\b[^.;]*?\b%s\b" % WAIT)
 NOT_REVIEW = re.compile(r"(?i)generated with|co-authored-by:")
 # Quoted words are cited, not said: 'a section that says "not yet reviewed"'.
 QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`")
@@ -578,8 +582,8 @@ def read_section(section):
         if not block:
             column = None
             kept.append(line)
-            pending = pending or any(PENDING.search(s) and (ABOUT_REVIEW.search(s) or REVIEWER.search(s)
-                                                            or ONLY_PENDING.fullmatch(s))
+            pending = pending or any(PENDING.search(s) and not NO_PENDING.search(s)
+                                     and (ABOUT_REVIEW.search(s) or REVIEWER.search(s) or ONLY_PENDING.fullmatch(s))
                                      for s in re.split(r"(?<=[.;!?])\s+", QUOTED.sub("", line)))
             continue
         if SEPARATOR.fullmatch(line):
@@ -628,7 +632,8 @@ def missing_review(body, cwd, base, head):
         return "the 'Independent review' section says a review is pending"
     parts = [p for p in re.split(r"(?<=[.;])\s+|\n", section)
              if not NOT_REVIEW.search(p) and not any(PLACEHOLDER.match(m.group(1)) for m in LABEL.finditer(p))]
-    section = re.sub(r"(?i)\bfix\w*\b[^.;|\n]*?\bin\s+(`?[0-9a-f]{7,40}`?(\s*(,|and|&)\s*)*)+", " ", "\n".join(parts))
+    section = re.sub(r"(?i)\bfix\w*\b[^.;|\n]*?\b(?:in|by|with)\s+(`?[0-9a-f]{7,40}`?(\s*(,|and|&)\s*)*)+", " ",
+                     "\n".join(parts))
     if not (named or REVIEWER.search(section) or LABEL.search(section)):
         return "the 'Independent review' section names no reviewer"
     commits = list(dict.fromkeys(HEX.findall(section)))
@@ -668,7 +673,8 @@ def gate_merge(call):
         return
     if call.get("stack"):
         warnings.append("stack: the other layers of this merge were not checked.")
-    pr, error = pr_view(cwd, call["pr"], call["repo"], FIELDS)
+    # T3 does not read GH_REPO, so its lookup names the repository.
+    pr, error = pr_view(cwd, call["pr"], call["repo"] or (target if call.get("t3") else None), FIELDS)
     if error:
         warnings.append("cannot read the PR (%s), so its review was not checked." % error)
         return

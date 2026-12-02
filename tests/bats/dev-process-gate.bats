@@ -296,6 +296,22 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   pre "gh pr create -f --base release"; denied
 }
 
+@test "create: after another command a create is no retry of the open PR" {
+  opened 5 feat
+  pre "gh pr create -f"; silent
+  pre "git switch next && gh pr create -f"; denied
+  [[ "$(reason)" == *"$URL/5"*"Push to that branch"* ]]
+}
+
+@test "record: old state files of the gate are removed, other files are left alone" {
+  mkdir -p "$STATE"
+  touch -d '70 days ago' "$STATE/claude-old" "$STATE/notes.txt"
+  post "gh pr create -t x -b y" "$URL/5"
+  [ ! -e "$STATE/claude-old" ]
+  [ -e "$STATE/notes.txt" ]
+  [ "$(cat "$STATE/claude-s1")" = "$URL/5" ]
+}
+
 @test "create: a merged or closed PR does not block and is dropped from the state" {
   opened 5 other
   for s in MERGED CLOSED; do
@@ -508,6 +524,7 @@ $URL/9"
   pr_body "no section"
   pre "gh pr merge --squash"; denied
   [[ "$(reason)" == *"tier single"*"no 'Independent review' section"*"Owner waiver:"* ]]
+  pre "gh pr merge 7 --disable-auto=false --squash"; denied
   pr_body "$(review 'Tier: single. Review to follow.')"
   pre "gh pr merge 7"; denied; [[ "$(reason)" == *"says a review is pending"* ]]
   pr_body "$(review 'Tier: single. Review: TBD.')"
@@ -538,6 +555,8 @@ $URL/9"
   pr_body "$(review "Codex, high, reviewed \`$reviewed\`. Fixed in \`$(git rev-parse --short HEAD)\`.")"
   pre "gh pr merge"; silent
   pr_body "$(review "Codex, high: 3 P2, all fixed in $reviewed and $(git rev-parse --short HEAD).")"
+  pre "gh pr merge"; denied
+  pr_body "$(review "Codex, high, at deadbee1234. P2 fixed by $(git rev-parse --short HEAD).")"
   pre "gh pr merge"; denied
 }
 
@@ -620,13 +639,14 @@ The \`pending\` flag and “awaiting” are names here.")"
   t3 pre merge '{"expectedHeadSha":"x"}'; denied
   [[ "$(reason)" == *"name the PR with number so its review can be checked."* ]]
   t3 pre merge '{"number":7,"expectedHeadSha":"x"}'; silent
+  grep -q '^pr view 7 -R owner/repo ' "$GH_STUB/calls"
 }
 
 @test "merge: a pending word outside a table counts only in a sentence about the review, or alone" {
   commit_lines src/a.py 50
   local head body; head=$(git rev-parse HEAD)
   for body in "Codex at $head. P2: Fix pending jobs. Fixed." "Codex at $head. CI pending." \
-      "Codex at $head; the follow-up is still to come in another ticket."; do
+      "Codex at $head; the follow-up is still to come in another ticket." "Codex at $head. No reviews pending."; do
     pr_body "$(review "$body")"
     pre "gh pr merge"; silent || { echo "$body: $output"; false; }
   done
@@ -644,6 +664,11 @@ The \`pending\` flag and “awaiting” are names here.")"
   pr_body $'## Notes\n\n~~~md\n## Independent review\n\nCodex at '"$head"$'\n~~~\n'
   pre "gh pr merge"; denied; [[ "$(reason)" == *"no 'Independent review' section"* ]]
   pr_body "$(review $'```sh\n# run it\nbash tier.sh\n```\n\nCodex, high, at '"$head"': no findings.')"
+  pre "gh pr merge"; silent
+  # GitHub's web editor saves CRLF, and a closing fence may be longer than the opening one.
+  pr_body "$(review $'```sh\nbash tier.sh\n```\n\nCodex, high, at '"$head"': no findings.' | sed 's/$/\r/')"
+  pre "gh pr merge"; silent
+  pr_body "$(review $'```sh\nbash tier.sh\n````\n\nCodex, high, at '"$head"': no findings.')"
   pre "gh pr merge"; silent
 }
 

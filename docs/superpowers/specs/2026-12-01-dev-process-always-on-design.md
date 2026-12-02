@@ -362,14 +362,16 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    It reads only the T3 Code tools and plain shell commands. A leading
    `cd <dir> &&` with one word or one quoted path moves the call to that
    directory first, when it exists. The rest is plain when it is commands
-   joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, bracket,
-   brace, newline, shell keyword or word that starts with `#`. Such a
+   joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`,
+   newline, shell keyword or word that starts with `#`. Such a
    command is split with Python's `shlex`, and the body of a `Separate PR:`
    line comes only from `--body` or from a regular file named by
    `--body-file`, which is read only for a create while the session has an
    open PR. A merge is checked only as the first command: after another
    command it is denied, since that command could change the PR, its body or
-   the checkout. A T3 merge without `number` is denied too, since T3 picks
+   the checkout. For the same reason a create after another command is
+   never taken for a retry of the session's open PR. A T3 merge without
+   `number` is denied too, since T3 picks
    the PR from the thread's branch. A shell call's repo is `-R`, a PR URL,
    `GH_REPO` or the local repo, in that order; a create's base is `--base`
    or the default branch. Any other command that calls `gh pr create` or
