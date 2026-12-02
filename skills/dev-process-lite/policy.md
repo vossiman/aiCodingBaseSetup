@@ -90,11 +90,11 @@ the owner only when:
 - a reviewer's P0 or P1 holds up in the code and the overseer would decline
   it, not fix it: one question before that PR merges (global rule 5).
 
-Merging a reviewed, green PR and cleaning up the run's own worktrees need
-no owner go, unless `tier.sh` prints `merge: ask` or the repo's own
-instructions say "ask before merging"; either wins. In a run the owner declared overnight or unattended, the
-overseer never stops: it parks the blocked step under Open questions,
-finishes the rest and leaves one closeout.
+Merging a reviewed, green PR and removing the run's worktrees need no owner
+go, unless that last point applies, `tier.sh` prints `merge: ask` or the
+repo's own instructions say "ask before merging". In a run the owner
+declared overnight or unattended, the overseer never stops: it parks the
+blocked step under Open questions, finishes the rest and leaves one closeout.
 
 ## 4. Routes
 

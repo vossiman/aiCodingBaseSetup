@@ -557,7 +557,7 @@ $URL/9"
   local body
   for body in "Reviewed: TBD" "Reviewed: <harness> <model> @ <commit>" "Reviewed: none @ $head" "Reviewed: pending" \
       "Reviewed: codex gpt-6.2-sol" "Reviewed: codex gpt-6.2-sol at $head" $'Reviewed:\n\ncodex @ '"$head" \
-      "Reviewed by codex @ $head" "Reviewed: @ $head"; do
+      "Reviewed by codex @ $head" "Reviewed: @ $head" "Reviewed: codex <model> @ $head"; do
     pr_body "$(review "$body")"
     pre "gh pr merge 7"; denied && [[ "$(reason)" == *"no line 'Reviewed: <harness> <model> @ <commit>'"* ]] \
       || { echo "$body: $output"; false; }
@@ -602,7 +602,8 @@ $URL/9"
   local body
   for body in "Codex."$'\n'"head: $head" "<!-- $(reviewed "$head") -->" "    $(reviewed "$head")" \
       $'```\n'"$(reviewed "$head")"$'\n```' $'- ```\n  '"$(reviewed "$head")"$'\n  ```' \
-      $'> ~~~md\n> '"$(reviewed "$head")"$'\n> ~~~' "| $(reviewed "$head") |"; do
+      $'> ~~~md\n> '"$(reviewed "$head")"$'\n> ~~~' "| $(reviewed "$head") |" \
+      $'```\n> ```\n'"$(reviewed "$head")"$'\n```'; do
     pr_body "$(review "$body")"
     pre "gh pr merge"; denied && [[ "$(reason)" == *"no line 'Reviewed:"* ]] || { echo "$body: $output"; false; }
   done
@@ -646,6 +647,9 @@ $head"; do
   local body
   for body in "$(reviewed "$head" "$astra")" "$(reviewed "$first" "$astra")"$'\n'"$(reviewed "$head" "$astra")" \
       "$(reviewed "$first" "Codex astra")"$'\n'"$(reviewed "$head" "$astra")" \
+      "$(reviewed "$first" "Codex CLI astra")"$'\n'"$(reviewed "$head" "codex-cli astra")" \
+      "$(reviewed "$head" "$astra")"$'\n'"$(reviewed "$first" "antigravity <model>")" \
+      "$(reviewed "$first" "agy gemini-4-neon")"$'\n'"$(reviewed "$head" "$neon")" \
       "$(reviewed "$head" "$astra")"$'\n'"$(reviewed deadbee1234 "$neon")" \
       "$(reviewed "$head" "$astra")"$'\nCouncil incomplete: <reason>' \
       "$(reviewed "$head" "$astra")"$'\nThe council is incomplete, see below.'; do

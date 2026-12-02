@@ -115,7 +115,8 @@ the session's claim. There is no command-line fallback.
   owner's reason, or that the part is council tier on its own), and a merge whose tier from
   `review-by-harness/tier.sh` needs a review that the PR body does not record (unless it has an
   `Owner waiver: <their words>` line). A review is recorded by one line per reviewer and by nothing else:
-  `Reviewed: <harness> <model> @ <commit>`, the commit being the PR's head or an ancestor of it. Tier
+  `Reviewed: <harness> <model> @ <commit>`, the commit being the PR's head or an ancestor of it that is
+  not on the base branch. Tier
   single needs one line; a council needs two of different harnesses, or one and a
   `Council incomplete: <reason>` line. It reads only the T3 Code
   tools and plain `gh pr` calls (an optional leading `cd <dir> &&` that moves the call, then commands

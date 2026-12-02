@@ -69,8 +69,10 @@ blocks a merge at tier `single` or `council` unless the body records the
 review or has an `Owner waiver: <their words>` line. A review is recorded
 by one line per reviewer and by nothing else (owner decision, 2026-12-02):
 `Reviewed: <harness> <model> @ <commit>`. The commit is the PR's head or an
-ancestor of it, and nothing follows it on the line. Tier `single` needs one
-such line. A council needs two of different harnesses, or one and a line
+ancestor of it that is not on the base branch, and nothing follows it on
+the line. The harness is the first word, by its leading letters, and a line
+with a placeholder in angle brackets records nothing. Tier `single` needs
+one such line. A council needs two of different harnesses, or one and a line
 `Council incomplete: <the seat that could not run, and why>`. The hook
 reads no other text: not the tables, not the section's prose, not a word
 such as "pending". A missing review is a missing line. Fenced code, HTML
@@ -285,9 +287,9 @@ When the PR body has an "Independent review" section, fill it: the tier, and
 per reviewer the harness, model, effort, the reviewed commit, and each
 finding with its disposition. With or without that section, add the
 reviewer's `Reviewed: <harness> <model> @ <commit>` line to the body: the
-merge hook reads nothing else. `run.sh` prints that line ready to paste
-(`### record for the PR body:`). After a later round by the same reviewer,
-replace its commit with the one that round read.
+merge hook reads nothing else. `run.sh` prints that line ready to paste,
+under `### record for the PR body`. After a later round by the same
+reviewer, replace its commit with the one that round read.
 
 ## How many rounds
 

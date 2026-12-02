@@ -13,7 +13,8 @@
 #       record, unless the body has a line 'Owner waiver: <words>'. A review
 #       is recorded by one line per reviewer and by nothing else:
 #       'Reviewed: <harness> <model> @ <commit>', the commit being the PR's
-#       head or an ancestor of it. Tier single needs one such line. A council
+#       head or an ancestor of it that is not on the base branch. Tier
+#       single needs one such line. A council
 #       needs two of different harnesses, or one and a line
 #       'Council incomplete: <reason>'.
 # post: records the PRs this session creates, one URL per line, in
@@ -510,8 +511,13 @@ SEPARATE = ("For a separate PR, call gh pr create as its own plain command with 
 def visible(body):
     """The body without HTML comments and fenced code: examples are not evidence."""
     body = re.sub(r"(?s)<!--.*?-->", "", (body or "").replace("\r\n", "\n"))
-    # A fence may sit in a quote or a list item, also right after the list marker.
-    return re.sub(r"(?ms)^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,}).*?(?:^[ \t>]*\1[`~]*[ \t]*$|\Z)", "", body)
+    # A fence may sit in a quote or a list item, also right after the list
+    # marker. It closes in its own container: a quoted fence line is text
+    # inside a fence that is not quoted.
+    item = r"(?:(?:[-*+]|\d+[.)])[ \t]+)?"
+    return re.sub(r"(?ms)^(?:[ \t]*%s(`{3,}|~{3,}).*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)"
+                  r"|[ \t]*>[ \t>]*%s(`{3,}|~{3,}).*?(?:^[ \t]*>[ \t>]*\2[`~]*[ \t]*$|\Z))" % (item, item),
+                  "", body)
 
 def labelled(body, label):
     """The text of each line '<label>: <text>' that has real text in it. The
@@ -572,8 +578,10 @@ def gate_create(call, session, earlier):
 
 # --- pre: merge -----------------------------------------------------------------
 RECORD = "Reviewed: <harness> <model> @ <commit>"
-# The harness, anything but an @, the commit, and nothing after it.
-REVIEWED = re.compile(r"(?i)`?([a-z][\w.-]{0,30})`?(?:[ \t,]+[^@\n]*)?@[ \t]*`?([0-9a-f]{7,40})`?[ \t.*_]*")
+# The harness by its leading letters, then anything but an @ or the angle
+# brackets of a placeholder, the commit, and nothing after it.
+REVIEWED = re.compile(r"(?i)`?([a-z]{1,30})[^@<>\n]*@[ \t]*`?([0-9a-f]{7,40})`?[ \t.*_]*")
+SAME_HARNESS = {"agy": "antigravity"}
 
 def missing_review(body, cwd, base, head, tier):
     """None when the body's 'Reviewed:' lines record the reviews the tier
@@ -581,7 +589,7 @@ def missing_review(body, cwd, base, head, tier):
     found = [m for m in map(REVIEWED.fullmatch, labelled(body, "reviewed")) if m]
     if not found:
         return "the PR body has no line '%s'" % RECORD
-    harnesses = {m.group(1).lower() for m in found
+    harnesses = {SAME_HARNESS.get(m.group(1).lower(), m.group(1).lower()) for m in found
                  if git(cwd, "rev-parse", "--verify", "--quiet", m.group(2) + "^{commit}")
                  and is_ancestor(cwd, m.group(2), head) and not is_ancestor(cwd, m.group(2), base)}
     if not harnesses:

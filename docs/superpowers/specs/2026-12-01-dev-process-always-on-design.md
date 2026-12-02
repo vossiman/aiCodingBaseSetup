@@ -354,7 +354,8 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    is council tier on its own. On merge: refuse when the tier is single or
    council and no review is recorded for the head or an ancestor of it. A
    review is recorded by one line per reviewer and by nothing else:
-   `Reviewed: <harness> <model> @ <commit>`, with nothing after the commit.
+   `Reviewed: <harness> <model> @ <commit>`, with nothing after the commit,
+   which is the head or an ancestor of it that is not on the base branch.
    Tier single needs one such line; a council needs two of different
    harnesses, or one and a line `Council incomplete: <reason>`. The owner's
    waiver is a line `Owner waiver: <their words>` in the PR body; no other
@@ -449,7 +450,9 @@ The run that shipped phases 2 and 3 left four questions. The owner decided:
    the gate hook. Split, the other parts merged at once and the hook alone
    went 2, 1, 1, 0 verified P1s. Rule 3 and policy section 4 say so, and the
    gate takes the body line `Separate PR: council tier on its own`. The bar
-   is the council's 800 lines, so this brings no micro PRs back.
+   is what `tier.sh` prints for the part on its own: by default 800 changed
+   lines of code, or 200 on sensitive paths, and a repo may set both. So
+   this brings no micro PRs back.
 2. **No new deferral reason for "blocked on a date".** The board's `planned`
    reason with a `due_date` covers a later phase of an approved plan. Rule 2
    and policy section 2 now name it.

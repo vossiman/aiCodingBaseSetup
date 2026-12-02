@@ -421,7 +421,7 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" == *'agy findings'* ]]
   [[ "$output" == *'requested model: gemini-4-neon   effort: high'* ]]
-  grep -qE '^### record for the PR body: Reviewed: antigravity gemini-4-neon @ [0-9a-f]{7,}$' <<<"$output"
+  grep -qE '^Reviewed: antigravity gemini-4-neon @ [0-9a-f]{12,}$' <<<"$output"
   [[ "$output" == *'sandbox: none (agy plan mode'* ]]
   if [[ "$output" == *'sandbox: harness-native'* ]]; then false; fi
   local aw="$REPO/.claude/worktrees/review-pr1-antigravity"

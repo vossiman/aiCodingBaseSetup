@@ -75,10 +75,10 @@ Fix each unfinished finding, follow-up or leftover now. File a ticket only for
 one the global Dev process rules let you defer: it needs an answer from the
 owner or a third party, an authorization or a paid action, another live session
 owns the files, it is separate work of more than an hour, or it is a later
-phase of an approved plan. Put that reason, with the estimate for the work of
-more than an hour and the date for the plan phase, in the `reason` field of
-`create_ticket`, or in the first line of the ticket body where the tool has no
-such field. Nits
+phase of an approved plan. Name the reason in the `reason` field of
+`create_ticket`: `larger_work` takes the hours in `estimate_hours`, and
+`planned` the date in `due_date`. Where the tool has no such field, the reason
+is the first body line, `Deferred: <reason>`, with the hours or the date. Nits
 and wording are fixed or dropped, never ticketed. Work found and finished in
 this session needs no retrospective ticket.
 
@@ -108,7 +108,9 @@ The owner's explicit invocation authorizes these, for work that is mine:
   a fetch, and with `--base origin/<branch>` when the PR targets another branch
   than the default), the repo's instructions on the target branch do not say to
   ask, CI is green, and every known finding above P3 is fixed or declined with
-  a reason. Unless the tier is `none` or the owner waived the review, the
+  a reason. A finding the reviewer marked P0 or P1 that holds up in the code is
+  fixed, or declined only with the owner's yes to that finding; invoking this
+  skill is not that yes. Unless the tier is `none` or the owner waived the review, the
   review rounds must also be over as the `review-by-harness` skill counts them,
   with only fixes for its findings after the last reviewed head
 - delete this session's merged worktrees and local branches
