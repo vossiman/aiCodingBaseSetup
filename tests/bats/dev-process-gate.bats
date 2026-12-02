@@ -134,7 +134,7 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   local c
   for c in 'gh pr new -t x -b y' '/usr/bin/gh pr create -f' 'gh -R Owner/Repo pr create -f' \
       'gh pr -R Owner/Repo create -f' "cd $REPO && gh pr create -f" 'git push -u origin HEAD && gh pr create -f' \
-      'echo one; gh pr create -t x -b y'; do
+      'echo one; gh pr create -t x -b y' $'gh\tpr create -f'; do
     pre "$c"; denied && [[ "$(reason)" == *"already has $URL/5 open (branch other)"* ]] || { echo "not denied: $c"; false; }
   done
 }
@@ -203,6 +203,68 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   [ ! -e "$GH_STUB/calls" ]
 }
 
+@test "a leading cd moves the call before plain or complex is decided" {
+  opened 5 other
+  git init -q "$TMPDIR/my else"; git -C "$TMPDIR/my else" remote add origin git@github.com:Owner/Else.git
+  local c
+  for c in "cd '$TMPDIR/my else' && gh pr create -t x -b \"\$BODY\"" "cd \"$TMPDIR/my else\" && gh pr create -f" \
+      "cd '../my else' && gh pr create -f | tail -1"; do
+    pre "$c"; silent || { echo "$c: $output"; false; }
+  done
+  pre "cd ../repo && gh pr create -t x -b \"\$BODY\""; denied
+  pre 'cd /nonexistent && gh pr create -t x -b "$BODY"'; denied
+}
+
+@test "plain commands: a word that starts with # makes the command complex" {
+  commit_lines src/a.py 50
+  pr_body "x"
+  pre 'gh pr merge --squash # note'; warned "the merge was not checked because the command is not a plain gh pr merge call"
+  [ ! -e "$GH_STUB/calls" ]
+}
+
+@test "complex command: a keyword counts as a command start only after a real one" {
+  opened 5 other
+  local c
+  for c in "grep -F 'if gh pr create fails' README.md | head" "grep -c 'then gh pr create' x > n" \
+      'echo "do ! gh pr create" | wc -l'; do
+    pre "$c"; silent || { echo "not silent: $c: $output"; false; }
+  done
+  for c in 'if true; then gh pr create -f; fi' 'if ! gh pr create -f; then true; fi' \
+      $'while true\ndo gh pr create -f; done'; do
+    pre "$c"; denied || { echo "not denied: $c"; false; }
+  done
+}
+
+@test "GH_REPO names the repository of a shell call, not of a T3 call" {
+  opened 5 other
+  GH_REPO=Owner/Else pre "gh pr create -f"; silent
+  GH_REPO=Owner/Else pre "gh pr create -f | tail -1"; silent
+  GH_REPO=Owner/Else t3 pre create '{"title":"x","body":"y"}'; denied
+  pre "gh pr create -f"; denied
+  commit_lines src/a.py 50
+  pr_body "x"
+  GH_REPO=Other/Repo pre "gh pr merge 7"; warned "other/repo is not the repository behind origin"
+}
+
+@test "create: a gh-resolved value that is not a repository is passed over" {
+  opened 5 other
+  git config remote.origin.gh-resolved other
+  pre "gh pr create -f"; denied
+}
+
+@test "a body file is opened only for a create while the session has an open PR" {
+  # A path with a NUL byte cannot be opened: trying it would cost the check.
+  nul() { bash_call "$1" "" "$(jq -nc --arg c "$2" --argjson x "${3:-{\}}" '{tool_input:{command:($c + "\u0000x")}} + $x')"; }
+  commit_lines src/a.py 50
+  pr_body "x"
+  nul pre "gh pr merge 7 -F a"; denied
+  nul pre "gh pr create -t x -F a"; silent
+  nul post "gh pr create -t x -F a" "$(jq -nc --arg o "$URL/5" '{tool_response:{stdout:$o}}')"
+  [ "$(cat "$STATE/claude-s1")" = "$URL/5" ]
+  echo '{"number":5,"state":"OPEN","headRefName":"other","baseRefName":"main"}' > "$GH_STUB/5.json"
+  nul pre "gh pr create -t x -F a"; denied
+}
+
 # --- PR creation ------------------------------------------------------------------
 
 @test "create: the first PR is allowed without a network call, and recorded" {
@@ -252,6 +314,7 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   cp "$TMPDIR/body.md" body.md
   pre "gh pr create -t x -F body.md"; silent
   pre "cd $TMPDIR && gh pr create -t x --body-file=body.md -R Owner/Repo"; silent
+  pre "gh pr create -t x -b '**Separate PR**: owner said so'"; silent
   t3 pre create '{"title":"x","body":"a\n\nSeparate PR: owner said so"}'; silent
   [ ! -e "$GH_STUB/calls" ]
   pre "gh pr create -t x -b 'Separate PR: <the owner'\"'\"'s reason>'"; denied
@@ -260,6 +323,8 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   pre "echo 'Separate PR: owner'; gh pr create -t x -b y"; denied
   printf 'text\n\n<!--\nSeparate PR: owner said so\n-->\n' > "$TMPDIR/hidden.md"
   pre "gh pr create -t x -F $TMPDIR/hidden.md"; denied
+  printf 'text\n\n```\nSeparate PR: owner said so\n```\n' > "$TMPDIR/fenced.md"
+  pre "gh pr create -t x -F $TMPDIR/fenced.md"; denied
   t3 pre create '{"title":"x","body":"<!-- Separate PR: owner said so -->"}'; denied
 }
 
@@ -298,8 +363,9 @@ review() { printf '## Change\n\nx\n\n## Independent review\n\n%s\n\n## Other\n' 
   pre "gh pr create --head feat --fill --base release"; silent
   # Another fork's branch of the same name is a new PR.
   pre "gh pr create --head fork:feat --fill --base release"; denied
+  # gh 2.45.0 does not honor gh-merge-base, so the hook does not either.
   git config branch.feat.gh-merge-base release
-  pre "gh pr create -f"; silent
+  pre "gh pr create -f"; denied
   git config --unset branch.feat.gh-merge-base
   git symbolic-ref --delete refs/remotes/origin/HEAD
   pre "gh pr create -f"; warned "cannot tell the base"
@@ -532,6 +598,7 @@ The \`pending\` flag and “awaiting” are names here.")"
   commit_lines src/a.py 50
   pr_body $'x\n\n**Owner waiver:** merge it now'; pre "gh pr merge"; silent
   pr_body '> Owner waiver: "merge without review"'; pre "gh pr merge"; silent
+  pr_body $'x\n\n**Owner waiver**: merge it now'; pre "gh pr merge"; silent
   local body
   for body in "Owner waiver: <their words>" '<!-- Owner waiver: x -->' 'Do not merge without review.' \
       'The owner said "merge without review".' $'Owner waiver:\n\nsome other text' $'**Owner waiver:**\nnext line' \
@@ -545,6 +612,39 @@ The \`pending\` flag and “awaiting” are names here.")"
   pr_body "x"
   t3 pre merge '{"number":7,"repository":"Owner/Repo","expectedHeadSha":"x"}'; denied
   grep -q '^pr view 7 -R Owner/Repo ' "$GH_STUB/calls"
+}
+
+@test "merge: a T3 merge without number is denied, unless the repo runs its own process" {
+  commit_lines src/a.py 50
+  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")"
+  t3 pre merge '{"expectedHeadSha":"x"}'; denied
+  [[ "$(reason)" == *"name the PR with number so its review can be checked."* ]]
+  t3 pre merge '{"number":7,"expectedHeadSha":"x"}'; silent
+}
+
+@test "merge: a pending word outside a table counts only in a sentence about the review, or alone" {
+  commit_lines src/a.py 50
+  local head body; head=$(git rev-parse HEAD)
+  for body in "Codex at $head. P2: Fix pending jobs. Fixed." "Codex at $head. CI pending." \
+      "Codex at $head; the follow-up is still to come in another ticket."; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; silent || { echo "$body: $output"; false; }
+  done
+  for body in "Codex at $head. Review pending on abc1234." $'Codex at '"$head"$'\nNot yet reviewed' \
+      $'Codex at '"$head"$'.\n\nPending.' "Codex at $head. Not yet."; do
+    pr_body "$(review "$body")"
+    pre "gh pr merge"; denied && [[ "$(reason)" == *"says a review is pending"* ]] || { echo "$body: $output"; false; }
+  done
+}
+
+@test "merge: fenced code is not evidence" {
+  commit_lines src/a.py 50
+  local head; head=$(git rev-parse HEAD)
+  pr_body $'x\n\n```\nOwner waiver: merge it now\n```\n'; pre "gh pr merge"; denied
+  pr_body $'## Notes\n\n~~~md\n## Independent review\n\nCodex at '"$head"$'\n~~~\n'
+  pre "gh pr merge"; denied; [[ "$(reason)" == *"no 'Independent review' section"* ]]
+  pr_body "$(review $'```sh\n# run it\nbash tier.sh\n```\n\nCodex, high, at '"$head"': no findings.')"
+  pre "gh pr merge"; silent
 }
 
 @test "merge: merge ask prints a reminder and does not block" {
@@ -606,6 +706,7 @@ The \`pending\` flag and “awaiting” are names here.")"
       $'| round | reviewer | head |\n|---|---|---|\n| 1 | <harness/model> | '"$head"$' |' \
       $'round | reviewer | head\n--- | --- | ---\n1 | n/a | '"$head" \
       $'| round | reviewer | head |\n| 1 | TBD | '"$head"' |' \
+      $'| Reviewer | TBD |\n| Head | '"$head"' |' \
       $'| reviewer | codex opus | head |\n|---|---|---|\n\nHead: '"$head" \
       "Reviewer: TBD (Codex), head $head" "Reviewed by: none, head $head" "Per reviewer and round: $head" \
       $'Head '"$head"$'\n\nGenerated with [Claude Code](https://claude.com/claude-code)' \
@@ -618,7 +719,8 @@ $head"; do
       $'| round | reviewer | head |\n|---|---|---|\n| 1 | Jane Doe | '"$head"' |' \
       $'| round | reviewer | head |\n|---|---|---|\n| 1 | TBD | |\n| 2 | Jane Doe | '"$head"' |' \
       $'| | |\n|---|---|\n| **Reviewer** | Jane Doe |\n| Head | '"$head"' |' \
-      "**Reviewer:** Jane Doe, head $head" "Reviewed by Jane Doe at $head"; do
+      "**Reviewer:** Jane Doe, head $head" "Reviewed by Jane Doe at $head" \
+      "Reviewer | Codex gpt-6.2-sol | $head | 0 findings"; do
     pr_body "$(review "$body")"
     pre "gh pr merge"; silent || { echo "$body: $output"; false; }
   done
@@ -663,23 +765,18 @@ $head"; do
   pre "gh pr merge 7"; warned "this PR is not in the repository behind origin"
 }
 
-@test "merge: editing the PR body and merging in one command is blocked" {
+@test "merge: a merge is checked only as the first command, after another one it is denied" {
   commit_lines src/a.py 50
   pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")"
   local c
-  for c in 'gh pr edit 7 -F review.md && gh pr merge 7' 'gh pr edit 7 --body "x"; gh pr merge 7' \
-      'gh pr merge 7 && gh pr edit 7 --body-file=x'; do
-    pre "$c"; denied && [[ "$(reason)" == *"Edit the PR body in its own call, then merge"* ]] || { echo "$c: $output"; false; }
+  for c in 'git switch b && gh pr merge --squash' 'gh pr create --fill && gh pr merge topic --squash' \
+      'gh pr edit 7 --base main && gh pr merge 7 --squash' 'gh pr edit 7 -F review.md && gh pr merge 7' \
+      'gh pr merge 7 && gh pr merge 8' 'gh pr edit 7 --body "x"; gh pr merge 7' "cd $REPO && git pull && gh pr merge 7"; do
+    pre "$c"; denied && [[ "$(reason)" == *"Run the merge as its own call so it can be checked."* ]] || { echo "$c: $output"; false; }
   done
-  pre 'gh pr edit 7 --title x && gh pr merge 7'; silent
-}
-
-@test "merge: creating and merging in one plain command is blocked" {
-  commit_lines src/a.py 50
-  pre "gh pr create -t x -b 'Owner waiver: now' && gh pr merge --squash"; denied
-  [[ "$(reason)" == *"creates a PR and merges it"*"merge it in its own call"* ]]
-  pr_body "$(review "Codex, high, at $(git rev-parse HEAD): no findings.")"
-  pre "gh pr create -t x -b y && gh pr merge 7"; silent
+  for c in 'gh pr merge 7 --squash && git pull' "cd $REPO && gh pr merge 7 && gh pr edit 7 --body-file=x"; do
+    pre "$c"; silent || { echo "$c: $output"; false; }
+  done
 }
 
 @test "merge: what cannot be rated is allowed with a warning" {
@@ -729,6 +826,8 @@ $head"; do
   pre "gh pr create -t x -b y"; silent
   [ ! -e "$GH_STUB/calls" ]
   pre "gh pr merge 7 --squash"; silent
+  pre "git pull && gh pr merge 7 --squash"; silent
+  t3 pre merge '{"expectedHeadSha":"x"}'; silent
   # Another target branch without it is gated again.
   git update-ref refs/remotes/origin/release HEAD~2
   set_json "$GH_STUB/7.json" '.baseRefName="release"'
@@ -885,7 +984,7 @@ JS
   [ "$(jq -rs 'map(.hook_event_name // "-") | join(" ")' "$HOME/calls.jsonl")" = "- PostToolUseFailure PostToolUse" ]
 }
 
-@test "pi: records, blocks a second PR and ignores other calls" {
+@test "pi: records, blocks a second PR, ignores other calls and warns on stderr without a UI" {
   node -e 'process.exit(process.features.typescript ? 0 : 1)' 2>/dev/null || skip "node cannot load TypeScript"
   mkdir -p "$HOME/.claude/hooks" "$TMPDIR/pi"; cp "$GATE" "$HOME/.claude/hooks/"
   sed "s|{{HOME}}|$HOME|g" "$BLUEPRINT_ROOT/configs/pi/extensions/dev-process-gate.ts" > "$TMPDIR/pi/gate.mts"
@@ -903,9 +1002,13 @@ const answer = await on.tool_call(call, ctx)
 assert.equal(answer.block, true)
 assert.match(answer.reason, /pull\/5/)
 assert.equal(await on.tool_call({ toolName: "bash", input: { command: "ls" } }, ctx), undefined)
+process.env.GH_STUB_FAIL = "1"
+assert.equal(await on.tool_call(call, ctx), undefined)
 JS
   [ "$status" -eq 0 ] || { echo "$stderr"; false; }
   [ "$(cat "$STATE/pi-p1")" = "$URL/5" ]
+  # Without a UI the warning goes to stderr.
+  [[ "$stderr" == *"dev-process-gate: cannot check whether $URL/5 is still open"* ]]
 }
 
 @test "pi: the gate does not block the event loop" {

@@ -15,18 +15,24 @@
 #       ~/.claude/state/dev-process-gate/<harness>-<session>.
 #
 # What it reads: the T3 Code tools pull_request_create and pull_request_merge,
-# and a PLAIN shell command: an optional leading 'cd <dir> &&', then commands
-# joined by && or ; with no $, backtick, |, <, >, brackets, braces, newline
-# or shell keyword. Anything else that calls gh pr create or merge where a
-# command can start is a complex command (words in a commit message or a
-# search pattern are not a call), and the hook does not try to understand it:
+# and a PLAIN shell command. A leading 'cd <dir> &&' (one word or one quoted
+# path) moves the call there first. The rest is plain when it is commands
+# joined by && or ; with no $, backtick, |, <, >, brackets, braces, newline,
+# shell keyword or word that starts with #. A merge is checked only as the
+# first command; after another command, or as a T3 merge without number, it
+# is denied. Anything else that calls gh pr create or merge where a command
+# can start is a complex command, and the hook does not try to understand it:
 #   merge:  allowed, with one warning line that it was not checked.
 #   create: allowed when this session has no open PR in the repo, else
 #           denied with how to ask for a separate PR in a plain call.
-# A repo whose target branch has docs/DEV_PROCESS.md runs its own process and
-# is left alone. Built for an honest session that sometimes takes the easy
-# path, not against evasion: whatever it cannot find out is allowed with one
-# warning line. Messages never quote file text or unchecked arguments.
+# Words in a commit message or a search pattern are not a call, but quoted
+# text with a separator right before the words, or a heredoc line that starts
+# with them, is. A repo whose target branch (for a create, the default
+# branch) has docs/DEV_PROCESS.md runs its own process and is left alone.
+# Fenced code and HTML comments in a PR body count for nothing. Built for an
+# honest session that sometimes takes the easy path, not against evasion:
+# whatever it cannot find out is allowed with one warning line. Messages
+# never quote file text or unchecked arguments.
 set -u
 harness=${1:-claude} phase=${2:-pre}
 
@@ -41,7 +47,7 @@ input=$(cat)
 # Nearly every call ends here. The command is JSON text, so a line break shows
 # as \n or \t right before the word.
 b='(\\[nt]|[^[:alnum:]_-])'
-LC_ALL=C grep -qE "pull_request_(create|merge)|${b}gh[^[:alnum:]_-](.*${b})?pr[^[:alnum:]_-].*(create|new|merge)" \
+LC_ALL=C grep -qE "pull_request_(create|merge)|${b}gh${b}(.*${b})?pr${b}.*(create|new|merge)" \
   <<<"$input" || neutral
 if ! command -v python3 >/dev/null 2>&1; then
   echo "dev-process-gate: python3 is missing, nothing was checked" >&2
@@ -158,7 +164,7 @@ def local_repo(cwd):
     """owner/name of the repo gh would use here, from the remotes alone."""
     remotes = (git(cwd, "remote") or "").split()
     resolved = {r: git(cwd, "config", "remote.%s.gh-resolved" % r) for r in remotes}
-    named = [slug(v) for v in resolved.values() if v and v != "base"]
+    named = [s for s in map(slug, resolved.values()) if s]
     if named:
         return named[0]
     chosen = [r for r in remotes if resolved[r] == "base"]
@@ -169,7 +175,9 @@ def target_repo(call):
     """owner/name of the repo the call works on, or None."""
     if call["repo"]:
         return slug(call["repo"])
-    return url_repo(call.get("pr")) or local_repo(call["cwd"])
+    # T3 does not read GH_REPO; a shell call's gh does.
+    env = None if call.get("t3") else os.environ.get("GH_REPO")
+    return url_repo(call.get("pr")) or (slug(env) if env else local_repo(call["cwd"]))
 
 def default_branch(cwd):
     ref = git(cwd, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD") or ""
@@ -179,14 +187,18 @@ def own_process(cwd, base):
     """A repo whose target branch has docs/DEV_PROCESS.md runs its own process."""
     return bool(base) and git(cwd, "cat-file", "-e", "origin/%s:docs/DEV_PROCESS.md" % base) is not None
 
-def read_file(path):
-    """A regular file's text, or None: a FIFO or a device would hang the hook."""
+def body_of(call):
+    """The new PR's body; a --body-file is read only here, and only when it is a
+    regular file: a FIFO or a device would hang the hook."""
+    if call.get("body_file") is None:
+        return call.get("body")
+    path = os.path.join(call["cwd"], os.path.expanduser(call["body_file"]))
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             return None
         with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), encoding="utf-8", errors="replace") as stream:
             return stream.read(1 << 20)
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 # --- Shell text: plain commands only --------------------------------------------
@@ -208,14 +220,15 @@ WRAPPERS = {"sudo", "env", "timeout", "nohup", "nice", "command", "builtin", "se
 WORD = r"(?<![\w-])%s(?![\w-])"
 MENTION = re.compile(r"%s.*?%s.*?%s" % (WORD % "gh", WORD % "pr", WORD % "(create|new|merge)"), re.S)
 # In a complex command a gh pr call counts only where a command can start: at
-# the start, after ; & | ( { or a line break, after a keyword such as then, as
-# the text of a shell's -c, with assignments and one wrapper in front. Words in
-# a commit message, a search pattern or other prose are not a call.
-STARTS = (r"(?:^|[;&|\n(){]|\b(?:if|elif|then|else|do|while|until)\b"
+# the start, after ; & | ( { or a line break and the keywords that may follow
+# one, as the text of a shell's -c, with assignments and one wrapper in front.
+# Words in a commit message, a search pattern or other prose are not a call.
+STARTS = (r"(?:(?:^|[;&|\n(){])(?:[ \t]*(?:if|elif|then|else|do|while|until|!)(?![\w-]))*"
           r"|\b(?:bash|sh|zsh|dash|ksh)\b[^\n;&|]*?[ \t]-\w*c[ \t]+['\"])")
+LEADING_CD = re.compile(r"\s*cd[ \t]+(?:([^\s'\"$`\\;&|<>(){}#]+)|'([^'$`\\\n]*)'|\"([^\"$`\\\n]*)\")[ \t]*&&")
 FLAG_WORDS = r"(?:-\S+(?:[ \t]+[^-\s]\S*)?[ \t]+)*"
 CALL_AT = re.compile(
-    STARTS + r"[ \t]*(?:![ \t]+)?(?:\w+=\S*[ \t]+)*"
+    STARTS + r"[ \t]*(?:\w+=\S*[ \t]+)*"
     r"(?:(?:sudo|env|timeout|nohup|nice|command|builtin|setsid|stdbuf|watch|time|exec|eval|xargs)"
     r"[ \t][^\n;&|]*?(?<=[ \t]))?"
     r"(?:[\w./~-]*/)?gh[ \t]+" + FLAG_WORDS + r"pr[ \t]+" + FLAG_WORDS + r"(create|new|merge)(?![\w-])")
@@ -259,19 +272,17 @@ def gh_call(words, cwd):
         return None
     sub, rest = {"new": "create"}.get(rest[at], rest[at]), rest[:at] + rest[at + 1:]
     if sub not in VALUE_FLAGS:
-        return {"kind": sub, "cwd": cwd,
-                "edits_body": sub == "edit" and any(re.match(r"-[bF]|--body(-file)?(=|$)", w) for w in rest)}
+        return None
     flags, plain = flags_of(sub, rest)
     if {"help", "dry-run", "disable-auto"} & set(flags):
         return None
-    body = None
-    if flags.get("body-file") not in (None, "-"):
-        body = read_file(os.path.join(cwd, os.path.expanduser(flags["body-file"])))
-    elif "body" in flags and "body-file" not in flags:
+    body, body_file = None, flags.get("body-file")
+    if body_file is None and "body" in flags:
         body = flags["body"]
     elif not {"fill", "fill-first", "fill-verbose", "body-file"} & set(flags):
         body = ""
     return {"kind": sub, "cwd": cwd, "flags": flags, "body": body,
+            "body_file": None if body_file == "-" else body_file,
             "pr": plain[0] if plain else None, "repo": flags.get("repo") or None}
 
 def plain_calls(text, cwd):
@@ -284,6 +295,8 @@ def plain_calls(text, cwd):
         tokens = list(lexer)
     except ValueError:
         return None
+    if any(t.startswith("#") for t in tokens):
+        return None
     commands, words = [], []
     for token in tokens + [";"]:
         if token in ("&&", ";"):
@@ -293,20 +306,13 @@ def plain_calls(text, cwd):
             return None
         else:
             words.append(token)
-    if commands[0][:1] == ["cd"]:
-        if len(commands[0]) != 2 or not re.match(r"\s*cd\s+\S+\s*&&", text):
-            return None
-        cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(commands[0][1])))
-        if not os.path.isdir(cwd):
-            return None
-        commands = commands[1:]
     calls = []
-    for words in filter(None, commands):
+    for at, words in enumerate(filter(None, commands)):
         name = os.path.basename(words[0])
         if name in KEYWORDS or ((name in WRAPPERS or "=" in words[0]) and MENTION.search(" ".join(words))):
             return None
         call = gh_call(words[1:], cwd) if name == "gh" else None
-        calls += [call] if call else []
+        calls += [dict(call, at=at)] if call else []
     return calls
 
 # --- The tool call --------------------------------------------------------------
@@ -338,10 +344,15 @@ def read_call(payload):
         command = args.get("command") if name in ("Bash", "Shell") else None
     cwd = cwd if isinstance(cwd, str) and os.path.isdir(cwd) else os.getcwd()
     if isinstance(command, str):
-        calls = plain_calls(command.strip(), cwd)
+        command = command.strip()
+        cd = LEADING_CD.match(command)
+        place = cd and os.path.join(cwd, os.path.expanduser(next(filter(None, cd.groups()), ".")))
+        if cd and os.path.isdir(place):
+            cwd, command, cd = os.path.normpath(place), command[cd.end():].strip(), None
+        calls = None if cd else plain_calls(command, cwd)
         if calls is not None:
             return session, response, calls
-        found = {m.group(1) for m in CALL_AT.finditer(command.strip().replace("\\\n", " "))}
+        found = {m.group(1) for m in CALL_AT.finditer(command.replace("\\\n", " "))}
         if not found:
             return session, response, []
         return session, response, [{"kind": "complex", "cwd": cwd, "repo": None, "flags": {},
@@ -484,11 +495,14 @@ PLACEHOLDER = re.compile(r"(?i)[\W_]*(?:(?:none|n/a|tbd|tba|todo|pending|not yet
 SEPARATE = ("For a separate PR with the owner's reason, call gh pr create as a plain command with "
             "--body-file <file>, or use the T3 tool, with a line 'Separate PR: <the owner's reason>' in the body.")
 
-def has_line(body, label):
-    """True when the body has a line '<label>: <text>' with real text in it.
-    HTML comments do not count."""
+def visible(body):
+    """The body without HTML comments and fenced code: examples are not evidence."""
     body = re.sub(r"(?s)<!--.*?-->", "", body or "")
-    found = re.finditer(r"(?mi)^[ \t>*_-]*%s:[ \t*_]*(.*)$" % label, body)
+    return re.sub(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,}).*?(?:^[ \t]{0,3}\1[ \t]*$|\Z)", "", body)
+
+def has_line(body, label):
+    """True when the body has a line '<label>: <text>' with real text in it."""
+    found = re.finditer(r"(?mi)^[ \t>*_-]*%s[*_]*:[ \t*_]*(.*)$" % label, visible(body))
     return any(not PLACEHOLDER.match(m.group(1)) for m in found)
 
 def gate_create(call, session, earlier):
@@ -500,11 +514,11 @@ def gate_create(call, session, earlier):
         warnings.append("cannot tell which repository this PR is for, so a second open PR was not looked for.")
         return
     away = target != remote_repo(cwd, "origin")
-    if (not away and own_process(cwd, default_branch(cwd))) or has_line(call.get("body"), "separate pr"):
+    if not away and own_process(cwd, default_branch(cwd)):
         return
     urls = [u for u in urls if url_repo(u) == target]
     twice = any(target_repo(c) == target for c in earlier)
-    if not urls and not twice:
+    if (not urls and not twice) or has_line(body_of(call), "separate pr"):
         return
     if away:
         warnings.append("%s is not the repository behind origin here, so a second open PR was not looked for."
@@ -514,8 +528,7 @@ def gate_create(call, session, earlier):
         deny("one open PR per session and repo. This command creates two in %s. %s" % (target, SEPARATE))
     flags = call["flags"]
     branch = (flags.get("head") or "").split(":")[-1] or git(cwd, "branch", "--show-current")
-    base = flags.get("base") or (branch and git(cwd, "config", "branch.%s.gh-merge-base" % branch)) \
-        or default_branch(cwd)
+    base = flags.get("base") or default_branch(cwd)
     closed = []
     for url in urls:
         pr, error = pr_view(cwd, url, None, "number,state,headRefName,baseRefName")
@@ -544,8 +557,11 @@ REVIEWER = re.compile(r"(?i)\b(codex|claude|cursor|antigravity|agy|gemini|grok|g
                       r"haiku|fable|astra|sol|luna|neon)\b")
 # A label and the name behind it. The word "reviewer" alone names nobody.
 LABEL = re.compile(r"(?i)\b(?:reviewers?\b[*_`]*[ \t]*:|reviewed by\b)([^\n|]*)")
-PENDING = re.compile(r"(?i)\b(pending|awaiting|awaited|not yet|yet to|still to|to come|to follow|"
-                     r"not (been )?reviewed)\b")
+WAIT = r"(?:pending|awaiting|awaited|not yet|yet to|still to|to come|to follow|not (?:been )?reviewed)"
+PENDING = re.compile(r"(?i)\b%s\b" % WAIT)
+# Outside a table a pending word counts in a sentence about a review, or alone.
+ABOUT_REVIEW = re.compile(r"(?i)\b(?:review\w*|round|seat)\b")
+ONLY_PENDING = re.compile(r"(?i)[\W_]*(?:%s\b[\W_]*)+" % WAIT)
 NOT_REVIEW = re.compile(r"(?i)generated with|co-authored-by:")
 # Quoted words are cited, not said: 'a section that says "not yet reviewed"'.
 QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`")
@@ -562,13 +578,16 @@ def read_section(section):
         if not block:
             column = None
             kept.append(line)
-            pending = pending or bool(PENDING.search(QUOTED.sub("", line)))
+            pending = pending or any(PENDING.search(s) and (ABOUT_REVIEW.search(s) or REVIEWER.search(s)
+                                                            or ONLY_PENDING.fullmatch(s))
+                                     for s in re.split(r"(?<=[.;!?])\s+", QUOTED.sub("", line)))
             continue
         if SEPARATOR.fullmatch(line):
             continue
         cells = [c.strip() for c in re.split(r"(?<!\\)\|", re.sub(r"^\s*\||\|\s*$", "", line))]
         titles = [bool(re.fullmatch(r"(?i)[\W_]*reviewers?[\W_]*", c)) for c in cells]
-        if (n + 1 < len(lines) and SEPARATOR.fullmatch(lines[n + 1])) or (first and len(cells) > 1 and any(titles)):
+        follows = lines[n + 1] if n + 1 < len(lines) else ""
+        if SEPARATOR.fullmatch(follows) or (first and not titles[0] and any(titles) and "|" in follows):
             column = next((k for k, c in enumerate(cells) if re.search(r"(?i)\breviewers?\b", c)), None)
             continue
         at = 1 if titles[0] else column
@@ -599,7 +618,7 @@ def review_section(body):
 def missing_review(body, cwd, base, head):
     """None when the body records a review of the PR's head or an ancestor of
     it, else what is missing."""
-    section = review_section(body)
+    section = review_section(visible(body))
     if section is None:
         return "the PR body has no 'Independent review' section"
     # What tier.sh prints and the commits of fixes name commits that nobody reviewed.
@@ -680,7 +699,7 @@ def gate_merge(call):
         warnings.append("tier.sh could not rate %s (%s), so its review was not checked." % (url, error))
         return
     rated = dict(re.findall(r"(?m)^([\w-]+): (.*)$", printed))
-    body = re.sub(r"(?s)<!--.*?-->", "", pr.get("body") or "")
+    body = pr.get("body") or ""
     if rated.get("tier") in ("single", "council") and not has_line(body, "owner waiver"):
         missing = missing_review(body, tree, base, head)
         if missing:
@@ -692,15 +711,11 @@ def gate_merge(call):
         warnings.append("this repo is set to 'merge: ask': the owner is asked before %s is merged." % url)
 
 def gate(session, calls):
-    kinds = [c["kind"] for c in calls]
-    if "merge" in kinds and not own_process(calls[0]["cwd"], default_branch(calls[0]["cwd"])):
-        if any(c.get("edits_body") for c in calls):
-            deny("this command edits a PR body and merges: the merge would check the old body. "
-                 "Edit the PR body in its own call, then merge.")
-        later = calls[kinds.index("create") + 1:] if "create" in kinds else []
-        if any(c["kind"] == "merge" and not c["pr"] for c in later):
-            deny("this command creates a PR and merges it: the merge cannot be checked before the PR exists. "
-                 "Create the PR, then merge it in its own call.")
+    # Earlier commands of the call could change the PR, its body or the checkout.
+    late = [c for c in calls if c["kind"] == "merge" and (c.get("at") or (c.get("t3") and not c["pr"]))]
+    if late and not own_process(late[0]["cwd"], default_branch(late[0]["cwd"])):
+        deny("name the PR with number so its review can be checked." if late[0].get("t3") else
+             "a merge after another command cannot be checked. Run the merge as its own call so it can be checked.")
     earlier = []
     for call in calls:
         if call["kind"] == "complex" and call["merge"]:

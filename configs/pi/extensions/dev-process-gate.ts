@@ -52,6 +52,7 @@ export default function (pi: ExtensionAPI) {
       return { block: true, reason: String(decision.permissionDecisionReason ?? "blocked") };
     }
     if (answer?.systemMessage && ctx.hasUI) ctx.ui.notify(String(answer.systemMessage), "warning");
+    else if (answer?.systemMessage) process.stderr.write(`${answer.systemMessage}\n`);
     return undefined;
   });
 

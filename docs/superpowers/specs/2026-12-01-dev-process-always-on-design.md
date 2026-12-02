@@ -352,22 +352,34 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    has a `Separate PR:` line with the owner's reason. On merge: refuse when
    the tier is single or council and no review is recorded for the head or
    an ancestor of it. The owner's waiver is a line `Owner waiver: <their
-   words>` in the PR body; no other wording waives. HTML comments count for
-   neither line. A repo is left alone when the PR's target branch (for a
+   words>` in the PR body; no other wording waives. HTML comments and fenced
+   code count for neither line, nor for the review section. Outside a table,
+   a pending word holds up the merge only in a sentence about the review (a
+   word that starts with `review`, a reviewer's name, `round` or `seat`) or
+   on its own. A repo is left alone when the PR's target branch (for a
    create, the default branch) has `docs/DEV_PROCESS.md`, as long as the
    call targets that repo.
-   It reads only the T3 Code tools and plain shell commands: an optional
-   leading `cd <dir> &&`, then commands joined by `&&` or `;`, with no `$`,
-   backtick, pipe, redirect, bracket, brace, newline or shell keyword. Such a
+   It reads only the T3 Code tools and plain shell commands. A leading
+   `cd <dir> &&` with one word or one quoted path moves the call to that
+   directory first, when it exists. The rest is plain when it is commands
+   joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, bracket,
+   brace, newline, shell keyword or word that starts with `#`. Such a
    command is split with Python's `shlex`, and the body of a `Separate PR:`
    line comes only from `--body` or from a regular file named by
-   `--body-file`. Any other command that calls `gh pr create` or
+   `--body-file`, which is read only for a create while the session has an
+   open PR. A merge is checked only as the first command: after another
+   command it is denied, since that command could change the PR, its body or
+   the checkout. A T3 merge without `number` is denied too, since T3 picks
+   the PR from the thread's branch. A shell call's repo is `-R`, a PR URL,
+   `GH_REPO` or the local repo, in that order; a create's base is `--base`
+   or the default branch. Any other command that calls `gh pr create` or
    `gh pr merge` where a command can start (at the start, after `;`, `&`,
-   `|`, `(`, a line break or a keyword, or as the text of a shell's `-c`) is
-   complex and is not parsed. The same words in a commit message or a search
-   pattern are not a call, though a heredoc line that starts with them still
-   counts. A complex merge is allowed with one warning line that says a
-   plain call or the T3 tool gets it checked. A complex create is allowed
+   `|`, `(` or a line break and the keywords that may follow one, or as the
+   text of a shell's `-c`) is complex and is not parsed. The same words in a
+   commit message or a search pattern are not a call, though quoted text
+   with a separator right before them, or a heredoc line that starts with
+   them, still counts. A complex merge is allowed with one warning line that
+   says a plain call or the T3 tool gets it checked. A complex create is allowed
    while the session has no open PR in the repo, and denied otherwise with
    the way to ask for a separate PR in a plain call.
    After a complex create, gh is asked once for a PR of the current branch
@@ -379,8 +391,7 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    base with the head; whatever it cannot find out it allows with one
    warning line, and its messages never quote file text or unchecked
    arguments. It asks gh only for JSON fields that gh 2.45.0 knows. Of a
-   stack merge it checks only the named PR, and editing a PR body or
-   creating a PR in the same command as a merge is denied.
+   stack merge it checks only the named PR.
    Two separate tool calls that create a PR at the same moment both pass.
    Antigravity
    shows a hook no tool output, so there a new PR is recorded only when gh

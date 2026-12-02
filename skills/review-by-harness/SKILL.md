@@ -68,15 +68,20 @@ reason>` line. It blocks a merge at tier `single` or `council` unless the
 body's "Independent review" section names a reviewer and a reviewed commit
 that is the PR's head or an ancestor of it, or the body has an
 `Owner waiver: <their words>` line. A table header, a placeholder and the
-unfilled PR template name no reviewer, and no other wording waives. It does
+unfilled PR template name no reviewer, and no other wording waives. Fenced
+code and HTML comments count for nothing. Outside a table, a pending word
+holds up the merge only in a sentence about the review (a word that starts
+with `review`, a reviewer's name, `round` or `seat`) or on its own. It does
 not judge the review itself, nor whether later commits only fix its findings.
 It reads only the T3 Code tools and plain `gh pr create` and `gh pr merge`
-calls: an optional leading `cd <dir> &&`, then commands joined by `&&` or
-`;`, with no `$`, backtick, pipe, redirect, bracket, newline or shell
-keyword. It does not try to understand any other command: such a merge is
-allowed with one warning line, and such a create is denied only while the
-session already has an open PR in the repo. It never sees the GitHub API, the
-website or a script file. When gh fails, the head is not checked out in a
+calls: an optional leading `cd <dir> &&` that moves the call, then commands
+joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, bracket,
+newline, shell keyword or word that starts with `#`. A merge is checked only
+as the first command: after another command, or as a T3 merge without
+`number`, it is denied. It does not try to understand any other command:
+such a merge is allowed with one warning line, and such a create is denied
+only while the session already has an open PR in the repo. It never sees the
+GitHub API, the website or a script file. When gh fails, the head is not checked out in a
 worktree of the repo, a worktree holds commits that are not pushed, there is
 no local merge base with `origin/<base>`, or the PR is in another repository
 than `origin`, it allows the call and says so in one line. Of a stack merge
