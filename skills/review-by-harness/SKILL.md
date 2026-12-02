@@ -71,7 +71,9 @@ that is the PR's head or an ancestor of it, or the body has an
 unfilled PR template name no reviewer, and no other wording waives. Fenced
 code and HTML comments count for nothing. Outside a table, a pending word
 holds up the merge only in a sentence about the review (a word that starts
-with `review`, a reviewer's name, `round` or `seat`) or on its own. It does
+with `review`, a reviewer's name, `round` or `seat`) or on its own. A
+negated form such as "no reviews pending" holds it up too: write that all
+reviews are in. It does
 not judge the review itself, nor whether later commits only fix its findings.
 It reads only the T3 Code tools and plain `gh pr create` and `gh pr merge`
 calls: an optional leading `cd <dir> &&` that moves the call, then commands

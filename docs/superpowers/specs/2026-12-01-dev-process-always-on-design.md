@@ -356,7 +356,8 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    code count for neither line, nor for the review section. Outside a table,
    a pending word holds up the merge only in a sentence about the review (a
    word that starts with `review`, a reviewer's name, `round` or `seat`) or
-   on its own. A repo is left alone when the PR's target branch (for a
+   on its own; a negated form such as "no reviews pending" holds it up too.
+   A repo is left alone when the PR's target branch (for a
    create, the default branch) has `docs/DEV_PROCESS.md`, as long as the
    call targets that repo.
    It reads only the T3 Code tools and plain shell commands. A leading

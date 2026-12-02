@@ -192,6 +192,8 @@ def body_of(call):
     regular file: a FIFO or a device would hang the hook."""
     if call.get("body_file") is None:
         return call.get("body")
+    if call.get("at"):
+        return None  # an earlier command of the call may still write the file
     path = os.path.join(call["cwd"], os.path.expanduser(call["body_file"]))
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
@@ -453,6 +455,9 @@ def has_failed(response, text):
 def look_up(call):
     """The new PR as gh knows it: open and minutes old."""
     head = call["flags"].get("head", "").split(":")[-1]
+    if call["repo"] and not head:
+        # gh pr view -R needs the branch named.
+        head = git(call["cwd"], "branch", "--show-current")
     pr, _ = pr_view(call["cwd"], head or None, call["repo"], "url,state,createdAt")
     try:
         born = datetime.datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00"))
@@ -493,13 +498,14 @@ def record(session, response, calls):
 # --- pre: create ----------------------------------------------------------------
 PLACEHOLDER = re.compile(r"(?i)[\W_]*(?:(?:none|n/a|tbd|tba|todo|pending|not yet|nobody|no one|"
                          r"unknown|unassigned)\b|na\s*$|<|$)")
-SEPARATE = ("For a separate PR with the owner's reason, call gh pr create as a plain command with "
+SEPARATE = ("For a separate PR with the owner's reason, call gh pr create as its own plain command with "
             "--body-file <file>, or use the T3 tool, with a line 'Separate PR: <the owner's reason>' in the body.")
 
 def visible(body):
     """The body without HTML comments and fenced code: examples are not evidence."""
     body = re.sub(r"(?s)<!--.*?-->", "", (body or "").replace("\r\n", "\n"))
-    return re.sub(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,}).*?(?:^[ \t]{0,3}\1[`~]*[ \t]*$|\Z)", "", body)
+    # A fence may sit in a quote or a list item.
+    return re.sub(r"(?ms)^[ \t>]*(`{3,}|~{3,}).*?(?:^[ \t>]*\1[`~]*[ \t]*$|\Z)", "", body)
 
 def has_line(body, label):
     """True when the body has a line '<label>: <text>' with real text in it."""
@@ -535,7 +541,7 @@ def gate_create(call, session, earlier):
         pr, error = pr_view(cwd, url, None, "number,state,headRefName,baseRefName")
         if error:
             warnings.append("cannot check whether %s is still open (%s); allowed." % (url, error))
-            break
+            continue
         if pr.get("state") != "OPEN":
             closed.append(url)
             continue
@@ -565,7 +571,6 @@ PENDING = re.compile(r"(?i)\b%s\b" % WAIT)
 # Outside a table a pending word counts in a sentence about a review, or alone.
 ABOUT_REVIEW = re.compile(r"(?i)\b(?:review\w*|round|seat)\b")
 ONLY_PENDING = re.compile(r"(?i)[\W_]*(?:%s\b[\W_]*)+" % WAIT)
-NO_PENDING = re.compile(r"(?i)\b(?:no|none|nothing)\b[^.;]*?\b%s\b" % WAIT)
 NOT_REVIEW = re.compile(r"(?i)generated with|co-authored-by:")
 # Quoted words are cited, not said: 'a section that says "not yet reviewed"'.
 QUOTED = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|`[^`\n]*`")
@@ -582,7 +587,8 @@ def read_section(section):
         if not block:
             column = None
             kept.append(line)
-            pending = pending or any(PENDING.search(s) and not NO_PENDING.search(s)
+            # A negated form ("no reviews pending") counts too: it is not told from "no findings, review pending".
+            pending = pending or any(PENDING.search(s)
                                      and (ABOUT_REVIEW.search(s) or REVIEWER.search(s) or ONLY_PENDING.fullmatch(s))
                                      for s in re.split(r"(?<=[.;!?])\s+", QUOTED.sub("", line)))
             continue
@@ -673,8 +679,9 @@ def gate_merge(call):
         return
     if call.get("stack"):
         warnings.append("stack: the other layers of this merge were not checked.")
-    # T3 does not read GH_REPO, so its lookup names the repository.
-    pr, error = pr_view(cwd, call["pr"], call["repo"] or (target if call.get("t3") else None), FIELDS)
+    # T3 does not read GH_REPO, so a numbered lookup names the repository.
+    pinned = target if call.get("t3") and call["pr"] else None
+    pr, error = pr_view(cwd, call["pr"], call["repo"] or pinned, FIELDS)
     if error:
         warnings.append("cannot read the PR (%s), so its review was not checked." % error)
         return
