@@ -22,6 +22,9 @@ done
 EOF
   chmod +x "$WORK/bin/gh"
   export PATH="$WORK/bin:$PATH"
+  # The gate copy that check.sh asks must not depend on who runs the suite.
+  unset CODEX_THREAD_ID
+  export CODEX_MANAGED_DIR="$WORK/etc-codex"
 
   git init -q --bare "$WORK/origin.git"
   git clone -q "$WORK/origin.git" "$WORK/repo" 2>/dev/null
@@ -147,6 +150,98 @@ teardown() {
   run bash "$CHECK"
   [ "$status" -eq 0 ]
   [[ "$output" == *"#7 t u draft=false mergeable=MERGEABLE failing_checks=1 pending_checks=1"* ]]
+}
+
+# A stand-in for the gate hook: prints $GATE_STUB_OUT and logs its input.
+gate_stub() {
+  mkdir -p "$HOME/.claude/hooks"
+  cat > "$HOME/.claude/hooks/dev-process-gate.sh" <<'STUB'
+#!/usr/bin/env bash
+{ printf '%s ' "$@"; cat; echo; } >> "$HOME/gate.log"
+[ -z "${GATE_STUB_ERR:-}" ] || printf '%s\n' "$GATE_STUB_ERR" >&2
+printf '%s' "${GATE_STUB_OUT:-}"
+exit "${GATE_STUB_STATUS:-0}"
+STUB
+}
+
+github_origin() {
+  mkdir "$WORK/github.com"
+  git clone -q --bare "$WORK/origin.git" "$WORK/github.com/origin.git"
+  git remote set-url origin "$WORK/github.com/origin.git"
+}
+
+@test "an open PR is reported with what the merge gate would answer" {
+  github_origin
+  export GH_STUB_JSON='[{"number":7,"title":"t","url":"u","isDraft":false,"mergeable":"MERGEABLE","statusCheckRollup":[]}]'
+  run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: not checked, the gate hook is not installed"* ]]
+
+  gate_stub
+  run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: no objection"* ]]
+  # The gate is asked about this PR in this repo, as a merge that it only reads.
+  grep -q '^claude pre ' "$HOME/gate.log"
+  sed 's/^claude pre //' "$HOME/gate.log" | head -1 | jq -e --arg d "$(pwd -P)" \
+    '.cwd == $d and .tool_name == "Bash" and .tool_input.command == "gh pr merge 7"'
+
+  export GATE_STUB_OUT='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"dev-process-gate: u needs a review before the merge: tier single (50 changed lines of code). Missing: the PR body has no line."}}'
+  run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: blocks the merge. u needs a review before the merge: tier single (50 changed lines of code). Missing: the PR body has no line."* ]]
+
+  export GATE_STUB_OUT='{"systemMessage":"dev-process-gate: local commits are not pushed, so the review of u was not checked."}'
+  run bash "$CHECK"
+  [[ "$output" == *"#7 merge gate: note. local commits are not pushed, so the review of u was not checked."* ]]
+
+  GATE_STUB_OUT='not json' run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: not checked, the gate hook printed no JSON"* ]]
+  GATE_STUB_STATUS=3 run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: not checked, the gate hook did not finish"* ]]
+}
+
+@test "a gate that says on stderr that it checked nothing is not 'no objection'" {
+  github_origin
+  gate_stub
+  export GH_STUB_JSON='[{"number":7,"title":"t","url":"u","isDraft":false,"mergeable":"MERGEABLE","statusCheckRollup":[]}]'
+  GATE_STUB_ERR='dev-process-gate: python3 is missing, nothing was checked' run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#7 merge gate: not checked. python3 is missing, nothing was checked"* ]]
+  GATE_STUB_ERR='Traceback (most recent call last):' run bash "$CHECK"
+  [[ "$output" == *"#7 merge gate: not checked. the gate hook printed an error"* ]]
+  if [[ "$output" == *Traceback* ]]; then false; fi
+  # With an answer on stdout, the same text on stderr is the note itself.
+  GATE_STUB_ERR='dev-process-gate: x' GATE_STUB_OUT='{"systemMessage":"dev-process-gate: x was not checked."}' run bash "$CHECK"
+  [[ "$output" == *"#7 merge gate: note. x was not checked."* ]]
+}
+
+@test "under Codex the managed copy of the gate is asked" {
+  github_origin
+  gate_stub
+  export GH_STUB_JSON='[{"number":7,"title":"t","url":"u","isDraft":false,"mergeable":"MERGEABLE","statusCheckRollup":[]}]'
+  export CODEX_MANAGED_DIR="$WORK/etc-codex"
+  mkdir -p "$CODEX_MANAGED_DIR/hooks"
+  printf '#!/usr/bin/env bash\ncat >/dev/null\necho managed >> "$HOME/managed.log"\n' > "$CODEX_MANAGED_DIR/hooks/dev-process-gate.sh"
+  run env -u CODEX_THREAD_ID bash "$CHECK"
+  [ -e "$HOME/gate.log" ]
+  [ ! -e "$HOME/managed.log" ]
+  rm "$HOME/gate.log"
+  CODEX_THREAD_ID=t-1 run bash "$CHECK"
+  [[ "$output" == *"#7 merge gate: no objection"* ]]
+  [ -e "$HOME/managed.log" ]
+  [ ! -e "$HOME/gate.log" ]
+}
+
+@test "without an open PR the merge gate is not asked" {
+  github_origin
+  gate_stub
+  run bash "$CHECK"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"none on main"* ]]
+  [ ! -e "$HOME/gate.log" ]
 }
 
 @test "a worktree of a submodule lists the submodule checkout, not its git dir" {
