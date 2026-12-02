@@ -61,9 +61,35 @@ it would have to guess all block. It cannot tell a wrong `--base` from the
 right one: before a merge, compare its `base:` and `head:` lines with the
 PR's own base and head. It never takes its settings from the change it rates.
 It does not try to stop a session that sets out to evade it: such a session
-can simply not run it. Enforcement will belong to the merge hook planned as
-phase 2, which runs outside the session's control; until that exists the
-gate is a procedure, not a lock. When this script is reviewed, an honest
+can simply not run it. The hook `dev-process-gate.sh` checks the two
+countable events on every harness. It blocks a second open PR of the same
+session in a repo, unless the new body has a `Separate PR: <the owner's
+reason>` line. It blocks a merge at tier `single` or `council` unless the
+body's "Independent review" section names a reviewer and a reviewed commit
+that is the PR's head or an ancestor of it, or the body has an
+`Owner waiver: <their words>` line. A table header, a placeholder and the
+unfilled PR template name no reviewer, and no other wording waives. Fenced
+code and HTML comments count for nothing, an indented line is no waiver, and
+a table column titled as a fix names no reviewed commit. Outside a table, a
+pending word
+holds up the merge only in a sentence about the review (a word that starts
+with `review`, a reviewer's name, `round` or `seat`) or on its own. A
+negated form such as "no reviews pending" holds it up too: write that all
+reviews are in. It does
+not judge the review itself, nor whether later commits only fix its findings.
+It reads only the T3 Code tools and plain `gh pr create` and `gh pr merge`
+calls: an optional leading `cd <dir> &&` that moves the call, then commands
+joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`,
+newline, shell keyword or word that starts with `#`. A merge is checked only
+as the first command: after another command, or as a T3 merge without
+`number`, it is denied. It does not try to understand any other command:
+such a merge is allowed with one warning line, and such a create is denied
+only while the session already has an open PR in the repo. It never sees the
+GitHub API, the website or a script file. When gh fails, the head is not checked out in a
+worktree of the repo, a worktree holds commits that are not pushed, there is
+no local merge base with `origin/<base>`, or the PR is in another repository
+than `origin`, it allows the call and says so in one line. Of a stack merge
+it checks only the named PR. When this script is reviewed, an honest
 session getting a wrong answer is a P1, and a way to evade it on purpose is
 a P3. Rate by what the repo at hand can run into: a wrong answer that needs
 a file type, branch layout or setup the repo does not have is a P2.
@@ -98,7 +124,8 @@ body, one row per reviewer and round:
 
 A P3 is fixed when it takes minutes, else dropped. No finding becomes a
 ticket unless the global Dev process rules allow it. The owner can waive a
-review ("merge without review"); write the waiver into the PR body.
+review; write their words into the PR body, on one line that starts with
+`Owner waiver:`.
 
 After the last round, commits that only fix its findings need no new
 review. Work added after it that is not such a fix does: run `tier.sh`

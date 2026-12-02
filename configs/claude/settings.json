@@ -68,6 +68,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "^(Bash|mcp__t3[-_]code__pull_request_(create|merge))$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{HOME}}/.claude/hooks/dev-process-gate.sh\" claude pre",
+            "timeout": 60
+          }
+        ]
       }
     ],
     "Stop": [
@@ -187,6 +197,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "^(Bash|mcp__t3[-_]code__pull_request_create)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{HOME}}/.claude/hooks/dev-process-gate.sh\" claude post",
+            "timeout": 60
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [
@@ -196,6 +216,16 @@
             "type": "command",
             "command": "bash \"{{HOME}}/.claude/hooks/kanban-work-hook.sh\" claude PostToolUseFailure",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^(Bash|mcp__t3[-_]code__pull_request_create)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"{{HOME}}/.claude/hooks/dev-process-gate.sh\" claude post",
+            "timeout": 60
           }
         ]
       }
