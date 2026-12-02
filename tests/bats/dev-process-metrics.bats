@@ -28,7 +28,13 @@ case "$1 $2" in
     done | jq -s 'add // []' ;;
   "pr list")
     repo=${4##*/}
-    if [ "$repo" = "${GH_FAIL_REPO:-}" ]; then echo "HTTP 502" >&2; exit 1; fi
+    # GH_FAIL_REPO fails with GH_FAIL_MSG, for its first GH_FAIL_TIMES calls when that is set.
+    if [ "$repo" = "${GH_FAIL_REPO:-}" ]; then
+      echo x >> "$GH_LOG.fails"
+      if [ -z "${GH_FAIL_TIMES:-}" ] || [ "$(wc -l < "$GH_LOG.fails")" -le "$GH_FAIL_TIMES" ]; then
+        echo "${GH_FAIL_MSG:-HTTP 404: Not Found}" >&2; exit 1
+      fi
+    fi
     while [ $# -gt 1 ] && [ "$1" != --search ]; do shift; done
     case "${2:-}" in
       *merged:*) cat "$GH_FIXTURES/older-$repo.json" 2>/dev/null || echo '[]' ;;
@@ -289,7 +295,26 @@ alpha#96: left out, its data could not be read (KeyError)' ]
   export GH_FAIL_REPO=alpha
   run python3 "$M" prs --since 2026-11-10 --until 2026-11-13
   [ "$status" -eq 2 ]
-  [[ "$output" == *"gh pr list --repo vossiman/alpha failed"* ]]
+  [[ "$output" == *"gh pr list --repo vossiman/alpha failed: HTTP 404"* ]]
+  [ "$(wc -l < "$GH_LOG.fails")" = 1 ]
+}
+
+@test "prs: a server error is tried three times" {
+  export GH_FAIL_REPO=alpha GH_FAIL_MSG='HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)'
+  fast_prs() {
+    (cd "$(dirname "$M")" && python3 -c '
+import sys, metrics
+metrics.GH_RETRY_SECONDS = 0
+sys.argv = ["metrics.py", "prs", "--since", "2026-11-10", "--until", "2026-11-13"]
+metrics.main()')
+  }
+  GH_FAIL_TIMES=2 fast_prs > "$TMPDIR/prs.json"
+  [ "$(jq '.prs | length' "$TMPDIR/prs.json")" = 11 ]
+  rm "$GH_LOG.fails"
+  run --separate-stderr fast_prs
+  [ "$status" -eq 2 ]
+  [ "$(wc -l < "$GH_LOG.fails")" = 3 ]
+  [[ "$stderr" == *"attempt 2 of 3"*"vossiman/alpha failed: HTTP 502"* ]]
 }
 
 @test "prs: the tier rules agree with tier.sh" {

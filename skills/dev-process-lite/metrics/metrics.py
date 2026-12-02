@@ -14,6 +14,7 @@ import platform
 import re
 import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 
@@ -346,13 +347,21 @@ PR_FIELDS = ('number,title,headRefName,baseRefName,createdAt,mergedAt,state,addi
              'changedFiles,files,body,author,comments,reviews')
 FOLLOW_UP_DAYS = 1
 QUICK_CLOSE_DAYS = 2
+# GitHub answers a large PR query with a 502 now and then; the same query passes a moment later.
+TRANSIENT = re.compile(r'HTTP 5\d\d|timed? ?out|connection reset|unexpected EOF', re.I)
+GH_ATTEMPTS = 3
+GH_RETRY_SECONDS = 15
 
 
 def gh(*argv):
-    run = subprocess.run(['gh', *argv], capture_output=True, text=True)
-    if run.returncode:
-        fail(f'gh {" ".join(argv[:4])} failed: {run.stderr.strip()[:200]}')
-    return json.loads(run.stdout)
+    for attempt in range(1, GH_ATTEMPTS + 1):
+        run = subprocess.run(['gh', *argv], capture_output=True, text=True)
+        if not run.returncode:
+            return json.loads(run.stdout)
+        if attempt == GH_ATTEMPTS or not TRANSIENT.search(run.stderr):
+            fail(f'gh {" ".join(argv[:4])} failed: {run.stderr.strip()[:200]}')
+        print(f'metrics.py: gh {" ".join(argv[:4])} failed, attempt {attempt} of {GH_ATTEMPTS}', file=sys.stderr)
+        time.sleep(GH_RETRY_SECONDS * attempt)
 
 
 def load_review_settings(path):
