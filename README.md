@@ -110,6 +110,17 @@ the session's claim. There is no command-line fallback.
   built-in list is now always enforced and that env var only *adds* patterns. Escape hatch: `secrets-check`.
   Also runs on **Codex** — same script, installed as a managed hook (see Secrets).
   Covered by `tests/bats/secrets-deny-hook.bats` and `tests/bats/codex-managed-hooks.bats`.
+- **dev-process-gate.sh**: checks the two countable events of the global Dev process rules. It blocks a
+  second open PR of one session in one repo (unless the new body has a `Separate PR:` line with the
+  owner's reason), and a merge whose tier from `review-by-harness/tier.sh` needs a review that the PR
+  body does not record (unless it has an `Owner waiver: <their words>` line). It reads only the T3 Code
+  tools and plain `gh pr` calls (an optional `cd <dir> &&`, then commands joined by `&&` or `;`, with no
+  `$`, backtick, pipe, redirect, bracket, newline or shell keyword). Any other command is not parsed: its
+  merge is allowed with one warning line, and its create is denied only while the session already has an
+  open PR in the repo. It leaves a repo alone when the PR's target branch has `docs/DEV_PROCESS.md`, and
+  allows, with one warning line, whatever it cannot find out. Wired into Claude Code, Codex (managed),
+  Cursor, OpenCode, Antigravity and pi.
+  Covered by `tests/bats/dev-process-gate.bats`.
 - **redact-sessions-hook.sh** / **redact-sessions-pending.sh** — Stop, SessionEnd and SessionStart hooks
   around `redact-sessions` (see Secrets). The first sweeps transcripts on disk after every turn and
   scrubs the session's own file at exit; the second announces, at every session start, any key whose

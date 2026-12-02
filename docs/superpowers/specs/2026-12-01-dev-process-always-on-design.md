@@ -1,9 +1,8 @@
 # Dev process: an always-on core and review tiers
 
 Date: 2026-12-01. Status: approved by the owner on 2026-12-01. Phase 1
-shipped in aiCodingBaseSetup#317. Of phases 2 and 3 the ticket reason and
-the metrics tool shipped on 2026-12-02; the gate hook and the first
-measurement (due 2026-12-22) are open (section 6).
+shipped in aiCodingBaseSetup#317. Phases 2 and 3 shipped on 2026-12-02,
+except the first measurement, which is due on 2026-12-22 (section 6).
 
 ## 1. Summary
 
@@ -346,18 +345,54 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    the field existed cannot pass it, and states the reason as the first line
    of the body (`Deferred: ...`) instead. A call with neither is refused with
    rule 1. The board shows the reason and can filter by it.
-2. **PR and merge gate, as a hook. Not shipped yet.** On PR creation: if
-   this session already has an open PR in the repo, block and point at it,
-   unless the new body has a `Separate PR:` line with the owner's reason. On
-   merge: refuse when the tier is single or council and no review is
-   recorded for the head or an ancestor of it, unless the body has a line
-   `Owner waiver: <their words>`. A first version went through three review
-   rounds inside aiCodingBaseSetup#319 and had a verified P1 in each (2, 1,
-   1), all in its own model of shell commands; the last one let every merge
-   through on a host whose `gh` lacks one JSON field. By the round rule it
-   was split off. It comes back as its own PR with a plainer design: it
-   reads only simple commands and the T3 Code tools, and allows with a
-   warning whatever it cannot read.
+2. **PR and merge gate, as a hook. Shipped** as
+   `configs/claude/hooks/dev-process-gate.sh` for Claude Code, Codex, Cursor,
+   OpenCode, Antigravity and pi. On PR creation: if this session already
+   has an open PR in the repo, block and point at it, unless the new body
+   has a `Separate PR:` line with the owner's reason. On merge: refuse when
+   the tier is single or council and no review is recorded for the head or
+   an ancestor of it. The owner's waiver is a line `Owner waiver: <their
+   words>` in the PR body; no other wording waives. HTML comments count for
+   neither line. A repo is left alone when the PR's target branch (for a
+   create, the default branch) has `docs/DEV_PROCESS.md`, as long as the
+   call targets that repo.
+   It reads only the T3 Code tools and plain shell commands: an optional
+   leading `cd <dir> &&`, then commands joined by `&&` or `;`, with no `$`,
+   backtick, pipe, redirect, bracket, brace, newline or shell keyword. Such a
+   command is split with Python's `shlex`, and the body of a `Separate PR:`
+   line comes only from `--body` or from a regular file named by
+   `--body-file`. Any other command that calls `gh pr create` or
+   `gh pr merge` where a command can start (at the start, after `;`, `&`,
+   `|`, `(`, a line break or a keyword, or as the text of a shell's `-c`) is
+   complex and is not parsed. The same words in a commit message or a search
+   pattern are not a call, though a heredoc line that starts with them still
+   counts. A complex merge is allowed with one warning line that says a
+   plain call or the T3 tool gets it checked. A complex create is allowed
+   while the session has no open PR in the repo, and denied otherwise with
+   the way to ask for a separate PR in a plain call.
+   After a complex create, gh is asked once for a PR of the current branch
+   that is minutes old, and only that one is recorded.
+   Limits: it does not check that commits after the reviewed one only fix
+   findings. It does not see the GitHub API, the website or a script file.
+   It rates a PR only when its exact head is checked out in a worktree of
+   the repo, `origin` is the PR's repository and `origin/<base>` has a merge
+   base with the head; whatever it cannot find out it allows with one
+   warning line, and its messages never quote file text or unchecked
+   arguments. It asks gh only for JSON fields that gh 2.45.0 knows. Of a
+   stack merge it checks only the named PR, and editing a PR body or
+   creating a PR in the same command as a merge is denied.
+   Two separate tool calls that create a PR at the same moment both pass.
+   Antigravity
+   shows a hook no tool output, so there a new PR is recorded only when gh
+   finds one that is minutes old on the branch, and a warning goes only to
+   the hook's stderr. A subagent's PR counts for the main session on Claude
+   Code, Codex and OpenCode; on Antigravity it does not, on Cursor that is
+   not verified.
+   The first version modelled shell text itself (variables, `cd`, heredocs,
+   substitutions, conditionals), and nearly all of about thirty findings in
+   three review rounds were in that model. It was replaced by this plainer
+   design, which reads only what it can read for certain and takes a stated
+   default for the rest.
 3. **Repos opt in or out.** `"docs": "main"` where CI does not test docs and
    a push to `main` deploys nothing. `"merge": "ask"` where the owner wants to
    be asked. A repo whose own instructions still say "ask before merging"
