@@ -18,7 +18,7 @@ function selfSigned(name, keyArgs) {
   const cert = path.join(tmp, `${name}.crt`);
   execFileSync('openssl', [
     'req', '-x509', '-nodes', '-days', '2', '-subj', '/CN=localhost',
-    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1',
+    '-addext', 'subjectAltName=DNS:localhost,DNS:pq.test,IP:127.0.0.1,IP:::1',
     ...keyArgs, '-keyout', key, '-out', cert,
   ], { stdio: 'ignore' });
   return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
@@ -105,28 +105,44 @@ async function main() {
   assert.match(result.stdout, /^ok /m);
   assert.match(result.stdout, /^FAIL /m);
 
-  // A name with two addresses: a compliant server on one must not hide a
-  // TLS 1.2 server on the other. Needs "localhost" on both loopbacks.
-  const lookups = await require('node:dns').promises.lookup('localhost', { all: true });
-  const families = new Set(lookups.map((entry) => entry.address));
-  if (families.has('127.0.0.1') && families.has('::1')) {
-    const shared = await tlsServer({ ...rsa, minVersion: 'TLSv1.3' });
-    try {
-      await tlsServer({ ...rsa, minVersion: 'TLSv1.2' }, '::1', shared);
-      result = await run([`localhost:${shared}`], trusted);
-      assert.equal(result.status, 1, result.stdout);
-      assert.match(result.stdout, /^FAIL .*::1: TLS 1\.2 or older: accepted/);
-      assert.doesNotMatch(result.stdout, /127\.0\.0\.1: /);
-    } catch (error) {
-      if (!['EADDRNOTAVAIL', 'EADDRINUSE', 'EAFNOSUPPORT'].includes(error.code)) throw error;
-      console.log(`two-address case skipped: cannot bind ::1 (${error.code})`);
-    }
-    // Only one of the two addresses listens: the other is reported, not failed.
-    result = await run([`localhost:${good}`], trusted);
+  // A name with two addresses. The lookup is stubbed in the child so the
+  // result does not depend on this machine's resolver; it needs ::1.
+  const preload = path.join(tmp, 'two-addresses.js');
+  fs.writeFileSync(preload, "require('node:dns').promises.lookup = async () => "
+    + "[{ address: '127.0.0.1', family: 4 }, { address: '::1', family: 6 }];\n");
+  const twoAddresses = { ...trusted, NODE_OPTIONS: `--require ${preload}` };
+  const pair = async (v6Options) => {
+    const port = await tlsServer({ ...rsa, minVersion: 'TLSv1.3' });
+    if (v6Options) await tlsServer(v6Options, '::1', port);
+    return port;
+  };
+  try {
+    // A compliant server on one address must not hide TLS 1.2 on the other.
+    result = await run([`pq.test:${await pair({ ...rsa, minVersion: 'TLSv1.2' })}`], twoAddresses);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /^FAIL .*::1: TLS 1\.2 or older: accepted/);
+    assert.doesNotMatch(result.stdout, /127\.0\.0\.1: TLS 1\.2 or older: accepted/);
+
+    // An address that cannot be reached fails the run: it was not checked.
+    result = await run([`pq.test:${await pair(null)}`], twoAddresses);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout, /^FAIL .*::1: not checked \(ECONNREFUSED\)/);
+
+    // Notes that differ per address are all shown, labelled by address.
+    result = await run([`pq.test:${await pair({ ...p256, minVersion: 'TLSv1.3' })}`], twoAddresses);
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /not checked: /);
-  } else {
-    console.log('two-address case skipped: localhost has a single address here');
+    assert.match(result.stdout, /127\.0\.0\.1: cert key: RSA 3072/);
+    assert.match(result.stdout, /::1: cert key: EC prime256v1 \(warn: flagged class/);
+    assert.match(result.stdout, /checked 2 addresses/);
+
+    // Identical results are shown once.
+    result = await run([`pq.test:${await pair({ ...rsa, minVersion: 'TLSv1.3' })}`], twoAddresses);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /::1: /);
+    assert.match(result.stdout, /checked 2 addresses/);
+  } catch (error) {
+    if (!['EADDRNOTAVAIL', 'EADDRINUSE', 'EAFNOSUPPORT'].includes(error.code)) throw error;
+    console.log(`two-address cases skipped: cannot bind ::1 (${error.code})`);
   }
 
   for (const bad of [[], ['127.0.0.1:99999'], ['[::1]:65536'], ['[::1]:0'], ['host:port']]) {

@@ -18,16 +18,21 @@ name resolves to:
   FAIL  the hybrid post-quantum group ${HYBRID} does not negotiate
   FAIL  TLS 1.2 or older is accepted, or its refusal cannot be confirmed
   FAIL  the certificate is not trusted for the name
+  FAIL  one of the name's addresses cannot be reached from this machine
   warn  the certificate key is in a class flagged in 2026-12
         (anything but RSA 3072+, P-384, P-521 or a post-quantum key)
 
 Only for listeners that speak TLS from the first byte (HTTPS and the like).
-For one that starts TLS after a protocol exchange, such as PostgreSQL, use
-  openssl s_client -starttls postgres -groups ${HYBRID} -connect HOST:PORT
-on a machine with OpenSSL 3.5 or newer.
+For one that starts TLS after a protocol exchange, such as PostgreSQL or
+SMTP, check by hand with OpenSSL 3.5 or newer and the matching -starttls
+protocol. This must exit 0 and print "Negotiated TLS1.3 group: ${HYBRID}":
+  openssl s_client -starttls postgres -tls1_3 -groups ${HYBRID} \\
+    -verify_return_error -verify_hostname HOST -connect HOST:PORT </dev/null
+and this must fail with a protocol version alert:
+  openssl s_client -starttls postgres -tls1_2 -connect HOST:PORT </dev/null
 
-Exit status: 0 all endpoints pass, 1 at least one FAIL, 2 usage or runtime
-error.`;
+Exit status: 0 all endpoints pass, 1 at least one FAIL, 2 nothing was
+checked (usage error, or this Node is older than OpenSSL 3.5).`;
 
 function parseTarget(arg) {
   let host = arg;
@@ -161,16 +166,21 @@ async function check(target) {
   for (const address of addresses) results.push({ address, ...(await checkAddress(target, address)) });
 
   const reached = results.filter((result) => !result.unreachable);
-  const skipped = results.filter((result) => result.unreachable);
   if (reached.length === 0) {
-    const codes = [...new Set(skipped.map((result) => result.unreachable))].join(', ');
+    const codes = [...new Set(results.map((result) => result.unreachable))].join(', ');
     return { failures: [`unreachable (${codes})`], notes: [] };
   }
-  const several = reached.length > 1;
-  const failures = reached.flatMap((result) => result.failures.map((text) => (several ? `${result.address}: ${text}` : text)));
-  const notes = [...reached[0].notes];
-  if (several) notes.push(`checked ${reached.length} addresses`);
-  for (const result of skipped) notes.push(`not checked: ${result.address} (${result.unreachable})`);
+  // An address this machine cannot reach may still serve older TLS to
+  // others, so it fails the run instead of being skipped.
+  const label = (result, text) => (results.length > 1 ? `${result.address}: ${text}` : text);
+  const failures = results.flatMap((result) => (result.unreachable
+    ? [label(result, `not checked (${result.unreachable})`)]
+    : result.failures.map((text) => label(result, text))));
+  const same = reached.every((result) => result.notes.join('|') === reached[0].notes.join('|'));
+  const notes = same
+    ? [...reached[0].notes]
+    : reached.flatMap((result) => result.notes.map((text) => label(result, text)));
+  if (reached.length > 1) notes.push(`checked ${reached.length} addresses`);
   return { failures, notes };
 }
 
