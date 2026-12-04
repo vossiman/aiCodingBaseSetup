@@ -75,6 +75,56 @@ to the wiki — a leak that outlives the session.
 - **You do not need the token to use GitHub.** `git` and `gh` are already
   authenticated from the secrets file — just run them.
 
+## Crypto baseline
+
+Applies to every service you build, deploy or put behind a proxy (owner
+decision 2026-12-04, after the NSA post-quantum advisory).
+
+- **TLS 1.3 only** on every listener you configure, and the hybrid
+  post-quantum group `X25519MLKEM768` must negotiate.
+- **Never write a curve, group or cipher list by hand** (Traefik
+  `curvePreferences`, nginx `ssl_ecdh_curve`, Node `ecdhCurve`). The
+  platform default keeps the hybrid group on; a hand-written list is how it
+  gets dropped without an error. A group or curve list that cannot be
+  avoided must include the hybrid group.
+- **PostgreSQL is the exception:** its own default (`X25519:prime256v1`)
+  leaves the hybrid group out. For any link that leaves the Docker network,
+  on PostgreSQL 18 or newer set `ssl = on`,
+  `ssl_groups = 'X25519MLKEM768:X25519:prime256v1'` and
+  `ssl_min_protocol_version = 'TLSv1.3'`, and admit those clients only
+  through `hostssl` rules in `pg_hba.conf`: a plain `host` rule also accepts
+  unencrypted connections.
+- **Runtime floor:** OpenSSL 3.5 for whatever links against OpenSSL, Go 1.24
+  for Go binaries. Check what the service itself is built on, not the distro
+  name or the `openssl` command next to it: `nginx -V`,
+  `node -p process.versions.openssl`,
+  `python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'`,
+  `go version -m BINARY` (for Traefik, `traefik version`).
+- **New keys and certificates:** RSA 3072 or larger, or P-384. No new P-256,
+  ES256 or Ed25519. SSH keys are exempt for now: Ed25519 stays until OpenSSH
+  has a post-quantum key type (owner decision). Never switch certificate
+  verification off (`verify=False`, `curl -k`, a Postgres `sslmode` below
+  `verify-full`).
+- **Check it:** when a service gets a public hostname or its proxy settings
+  change, run `pq-check HOST` (several hosts are fine). It must exit 0: fix
+  every `FAIL`, and read exit 2 as "nothing was checked" (that Node is older
+  than OpenSSL 3.5; the devbox image has a newer one). A `warn` on the
+  certificate key is for the owner to weigh, not a blocker.
+- **Listeners that start TLS after a protocol exchange** (PostgreSQL, SMTP)
+  are outside `pq-check`. Check them by hand with OpenSSL 3.5 and the
+  matching `-starttls` protocol. This must exit 0 and print
+  `Negotiated TLS1.3 group: X25519MLKEM768`:
+  `openssl s_client -starttls postgres -tls1_3 -groups X25519MLKEM768 -verify_return_error -verify_hostname HOST -connect HOST:PORT </dev/null`.
+  The same call with `-tls1_2` in place of
+  `-tls1_3 -groups X25519MLKEM768` must fail with a protocol version alert.
+- **Dokploy proxies** get the TLS 1.3 minimum from one hand-placed file,
+  `/etc/dokploy/traefik/dynamic/tls-policy.yml`. A new server needs it too.
+  The homelab-wiki (`network.md`, post-quantum section) has the file and how
+  to write it. With broken YAML in that folder Traefik loads nothing from it
+  at its next start: routes that use a file middleware go down, and the
+  others quietly accept TLS 1.2 again. So validate the file and run
+  `pq-check` after writing it.
+
 ## Bugsink API access
 
 - The estate instance is `https://bugsink.dataprospectors.at`. Its API

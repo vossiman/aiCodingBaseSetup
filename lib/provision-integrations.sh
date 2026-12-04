@@ -200,6 +200,17 @@ install_leaniptv_diag_symlink() {
   ok "leaniptv-diag installed at ~/.local/bin/leaniptv-diag -> $src"
 }
 
+# Checks a TLS endpoint against the estate crypto baseline. Needs a node
+# built on OpenSSL 3.5 or newer; it says so itself on an older one.
+install_pq_check_symlink() {
+  header "post-quantum TLS check"
+  local src="$SCRIPT_DIR/bin/pq-check"
+  [[ -f "$src" ]] || { warn "bin/pq-check not found; skipping"; return; }
+  mkdir -p "$HOME/.local/bin"; chmod +x "$src"
+  ln -sf "$src" "$HOME/.local/bin/pq-check"
+  ok "pq-check installed at ~/.local/bin/pq-check -> $src"
+}
+
 install_aicoding_root_install_symlink() {
   header "aicoding root runner installer"
   local src="$SCRIPT_DIR/bin/aicoding-root-install"
