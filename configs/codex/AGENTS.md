@@ -75,6 +75,35 @@ to the wiki — a leak that outlives the session.
 - **You do not need the token to use GitHub.** `git` and `gh` are already
   authenticated from the secrets file — just run them.
 
+## Crypto baseline
+
+Applies to every service you build, deploy or put behind a proxy (owner
+decision 2026-12-04, after the NSA post-quantum advisory).
+
+- **TLS 1.3 only** on every listener you configure, and the hybrid
+  post-quantum group `X25519MLKEM768` must negotiate.
+- **Never write a curve, group or cipher list by hand** (Traefik
+  `curvePreferences`, nginx `ssl_ecdh_curve`, Node `ecdhCurve`, Postgres
+  `ssl_groups`). The platform default keeps the hybrid group on; a
+  hand-written list is how it gets dropped without an error. If a list is
+  unavoidable, put the hybrid group first.
+- **Runtime floor:** OpenSSL 3.5 or Go 1.24. Choose base images that meet
+  it and check with `openssl version` (for Node,
+  `node -p process.versions.openssl`), not by distro name.
+- **New keys and certificates:** RSA 3072 or larger, or P-384. No new P-256,
+  ES256 or Ed25519 where an alternative exists; SSH keys have none yet, so
+  Ed25519 stays there. Never switch certificate verification off
+  (`verify=False`, `curl -k`, a Postgres `sslmode` below `verify-full`).
+- **Check it:** when a service gets a public hostname or its proxy settings
+  change, run `pq-check HOST` (several hosts are fine) and fix every `FAIL`
+  before calling the work done. A `warn` on the certificate key is for the
+  owner to weigh, not a blocker.
+- **Dokploy proxies** get the TLS 1.3 minimum from one hand-placed file,
+  `/etc/dokploy/traefik/dynamic/tls-policy.yml`. A new server needs it too.
+  The homelab-wiki (`network.md`, post-quantum section) has the file and how
+  to write it. Broken YAML in that folder takes every route down at the next
+  Traefik start, so validate the file and run `pq-check` after writing it.
+
 ## Bugsink API access
 
 - The estate instance is `https://bugsink.dataprospectors.at`. Its API

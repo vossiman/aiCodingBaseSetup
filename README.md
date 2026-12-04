@@ -160,6 +160,8 @@ Accepted tool limitations are recorded in
 - **`~/.cursor/mcp.json`** — mixed managed file (blueprint MCP entries owned, yours kept); declares the 5 MCPs in JSON `{mcpServers: ...}` (Claude-Desktop-compatible schema). User-added entries are preserved by the merge.
 - **`~/.cursor/skills/aicoding-estate/SKILL.md`** — blueprint-owned managed file; Cursor's only file-backed global instruction surface (User Rules live in the account, `~/.cursor/rules` is not read by the CLI). Carries the memory-retrieval, canonical Kanban MCP pointer, backlog-board recovery guidance, and secrets guidance that Claude gets from `~/.claude/CLAUDE.md` and Codex from `~/.codex/AGENTS.md`.
 
+- **`pq-check HOST[:PORT] ...`**: checks a TLS endpoint against the crypto baseline in the agent instruction files. The hybrid post-quantum group `X25519MLKEM768` must negotiate, TLS 1.2 or older must be refused, and the certificate must be trusted; a certificate key in a flagged class only warns. Exit status 1 on any `FAIL`. It needs a Node built on OpenSSL 3.5 or newer and says so on an older one.
+
 ### External Tools (detected, not installed)
 
 - **infra-audit** — Python project infrastructure auditor ([python-infra-audit-cc](https://github.com/vossiman/python-infra-audit-cc))

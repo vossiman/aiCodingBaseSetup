@@ -1,0 +1,161 @@
+#!/usr/bin/env node
+// Check a TLS endpoint against the estate crypto baseline: the hybrid
+// post-quantum group must negotiate and nothing below TLS 1.3 may be accepted.
+// Node, not Python: Python cannot pin a key-exchange group before 3.15.
+'use strict';
+
+const net = require('node:net');
+const tls = require('node:tls');
+
+const HYBRID = 'X25519MLKEM768';
+const TIMEOUT_MS = 8000;
+
+const USAGE = `usage: pq-check HOST[:PORT] [HOST[:PORT] ...]
+
+Checks each TLS endpoint (port 443 unless given):
+  FAIL  the hybrid post-quantum group ${HYBRID} does not negotiate
+  FAIL  TLS 1.2 or older is accepted
+  FAIL  the certificate is not trusted for the name
+  warn  the certificate key is in a class flagged in 2026-12
+        (anything but RSA 3072+, P-384, P-521 or a post-quantum key)
+
+Exit status: 0 all endpoints pass, 1 at least one FAIL, 2 usage or runtime
+error.`;
+
+function parseTarget(arg) {
+  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(arg);
+  if (bracketed) return { host: bracketed[1], port: Number(bracketed[2] || 443) };
+  if (net.isIPv6(arg)) return { host: arg, port: 443 };
+  const idx = arg.lastIndexOf(':');
+  if (idx === -1) return { host: arg, port: 443 };
+  const port = Number(arg.slice(idx + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { host: arg.slice(0, idx), port };
+}
+
+function handshake(target, options) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(result);
+    };
+    const socket = tls.connect({
+      host: target.host,
+      port: target.port,
+      // SNI must not carry an IP literal (RFC 6066).
+      servername: net.isIP(target.host) ? undefined : target.host,
+      rejectUnauthorized: false,
+      timeout: TIMEOUT_MS,
+      ...options,
+    }, () => finish({
+      ok: true,
+      protocol: socket.getProtocol(),
+      authorized: socket.authorized,
+      authorizationError: socket.authorizationError,
+      certificate: socket.getPeerX509Certificate(),
+    }));
+    socket.on('error', (err) => finish({ ok: false, code: err.code || err.message }));
+    socket.on('timeout', () => finish({ ok: false, code: 'ETIMEDOUT' }));
+  });
+}
+
+// A TLS-level refusal, as opposed to a host that cannot be reached at all.
+function isTlsRefusal(code) {
+  return /^ERR_SSL_|^EPROTO$|^ECONNRESET$/.test(String(code));
+}
+
+function describeKey(certificate) {
+  if (!certificate) return { text: 'none presented', weak: true };
+  const key = certificate.publicKey;
+  const type = key.asymmetricKeyType;
+  const details = key.asymmetricKeyDetails || {};
+  if (type === 'rsa' || type === 'rsa-pss') {
+    const bits = details.modulusLength;
+    return { text: `RSA ${bits}`, weak: bits < 3072 };
+  }
+  if (type === 'ec') {
+    const curve = details.namedCurve;
+    return { text: `EC ${curve}`, weak: !['secp384r1', 'secp521r1'].includes(curve) };
+  }
+  if (type === 'ed25519' || type === 'ed448') return { text: type, weak: true };
+  return { text: String(type), weak: !/^(ml-dsa|slh-dsa)/.test(String(type)) };
+}
+
+async function check(target) {
+  const failures = [];
+  const notes = [];
+
+  const hybrid = await handshake(target, { ecdhCurve: HYBRID, minVersion: 'TLSv1.3' });
+  if (!hybrid.ok && !isTlsRefusal(hybrid.code)) {
+    return { failures: [`unreachable (${hybrid.code})`], notes };
+  }
+  // OpenSSL reports a plain-text answer (HTTP on the port) as a version error.
+  if (!hybrid.ok && /WRONG_VERSION_NUMBER/.test(hybrid.code)) {
+    return { failures: ['not a TLS endpoint (the port answers in plain text)'], notes };
+  }
+  if (hybrid.ok) {
+    notes.push(`hybrid ${HYBRID}: yes`);
+  } else {
+    failures.push(`hybrid ${HYBRID}: no (${hybrid.code})`);
+  }
+
+  // SECLEVEL=0 lets the client offer TLS 1.0 and 1.1 too, so one handshake
+  // covers everything below 1.3.
+  const legacy = await handshake(target, {
+    minVersion: 'TLSv1',
+    maxVersion: 'TLSv1.2',
+    ciphers: 'DEFAULT@SECLEVEL=0',
+  });
+  if (legacy.ok) {
+    failures.push(`TLS 1.2 or older: accepted (${legacy.protocol})`);
+  } else if (isTlsRefusal(legacy.code)) {
+    notes.push('TLS 1.2 or older: refused');
+  } else {
+    failures.push(`TLS 1.2 or older: inconclusive (${legacy.code})`);
+  }
+
+  // The certificate comes from whichever handshake completed.
+  const seen = hybrid.ok ? hybrid : legacy.ok ? legacy : null;
+  if (seen) {
+    if (!seen.authorized) failures.push(`certificate not trusted (${seen.authorizationError})`);
+    const key = describeKey(seen.certificate);
+    notes.push(`cert key: ${key.text}${key.weak ? ' (warn: flagged class, prefer RSA 3072+ or P-384)' : ''}`);
+  }
+  return { failures, notes };
+}
+
+async function main(argv) {
+  if (argv.length === 0 || argv.includes('-h') || argv.includes('--help')) {
+    console.log(USAGE);
+    return argv.length === 0 ? 2 : 0;
+  }
+  try {
+    tls.createSecureContext({ ecdhCurve: HYBRID });
+  } catch {
+    console.error(`pq-check: this Node (${process.version}, OpenSSL ${process.versions.openssl}) cannot offer ${HYBRID}; it needs a Node built on OpenSSL 3.5 or newer`);
+    return 2;
+  }
+  const targets = [];
+  for (const arg of argv) {
+    const target = parseTarget(arg);
+    if (!target || !target.host) {
+      console.error(`pq-check: not a HOST[:PORT]: ${arg}`);
+      return 2;
+    }
+    targets.push({ ...target, label: arg });
+  }
+  const width = Math.max(...targets.map((target) => target.label.length));
+  let failed = false;
+  for (const target of targets) {
+    const { failures, notes } = await check(target);
+    if (failures.length) failed = true;
+    const verdict = failures.length ? 'FAIL' : 'ok  ';
+    console.log(`${verdict}  ${target.label.padEnd(width)}  ${[...failures, ...notes].join(' | ')}`);
+  }
+  return failed ? 1 : 0;
+}
+
+main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
