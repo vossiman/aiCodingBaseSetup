@@ -4,6 +4,7 @@
 // Node, not Python: Python cannot pin a key-exchange group before 3.15.
 'use strict';
 
+const dns = require('node:dns').promises;
 const net = require('node:net');
 const tls = require('node:tls');
 
@@ -12,28 +13,49 @@ const TIMEOUT_MS = 8000;
 
 const USAGE = `usage: pq-check HOST[:PORT] [HOST[:PORT] ...]
 
-Checks each TLS endpoint (port 443 unless given):
+Checks each TLS endpoint (port 443 unless given), on every address the
+name resolves to:
   FAIL  the hybrid post-quantum group ${HYBRID} does not negotiate
-  FAIL  TLS 1.2 or older is accepted
+  FAIL  TLS 1.2 or older is accepted, or its refusal cannot be confirmed
   FAIL  the certificate is not trusted for the name
   warn  the certificate key is in a class flagged in 2026-12
         (anything but RSA 3072+, P-384, P-521 or a post-quantum key)
+
+Only for listeners that speak TLS from the first byte (HTTPS and the like).
+For one that starts TLS after a protocol exchange, such as PostgreSQL, use
+  openssl s_client -starttls postgres -groups ${HYBRID} -connect HOST:PORT
+on a machine with OpenSSL 3.5 or newer.
 
 Exit status: 0 all endpoints pass, 1 at least one FAIL, 2 usage or runtime
 error.`;
 
 function parseTarget(arg) {
-  const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(arg);
-  if (bracketed) return { host: bracketed[1], port: Number(bracketed[2] || 443) };
-  if (net.isIPv6(arg)) return { host: arg, port: 443 };
-  const idx = arg.lastIndexOf(':');
-  if (idx === -1) return { host: arg, port: 443 };
-  const port = Number(arg.slice(idx + 1));
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  return { host: arg.slice(0, idx), port };
+  let host = arg;
+  let portText = null;
+  const bracketed = /^\[([^\]]+)\](?::(.*))?$/.exec(arg);
+  if (bracketed) {
+    host = bracketed[1];
+    portText = bracketed[2] === undefined ? null : bracketed[2];
+  } else if (!net.isIPv6(arg) && arg.includes(':')) {
+    const idx = arg.lastIndexOf(':');
+    host = arg.slice(0, idx);
+    portText = arg.slice(idx + 1);
+  }
+  if (!host) return null;
+  if (portText === null) return { host, port: 443 };
+  if (!/^\d+$/.test(portText)) return null;
+  const port = Number(portText);
+  if (port < 1 || port > 65535) return null;
+  return { host, port };
 }
 
-function handshake(target, options) {
+async function resolveAddresses(host) {
+  if (net.isIP(host)) return [host];
+  const found = await dns.lookup(host, { all: true });
+  return [...new Set(found.map((entry) => entry.address))];
+}
+
+function handshake(target, address, options) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (result) => {
@@ -43,7 +65,7 @@ function handshake(target, options) {
       resolve(result);
     };
     const socket = tls.connect({
-      host: target.host,
+      host: address,
       port: target.port,
       // SNI must not carry an IP literal (RFC 6066).
       servername: net.isIP(target.host) ? undefined : target.host,
@@ -84,14 +106,14 @@ function describeKey(certificate) {
   return { text: String(type), weak: !/^(ml-dsa|slh-dsa)/.test(String(type)) };
 }
 
-async function check(target) {
+// Both probes go to the same address, so a round-robin name cannot pass one
+// probe on one server and the other probe on another.
+async function checkAddress(target, address) {
   const failures = [];
   const notes = [];
 
-  const hybrid = await handshake(target, { ecdhCurve: HYBRID, minVersion: 'TLSv1.3' });
-  if (!hybrid.ok && !isTlsRefusal(hybrid.code)) {
-    return { failures: [`unreachable (${hybrid.code})`], notes };
-  }
+  const hybrid = await handshake(target, address, { ecdhCurve: HYBRID, minVersion: 'TLSv1.3' });
+  if (!hybrid.ok && !isTlsRefusal(hybrid.code)) return { unreachable: hybrid.code };
   // OpenSSL reports a plain-text answer (HTTP on the port) as a version error.
   if (!hybrid.ok && /WRONG_VERSION_NUMBER/.test(hybrid.code)) {
     return { failures: ['not a TLS endpoint (the port answers in plain text)'], notes };
@@ -102,19 +124,20 @@ async function check(target) {
     failures.push(`hybrid ${HYBRID}: no (${hybrid.code})`);
   }
 
-  // SECLEVEL=0 lets the client offer TLS 1.0 and 1.1 too, so one handshake
-  // covers everything below 1.3.
-  const legacy = await handshake(target, {
+  // Offer every cipher OpenSSL has, down to TLS 1.0. Only the server's own
+  // protocol_version alert counts as a refusal: any other failure may just
+  // mean this client and the server share no cipher.
+  const legacy = await handshake(target, address, {
     minVersion: 'TLSv1',
     maxVersion: 'TLSv1.2',
-    ciphers: 'DEFAULT@SECLEVEL=0',
+    ciphers: 'ALL:@SECLEVEL=0',
   });
   if (legacy.ok) {
     failures.push(`TLS 1.2 or older: accepted (${legacy.protocol})`);
-  } else if (isTlsRefusal(legacy.code)) {
+  } else if (legacy.code === 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION') {
     notes.push('TLS 1.2 or older: refused');
   } else {
-    failures.push(`TLS 1.2 or older: inconclusive (${legacy.code})`);
+    failures.push(`TLS 1.2 or older: refusal not confirmed (${legacy.code})`);
   }
 
   // The certificate comes from whichever handshake completed.
@@ -124,6 +147,30 @@ async function check(target) {
     const key = describeKey(seen.certificate);
     notes.push(`cert key: ${key.text}${key.weak ? ' (warn: flagged class, prefer RSA 3072+ or P-384)' : ''}`);
   }
+  return { failures, notes };
+}
+
+async function check(target) {
+  let addresses;
+  try {
+    addresses = await resolveAddresses(target.host);
+  } catch (err) {
+    return { failures: [`unreachable (${err.code || err.message})`], notes: [] };
+  }
+  const results = [];
+  for (const address of addresses) results.push({ address, ...(await checkAddress(target, address)) });
+
+  const reached = results.filter((result) => !result.unreachable);
+  const skipped = results.filter((result) => result.unreachable);
+  if (reached.length === 0) {
+    const codes = [...new Set(skipped.map((result) => result.unreachable))].join(', ');
+    return { failures: [`unreachable (${codes})`], notes: [] };
+  }
+  const several = reached.length > 1;
+  const failures = reached.flatMap((result) => result.failures.map((text) => (several ? `${result.address}: ${text}` : text)));
+  const notes = [...reached[0].notes];
+  if (several) notes.push(`checked ${reached.length} addresses`);
+  for (const result of skipped) notes.push(`not checked: ${result.address} (${result.unreachable})`);
   return { failures, notes };
 }
 
@@ -141,7 +188,7 @@ async function main(argv) {
   const targets = [];
   for (const arg of argv) {
     const target = parseTarget(arg);
-    if (!target || !target.host) {
+    if (!target) {
       console.error(`pq-check: not a HOST[:PORT]: ${arg}`);
       return 2;
     }

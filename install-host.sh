@@ -190,6 +190,7 @@ main() {
   install_update_status_symlink
   install_aicoding_auto_update_symlink
   install_kanban_work_symlink
+  install_pq_check_symlink
   install_redact_transcript_symlink
   install_redact_sessions_symlinks
   install_aicoding_root_install_symlink

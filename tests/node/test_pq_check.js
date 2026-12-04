@@ -18,20 +18,24 @@ function selfSigned(name, keyArgs) {
   const cert = path.join(tmp, `${name}.crt`);
   execFileSync('openssl', [
     'req', '-x509', '-nodes', '-days', '2', '-subj', '/CN=localhost',
-    '-addext', 'subjectAltName=DNS:localhost', ...keyArgs, '-keyout', key, '-out', cert,
+    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1',
+    ...keyArgs, '-keyout', key, '-out', cert,
   ], { stdio: 'ignore' });
   return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
 }
 
-function listen(server) {
+function listen(server, host = '127.0.0.1', port = 0) {
   servers.push(server);
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => resolve(server.address().port));
+  });
 }
 
-function tlsServer(options) {
+function tlsServer(options, host, port) {
   const server = tls.createServer(options, (socket) => socket.end());
   server.on('tlsClientError', () => {});
-  return listen(server);
+  return listen(server, host, port);
 }
 
 function run(args, env) {
@@ -48,58 +52,92 @@ async function main() {
   fs.writeFileSync(trust, Buffer.concat([rsa.cert, p256.cert]));
   const trusted = { NODE_EXTRA_CA_CERTS: trust };
 
+  // Servers listen on 127.0.0.1 only and are addressed by IP, so the result
+  // does not depend on what "localhost" resolves to on the test machine.
   const good = await tlsServer({ ...rsa, minVersion: 'TLSv1.3' });
   const legacy = await tlsServer({ ...rsa, minVersion: 'TLSv1.2' });
   const classical = await tlsServer({ ...rsa, minVersion: 'TLSv1.3', ecdhCurve: 'X25519' });
   const weakKey = await tlsServer({ ...p256, minVersion: 'TLSv1.3' });
+  // TLS 1.2 with one suite that OpenSSL's DEFAULT list leaves out.
+  const rareCipher = await tlsServer({ ...rsa, minVersion: 'TLSv1.2', ciphers: 'TLS_AES_256_GCM_SHA384:AES128-CCM' });
   const plain = await listen(net.createServer((socket) => socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')));
   const closed = await listen(net.createServer());
   await new Promise((resolve) => servers.pop().close(resolve));
 
-  let result = await run([`localhost:${good}`], trusted);
+  let result = await run([`127.0.0.1:${good}`], trusted);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^ok /);
   assert.match(result.stdout, /hybrid X25519MLKEM768: yes/);
   assert.match(result.stdout, /TLS 1\.2 or older: refused/);
   assert.match(result.stdout, /cert key: RSA 3072$/m);
 
-  result = await run([`localhost:${legacy}`], trusted);
+  result = await run([`127.0.0.1:${legacy}`], trusted);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^FAIL .*TLS 1\.2 or older: accepted \(TLSv1\.2\)/);
 
-  result = await run([`localhost:${classical}`], trusted);
+  result = await run([`127.0.0.1:${rareCipher}`], trusted);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /^FAIL .*TLS 1\.2 or older: accepted \(TLSv1\.2\)/);
+
+  result = await run([`127.0.0.1:${classical}`], trusted);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^FAIL .*hybrid X25519MLKEM768: no/);
 
-  result = await run([`localhost:${weakKey}`], trusted);
+  result = await run([`127.0.0.1:${weakKey}`], trusted);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /cert key: EC prime256v1 \(warn: flagged class/);
 
-  result = await run([`localhost:${good}`], {});
+  result = await run([`127.0.0.1:${good}`], {});
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^FAIL .*certificate not trusted/);
 
-  result = await run([`localhost:${plain}`], trusted);
+  result = await run([`127.0.0.1:${plain}`], trusted);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^FAIL .*not a TLS endpoint/);
 
-  result = await run([`localhost:${closed}`], trusted);
+  result = await run([`127.0.0.1:${closed}`], trusted);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^FAIL .*unreachable \(ECONNREFUSED\)/);
 
   // One bad endpoint fails the run even when another passes.
-  result = await run([`localhost:${good}`, `localhost:${legacy}`], trusted);
+  result = await run([`127.0.0.1:${good}`, `127.0.0.1:${legacy}`], trusted);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /^ok /m);
   assert.match(result.stdout, /^FAIL /m);
 
-  result = await run([], trusted);
-  assert.equal(result.status, 2);
-  result = await run(['localhost:99999'], trusted);
-  assert.equal(result.status, 2);
+  // A name with two addresses: a compliant server on one must not hide a
+  // TLS 1.2 server on the other. Needs "localhost" on both loopbacks.
+  const lookups = await require('node:dns').promises.lookup('localhost', { all: true });
+  const families = new Set(lookups.map((entry) => entry.address));
+  if (families.has('127.0.0.1') && families.has('::1')) {
+    const shared = await tlsServer({ ...rsa, minVersion: 'TLSv1.3' });
+    try {
+      await tlsServer({ ...rsa, minVersion: 'TLSv1.2' }, '::1', shared);
+      result = await run([`localhost:${shared}`], trusted);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stdout, /^FAIL .*::1: TLS 1\.2 or older: accepted/);
+      assert.doesNotMatch(result.stdout, /127\.0\.0\.1: /);
+    } catch (error) {
+      if (!['EADDRNOTAVAIL', 'EADDRINUSE', 'EAFNOSUPPORT'].includes(error.code)) throw error;
+      console.log(`two-address case skipped: cannot bind ::1 (${error.code})`);
+    }
+    // Only one of the two addresses listens: the other is reported, not failed.
+    result = await run([`localhost:${good}`], trusted);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /not checked: /);
+  } else {
+    console.log('two-address case skipped: localhost has a single address here');
+  }
+
+  for (const bad of [[], ['127.0.0.1:99999'], ['[::1]:65536'], ['[::1]:0'], ['host:port']]) {
+    result = await run(bad, trusted);
+    assert.equal(result.status, 2, `${bad}: ${result.stdout}${result.stderr}`);
+  }
+  result = await run(['[::1]:65536'], trusted);
   assert.match(result.stderr, /not a HOST\[:PORT\]/);
   result = await run(['--help'], trusted);
   assert.equal(result.status, 0);
+  assert.match(result.stdout, /-starttls postgres/);
 }
 
 main()
