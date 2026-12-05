@@ -269,7 +269,7 @@ def unquoted(text):
     quotes pair, and each of them makes a command complex anyway."""
     def blank(found):
         word = found.group()
-        live = word[0] == '"' and re.search(r"`|\$[\w({@*#?!$-]", word)
+        live = word[0] == '"' and re.search(r"`|\$[\w({\[@*#?!$-]", word)
         return word if live else "x" * len(word)
     return QUOTED.sub(blank, text)
 
@@ -390,7 +390,10 @@ def read_call(payload):
     if isinstance(command, str):
         command = command.strip()
         cd = LEADING_CD.match(command)
-        place = cd and os.path.join(cwd, os.path.expanduser(next(filter(None, cd.groups()), ".")))
+        # The shell expands a ~ only in a path that is not quoted, and an
+        # empty path is the directory the call is in.
+        place = cd and os.path.join(cwd, os.path.expanduser(cd.group(1)) if cd.group(1)
+                                    else next(filter(None, cd.groups()), "."))
         if cd and os.path.isdir(place):
             cwd, command, cd = os.path.normpath(place), command[cd.end():].strip(), None
         calls = None if cd else plain_calls(command, cwd)

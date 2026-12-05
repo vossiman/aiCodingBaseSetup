@@ -367,7 +367,8 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    It reads only the T3 Code tools and plain shell commands. A leading
    `cd <dir> &&` with one word or one quoted path moves the call to that
    directory first, when it exists; `;` or a line break after the `cd` does
-   the same. The rest is plain when it is commands
+   the same. A `~` is expanded only in a path that is not quoted, as the
+   shell does. The rest is plain when it is commands
    joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`,
    newline, shell keyword or word that starts with `#`. Output handling
    after a command does not count (owner decision, 2026-12-05): `2>&1`, a
