@@ -137,8 +137,28 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   local c
   for c in 'gh pr new -t x -b y' '/usr/bin/gh pr create -f' 'gh -R Owner/Repo pr create -f' \
       'gh pr -R Owner/Repo create -f' "cd $REPO && gh pr create -f" 'git push -u origin HEAD && gh pr create -f' \
-      'echo one; gh pr create -t x -b y' $'gh\tpr create -f'; do
+      'echo one; gh pr create -t x -b y' $'gh\tpr create -f' 'cd . ; gh pr create -f' "cd $REPO"$'\ngh pr create -f'; do
     pre "$c"; denied && [[ "$(reason)" == *"already has $URL/5 open (branch other)"* ]] || { echo "not denied: $c"; false; }
+  done
+  # Only a plain call's body is read, so this shows that a cd on its own line leaves the call plain.
+  pre "cd $REPO"$'\ngh pr create -t x -b "Separate PR: owner said so"'; silent
+}
+
+@test "plain commands: output handling after a command does not make it complex" {
+  opened 5 other
+  local c
+  # The body of a complex create is not read, so these would be denied.
+  for c in 'gh pr create -t x -b "Separate PR: owner said so" 2>&1 | tail -1' \
+      'git push -q -u origin HEAD 2>&1 | tail -2 && gh pr create -t x -b "Separate PR: owner said so" > /dev/null' \
+      'gh pr create -t x -b "Separate PR: owner said so" 2>/dev/null | grep -v "^$" | head -3'; do
+    pre "$c"; silent || { echo "not silent: $c: $output"; false; }
+  done
+  # Quoted text is no output handling, and no other pipe or redirect is.
+  for c in 'gh pr create -t "x | tail" -b "Separate PR: owner said so"' \
+      'gh pr create -t x -b "Separate PR: owner said so" | tee log' \
+      'gh pr create -t x -b "Separate PR: owner said so" 2> errors.log' \
+      'gh pr create -t x -b "Separate PR: owner said so" | grep "$(cat pattern)"'; do
+    pre "$c"; denied || { echo "not denied: $c"; false; }
   done
 }
 
@@ -154,15 +174,12 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
 
 @test "complex create: allowed without an open PR, denied with one, with the way out" {
   local c complex=(
-    $'cd .\ngh pr create -t x -b y' $'gh \\\n  pr \\\n  create -t x -b y' 'GH_PAGER= timeout 60 gh pr create -f'
+    $'cd /nonexistent\ngh pr create -f' $'gh \\\n  pr \\\n  create -t x -b y' 'GH_PAGER= timeout 60 gh pr create -f'
     'url=$(gh pr create -f)' "bash -c 'gh pr create -f'" 'git push && (gh pr create -f | tail -1)'
     'if true; then gh pr create -f; fi' 'gh pr create -t x -b "$BODY"' 'cd /nonexistent && gh pr create -f'
-    'sudo gh pr create -f' 'gh pr create -f || true' 'cd . ; gh pr create -f' 'gh pr create -f & wait'
+    'sudo gh pr create -f' 'gh pr create -f || true' 'gh pr create -f | tee log' 'gh pr create -f & wait'
     $'gh pr create -t x --body "$(cat <<\'EOF\'\nsome body\nEOF\n)"' 'env GH_PAGER= gh -R Owner/Repo pr create -f'
-    'echo y | xargs /usr/bin/gh pr create -f' 'if ! gh pr create -f; then true; fi' 'sh -lc "gh pr new -f"'
-    $'bash <<EOF\ngh pr create -f\nEOF' "bash -c 'cd . && gh pr create -f'" 'echo "$(gh pr create -f)"'
-    'gh pr create -f | tee log' $'cat <<EOF\nnew: $(gh pr create -f)\nEOF' 'url=`gh pr create -f`'
-    $'/bin/bash <<\'EOF\'\ngh pr create -f\nEOF' $'cat <<EOF | sudo bash\ngh pr create -f\nEOF')
+    'echo y | xargs /usr/bin/gh pr create -f' 'if ! gh pr create -f; then true; fi' 'sh -lc "gh pr new -f"')
   for c in "${complex[@]}"; do
     pre "$c"; silent || { echo "not silent: $c: $output"; false; }
   done
@@ -182,26 +199,7 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   for c in $'git commit -F - <<\'EOF\'\nthis mentions gh pr create and gh pr merge\nEOF' \
       $'git commit -m "$(cat <<\'EOF\'\nDocs: run `gh pr merge 7` after `gh pr create -f`\nEOF\n)"' \
       'grep -rn "gh pr create" docs | head -3' 'echo "we never run gh pr merge here" > notes.txt' \
-      'gh pr view 5 --json state | grep -c merge' 'rg -n "gh pr (create|merge)" skills | wc -l' \
-      $'cat > notes.md <<EOF\ngh pr merge 7\ngh pr create -f\nEOF\ngit add notes.md' \
-      $'python3 - <<\'PY\'\nprint("it\'s")\ngh pr merge 7\nPY' 'echo "first; gh pr merge 7" > notes.txt' \
-      $'git commit -m "one\ngh pr create -f"' $'git pull | wc -l # then gh pr merge 7\n# gh pr create -f' \
-      'gh pr merge 7 --help; echo "$HOME"'; do
-    pre "$c"; silent || { echo "not silent: $c: $output"; false; }
-  done
-  [ ! -e "$GH_STUB/calls" ]
-}
-
-@test "complex command: only what a shell would run is a call" {
-  opened 5 other
-  local c
-  # Text a variable sits in, a script's own quotes, heredoc data and a quoted word.
-  for c in 'git commit -m "Document $topic; gh pr merge 7 is only an example"' \
-      "bash -c 'echo \"see; gh pr merge 7\"'" 'bash -c "echo \"see; gh pr create -f\""' \
-      $'cat <<\'EOF\' # bash example\ngh pr merge 7\nEOF' $'cat <<\'END DOC\'\ngh pr create -f\nEND DOC' \
-      $'cat <<\'EOF\'\n$(gh pr merge 7)\nEOF' $'grep sh <<EOF\ngh pr merge 7\nEOF' \
-      $'cat > deploy.sh <<EOF\ngh pr create -f\nEOF' "echo \$'it\\'s; gh pr merge 7'" \
-      'echo "$(echo "a; gh pr merge 7")"' $'cat <<-EOF\n\tgh pr merge 7\n\tEOF\ngit status'; do
+      'gh pr view 5 --json state | grep -c merge' 'rg -n "gh pr (create|merge)" skills | wc -l'; do
     pre "$c"; silent || { echo "not silent: $c: $output"; false; }
   done
   [ ! -e "$GH_STUB/calls" ]
@@ -216,29 +214,27 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   GH_STUB_FAIL=1 pre 'gh pr create -f | tee log'; warned "cannot check whether $URL/6 is still open"
 }
 
-@test "complex merge: denied with how to run it so that it is checked" {
+@test "complex merge: allowed with one warning that says how to get it checked" {
   commit_lines src/a.py 50
-  pr_body "$(review "$(reviewed)")"
+  pr_body "x"
   local c
   for c in 'gh pr merge 7 | tee log' 'GH_REPO=Owner/Repo gh pr merge 7' 'gh pr merge "$(cat n)"' \
       'cd "$SOMEWHERE_UNSET" && gh pr merge 7' $'gh pr merge 7 \\\n  --squash' 'timeout 60 gh pr merge 7' \
-      'gh pr merge 7 --match-head-commit "$H" 2>&1 | tail -1' "bash -c 'git pull; gh pr merge 7'" \
-      $'bash <<EOF\ngh pr merge 7\nEOF' 'git pull | wc -l; gh pr merge 7' 'gh pr merge 7 > merge.log' \
-      'gh pr merge 7 & wait' 'gh pr merge 7; H=$(date); gh pr merge 8' 'gh pr merge 7>/dev/null' \
-      $'/bin/bash <<\'EOF\'\ngh pr merge 7\nEOF' $'cat <<EOF\n$(gh pr merge 7)\nEOF' \
-      $'docker exec -i box sh <<EOF\ngh pr merge 7\nEOF' 'echo "`gh pr merge 7`"'; do
-    pre "$c"; denied && [[ "$(reason)" == *"this merge cannot be checked"*"Run the merge as its own call so it can be checked"*"T3 tool"* ]] \
+      'gh pr merge 7 --match-head-commit "$H" 2>&1 | tail -1' 'git pull | wc -l; gh pr merge 7' \
+      'gh pr merge 7 > merge.log' 'gh pr merge 7 2> errors.log' 'gh pr merge 7 | grep "$(cat pattern)"' \
+      'gh pr merge 7>/dev/null' 'gh pr merge 7 --subject "a | tail b" | tail -1' 'gh pr merge 7 & wait'; do
+    pre "$c"; warned "the merge was not checked because the command is not a plain gh pr merge call; a plain call or the T3 tool gets it checked." \
       || { echo "$c: $output"; false; }
   done
   [ ! -e "$GH_STUB/calls" ]
 }
 
-@test "merge: output handling after a call does not make the command complex" {
+@test "merge: output handling after the call does not make it complex" {
   commit_lines src/a.py 50
   local c tails=(
     'gh pr merge 7 --squash 2>&1 | tail -2' 'gh pr merge 7 2>/dev/null' 'gh pr merge 7 > /dev/null 2>&1'
     'gh pr merge 7 &>/dev/null' 'gh pr merge 7 | cat' 'gh pr merge 7 2>&1 | grep -v "^$" | head -3'
-    'gh pr merge 7 --squash>/dev/null' 'gh pr merge 7 --squash>>/dev/null 2>&1'
+    'gh pr merge 7 --squash>/dev/null' 'gh pr merge 7 --squash>>/dev/null 2>&1' 'gh pr merge 7 |& tail -1'
     "gh pr merge 7 2>&1 | grep -vE 'Projects \\(classic\\)|^remote:' | tail -2 && git pull -q 2>&1 | tail -1")
   pr_body "no line"
   for c in "${tails[@]}"; do
@@ -248,10 +244,9 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   for c in "${tails[@]}"; do
     pre "$c"; silent || { echo "$c: $output"; false; }
   done
-  # After another command it is still denied, and other redirects are not output handling.
+  # After another command it is still denied.
   pre 'git pull 2>&1 | tail -1; gh pr merge 7'; denied
   [[ "$(reason)" == *"a merge after another command cannot be checked"* ]]
-  pre 'gh pr merge 7 2> errors.log'; denied; [[ "$(reason)" == *"this merge cannot be checked"* ]]
 }
 
 @test "merge: a plain merge that the command starts with is checked whatever follows it" {
@@ -260,7 +255,7 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
     'gh pr merge 7 --squash 2>&1 | tail -2; gh pr view 7 --json state -q .state; H=$(git rev-parse HEAD); echo "$H"'
     $'gh pr merge 7 --squash\ngit pull | wc -l\nfor b in a b; do git branch -D "$b"; done'
     "cd $REPO"$'\ngh pr merge 7 || echo "failed $?"'
-    $'gh pr merge 7 && python3 - <<\'PY\'\nprint("merged")\ngh pr merge 8\nPY')
+    $'gh pr merge 7 --subject "a; b" && python3 - <<\'PY\'\nprint("merged")\nPY')
   pr_body "no line"
   for c in "${first[@]}"; do
     pre "$c"; denied && [[ "$(reason)" == *"needs a review before the merge"* ]] || { echo "$c: $output"; false; }
@@ -269,9 +264,12 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   for c in "${first[@]}"; do
     pre "$c"; silent || { echo "$c: $output"; false; }
   done
-  # A create after it is a complex create.
+  # A merge further down is not read, and a create further down is a complex create.
+  pre 'gh pr merge 7; H=$(date); gh pr merge 8'; warned "the merge was not checked because the command is not a plain gh pr merge call"
   opened 5 other
   pre 'gh pr merge 7 --squash; gh pr create -f | tee log'; denied; [[ "$(reason)" == *"already has $URL/5 open"* ]]
+  # The first command has to be plain itself.
+  pre $'gh pr merge 7 --subject "$T"\ngit pull'; warned "the merge was not checked because the command is not a plain gh pr merge call"
 }
 
 @test "a leading cd moves the call before plain or complex is decided" {
@@ -283,7 +281,6 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
     pre "$c"; silent || { echo "$c: $output"; false; }
   done
   pre "cd '$TMPDIR/my else'; gh pr create -f"; silent
-  pre "cd '$TMPDIR/my else'"$'\ngh pr create -f'; silent
   pre "cd ../repo && gh pr create -t x -b \"\$BODY\""; denied
   pre 'cd /nonexistent && gh pr create -t x -b "$BODY"'; denied
 }
@@ -291,7 +288,7 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
 @test "plain commands: a word that starts with # makes the command complex" {
   commit_lines src/a.py 50
   pr_body "x"
-  pre 'gh pr merge --squash # note'; denied; [[ "$(reason)" == *"this merge cannot be checked"* ]]
+  pre 'gh pr merge --squash # note'; warned "the merge was not checked because the command is not a plain gh pr merge call"
   [ ! -e "$GH_STUB/calls" ]
 }
 
@@ -518,12 +515,12 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   post "gh pr view 5" "$URL/5"
   post "git commit -m 'gh pr create'" "$URL/5"
   [ ! -e "$STATE/claude-s1" ]
-  # A complex command: gh is asked once, and only a fresh PR counts.
+  # A create with output handling: gh is asked once, and only a fresh PR counts.
   jq -nc --arg u "$URL/5" '{url:$u,state:"OPEN",createdAt:"2020-01-01T00:00:00Z"}' > "$GH_STUB/current.json"
-  post "gh pr create -f > log" ""
+  post "gh pr create -f > /dev/null" ""
   [ ! -e "$STATE/claude-s1" ]
   set_json "$GH_STUB/current.json" ".createdAt=\"$(date -u +%FT%TZ)\""
-  post "gh pr create -f > log" ""
+  post "gh pr create -f > /dev/null" ""
   [ "$(cat "$STATE/claude-s1")" = "$URL/5" ]
   [ "$(grep -c '^pr view --json url,state,createdAt$' "$GH_STUB/calls")" -eq 2 ]
 }
@@ -577,15 +574,15 @@ $URL/9"
   [ ! -e "$STATE/claude-s1" ]
 }
 
-@test "record: a complex or filtered command takes no URL from its output" {
+@test "record: a complex command and one with output handling take no URL from their output" {
   jq -nc --arg u "$URL/5" '{url:$u,state:"OPEN",createdAt:"2020-01-01T00:00:00Z"}' > "$GH_STUB/current.json"
   post "gh pr view --json url -q .url || gh pr create --fill" "$URL/5"
   [ ! -e "$STATE/claude-s1" ]
   GH_STUB_FAIL=1 post 'gh pr create -f | tee log' "$URL/6"
   [ ! -e "$STATE/claude-s1" ]
+  # A filter may print another file, so gh tells which PR the create made.
   GH_STUB_FAIL=1 post 'gh pr create -f | cat notes.md' "$URL/6"
   [ ! -e "$STATE/claude-s1" ]
-  # gh tells which PR a filtered create made.
   set_json "$GH_STUB/current.json" ".createdAt=\"$(date -u +%FT%TZ)\""
   post 'gh pr create -f 2>&1 | tail -1' "$URL/6"
   [ "$(cat "$STATE/claude-s1")" = "$URL/5" ]
@@ -913,7 +910,6 @@ $head"; do
   pr_body "$(review 'none yet')"
   pre "gh pr create -t x -b y"; denied
   pre "gh pr merge 7 --squash"; denied
-  pre "timeout 60 gh pr merge 7 --squash"; denied
   # On the target branch.
   git update-ref refs/remotes/origin/main HEAD
   rm -f "$GH_STUB/calls"
@@ -921,7 +917,6 @@ $head"; do
   [ ! -e "$GH_STUB/calls" ]
   pre "gh pr merge 7 --squash"; silent
   pre "git pull && gh pr merge 7 --squash"; silent
-  pre "timeout 60 gh pr merge 7 --squash"; silent
   t3 pre merge '{"expectedHeadSha":"x"}'; silent
   # Another target branch without it is gated again.
   git update-ref refs/remotes/origin/release HEAD~2

@@ -87,12 +87,9 @@ command does not count: `2>&1`, a stream sent to `/dev/null`, and a pipe
 into `tail`, `head`, `cat` or `grep`. A merge is checked only as the first
 command: after another command, or as a T3 merge without `number`, it is
 denied. A plain merge that the command starts with is checked whatever
-follows it. It does not try to understand any other command: such a merge is
-denied with how to run it so that it is checked, and such a create is denied
-only while the session already has an open PR in the repo. So run
-`gh pr merge <number>` with its arguments written out as the first command
-of its own call. Quoted text, comments and heredoc data are not a call. It
-never sees the
+follows it. It does not try to understand any other command:
+such a merge is allowed with one warning line, and such a create is denied
+only while the session already has an open PR in the repo. It never sees the
 GitHub API, the website or a script file. When gh fails, the head is not checked out in a
 worktree of the repo, a worktree holds commits that are not pushed, there is
 no local merge base with `origin/<base>`, or the PR is in another repository
