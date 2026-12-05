@@ -17,26 +17,21 @@ setup() {
 # may have handed to an unrelated process by now.
 teardown() {
   local p
-  # An unreaped child keeps its PID, so the jobs table names no stranger.
-  for p in $(jobs -p); do
+  # Fixtures that are not children of this shell are ended by the helper
+  # itself, through a process handle, under the session ID they carry.
+  for p in "${STRAYS[@]}"; do
+    env "${p#* }" "$STOP" --kill "${p%% *}" >/dev/null 2>&1 || true
+  done
+  # A job that bash still lists as running is alive or not yet collected.
+  # Either way its PID is still its own.
+  for p in $(jobs -pr); do
     kill -KILL "$p" 2>/dev/null || true
     wait "$p" 2>/dev/null || true
   done
-  # Fixtures that are not children of this shell carry their start time.
-  for p in "${STRAYS[@]}"; do
-    if [[ "$(start_time "${p%%:*}")" == "${p#*:}" ]]; then kill -KILL "${p%%:*}" 2>/dev/null || true; fi
-  done
 }
 
-start_time() {
-  local stat
-  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
-  # shellcheck disable=SC2086
-  set -- ${stat##*) }
-  echo "${20}"
-}
-
-stray() { STRAYS+=("$1:$(start_time "$1")"); }
+# stray PID [NAME=value]: the session ID defaults to session a.
+stray() { STRAYS+=("$1 ${2:-$MINE}"); }
 
 running() {
   local state
@@ -202,11 +197,71 @@ time.sleep(300)
 EOF
   pid=$(cat "$out")
   await_comm "$pid" sleep
-  stray "$pid"
   run env "$MINE" "$STOP" "$pid"
   [ "$status" -eq 1 ]
   [[ "$output" == *"another terminal"* ]]
   running "$pid"
+  # Its parent holds the terminal, so stopping the parent would end it too.
+  run env "$MINE" "$STOP" "$LAST"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"it runs $pid (sleep), which this session may not stop"* ]]
+  running "$pid"
+}
+
+@test "stops a process whose children are all this session's" {
+  local out="$BATS_TEST_TMPDIR/child" child
+  python_fixture "$out" "$MINE" <<'EOF'
+import subprocess, sys, time
+child = subprocess.Popen(["sleep", "300"])
+open(sys.argv[1], "w").write("%d\n" % child.pid)
+time.sleep(300)
+EOF
+  child=$(cat "$out")
+  await_comm "$child" sleep
+  stray "$child"
+  run env "$MINE" "$STOP" "$LAST"
+  [ "$status" -eq 0 ]
+  wait "$LAST" || [ "$?" -eq 143 ]
+}
+
+@test "refuses a process that runs a child from another session" {
+  local out="$BATS_TEST_TMPDIR/child" child
+  python_fixture "$out" "$MINE" <<'EOF'
+import os, subprocess, sys, time
+child = subprocess.Popen(["sleep", "300"], env={"PATH": os.environ["PATH"], "CLAUDE_CODE_SESSION_ID": "session-b"})
+open(sys.argv[1], "w").write("%d\n" % child.pid)
+time.sleep(300)
+EOF
+  child=$(cat "$out")
+  await_comm "$child" sleep
+  stray "$child" CLAUDE_CODE_SESSION_ID=session-b
+  run env "$MINE" "$STOP" "$LAST"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"it runs $child (sleep), which this session may not stop"* ]]
+  running "$LAST"
+  running "$child"
+}
+
+@test "refuses a tmux server it started, with and without the managed config" {
+  # The server has no terminal and carries the ID it was started with. Its
+  # panes give it away: they sit on other terminals, and with the managed
+  # config they carry no ID.
+  command -v tmux >/dev/null || skip "tmux is not installed"
+  local conf="$BATS_TEST_TMPDIR/scrub.conf" name file server alive
+  grep '^set-environment -gu ' "$BLUEPRINT_ROOT/configs/tmux/tmux.conf" > "$conf"
+  for name in plain scrub; do
+    file=/dev/null
+    [[ "$name" == plain ]] || file=$conf
+    env -u TMUX TMUX_TMPDIR="$BATS_TEST_TMPDIR" "$MINE" tmux -L "$name" -f "$file" new-session -d 'sleep 60' 3>&-
+    server=$(env -u TMUX TMUX_TMPDIR="$BATS_TEST_TMPDIR" tmux -L "$name" display-message -p '#{pid}')
+    run env "$MINE" "$STOP" --kill "$server"
+    alive=0
+    env -u TMUX TMUX_TMPDIR="$BATS_TEST_TMPDIR" tmux -L "$name" has-session 2>/dev/null || alive=$?
+    env -u TMUX TMUX_TMPDIR="$BATS_TEST_TMPDIR" tmux -L "$name" kill-server 2>/dev/null || true
+    [ "$status" -eq 1 ] || { echo "$name: $output"; return 1; }
+    [[ "$output" == *"which this session may not stop"* ]]
+    [ "$alive" -eq 0 ]
+  done
 }
 
 @test "malformed targets are usage errors and signal nothing" {
@@ -277,6 +332,42 @@ EOF
   [[ "$output" == *"this session did not start it"* ]]
   running "$LAST"
   running "$child"
+}
+
+@test "--port sees a holder whose main thread has exited" {
+  # Such a process shows no descriptors under its PID. Missing it would leave
+  # only the child from session a in view, and the port would look stoppable.
+  local out="$BATS_TEST_TMPDIR/shared" port child i
+  python_fixture "$out" CLAUDE_CODE_SESSION_ID=session-b <<'EOF'
+import ctypes, os, socket, subprocess, sys, threading, time
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen()
+os.set_inheritable(s.fileno(), True)
+child = subprocess.Popen(["sleep", "300"], close_fds=False,
+                         env={"PATH": os.environ["PATH"], "CLAUDE_CODE_SESSION_ID": "session-a"})
+def worker():
+    while True:
+        time.sleep(1)
+threading.Thread(target=worker).start()
+open(sys.argv[1], "w").write("%d %d\n" % (s.getsockname()[1], child.pid))
+ctypes.CDLL(None).pthread_exit(None)
+EOF
+  read -r port child < "$out"
+  await_comm "$child" sleep
+  stray "$child"
+  for i in $(seq 50); do
+    [[ "$(ps -o stat= -p "$LAST")" == Z* ]] && break
+    sleep 0.1
+  done
+  [[ "$(ps -o stat= -p "$LAST")" == Z* ]]
+  [ "$(ls "/proc/$LAST/task" | wc -l)" -ge 2 ]
+
+  run env "$MINE" "$STOP" --port "$port"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"this session did not start it"* ]]
+  running "$child"
+  [ "$(ls "/proc/$LAST/task" | wc -l)" -ge 2 ]
 }
 
 @test "a process that ignores SIGTERM is reported, and --kill ends it" {
