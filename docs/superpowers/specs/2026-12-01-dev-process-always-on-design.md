@@ -372,9 +372,12 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    newline, shell keyword or word that starts with `#`. Output handling
    after a command does not count (owner decision, 2026-12-05): `2>&1`, a
    stream sent to `/dev/null`, and a pipe into `tail`, `head`, `cat` or
-   `grep`. Digits right before a `>` are a file descriptor: `1` and `2` go
-   with the redirect, any other number leaves the command complex. A create
-   with output handling is recorded by asking gh, not from its output. A plain
+   `grep`. Each counts only as a word of its own in its usual spelling, and
+   a filter only with plain words after it. A redirect attached to an
+   argument, another file descriptor than `1` or `2`, a quoted target or a
+   comment after a filter leaves the command complex, as before. A create
+   with output handling is recorded by asking gh, not from its output. A
+   quoted `;` or `&&` is an argument, not the end of a command. A plain
    command is split with Python's `shlex`, and the body of a `Separate PR:`
    line comes only from `--body` or from a regular file named by
    `--body-file`, which is read only for a create while the session has an
@@ -386,9 +389,10 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    the PR from the thread's branch. A plain merge that the command starts
    with is checked whatever follows it after `&&`, `||`, `;` or a line
    break: what follows cannot change that call, and is only scanned for
-   further calls. Until 2026-12-05 output handling and anything after the
-   merge made the whole command complex: two of fourteen merges in three
-   days drew the warning for it, and both went through unchecked.
+   further calls. Until 2026-12-05 output handling, and a later command
+   that was not plain itself, made the whole command complex: two of
+   fourteen merges in three days drew the warning for it, and both went
+   through unchecked.
    A shell call's repo is `-R`, a PR URL,
    `GH_REPO` or the local repo, in that order; a create's base is `--base`
    or the default branch. Any other command that calls `gh pr create` or

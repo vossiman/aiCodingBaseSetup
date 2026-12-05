@@ -83,11 +83,12 @@ It reads only the T3 Code tools and plain `gh pr create` and `gh pr merge`
 calls: an optional leading `cd <dir> &&` that moves the call, then commands
 joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`,
 newline, shell keyword or word that starts with `#`. Output handling after a
-command does not count: `2>&1`, a stream sent to `/dev/null`, and a pipe
-into `tail`, `head`, `cat` or `grep`. A merge is checked only as the first
-command: after another command, or as a T3 merge without `number`, it is
-denied. A plain merge that the command starts with is checked whatever
-follows it. It does not try to understand any other command:
+command does not count, each as a word of its own: `2>&1`, a stream sent to
+`/dev/null`, and a pipe into `tail`, `head`, `cat` or `grep`. A merge is
+checked only as the first command: after another command, or as a T3 merge
+without `number`, it is denied. A plain merge that the command starts with
+is checked whatever follows it after `&&`, `||`, `;` or a line break. It
+does not try to understand any other command:
 such a merge is allowed with one warning line, and such a create is denied
 only while the session already has an open PR in the repo. It never sees the
 GitHub API, the website or a script file. When gh fails, the head is not checked out in a

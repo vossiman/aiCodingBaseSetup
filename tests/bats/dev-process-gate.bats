@@ -229,12 +229,42 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   [ ! -e "$GH_STUB/calls" ]
 }
 
+@test "complex merge: output handling counts only as a word of its own in its usual spelling" {
+  commit_lines src/a.py 50
+  pr_body "x"
+  local c
+  # In the first one the shell passes 2 as the PR, and in the last one the rest is a comment.
+  for c in 'gh pr merge 2&>/dev/null' 'gh pr merge 7 --squash>/dev/null' 'gh pr merge 7 3>/dev/null' \
+      'gh pr merge 7 | tail 3>/dev/null' 'gh pr merge 7 | tail>/dev/null' 'gh pr merge 7 2>"/dev/null"' \
+      'gh pr merge 7 | tail -1 > merge.log' 'gh pr merge 7 | tail -n "$N"' 'gh pr merge 7 | tail -1 | tee log' \
+      'gh pr merge 7 | tail -1 # keep logs; gh pr merge 8 is not needed'; do
+    pre "$c"; warned "the merge was not checked because the command is not a plain gh pr merge call" \
+      || { echo "$c: $output"; false; }
+  done
+  [ ! -e "$GH_STUB/calls" ]
+}
+
+@test "plain commands: a quoted ; or && is an argument, not the end of a command" {
+  commit_lines src/a.py 50
+  pr_body "$(review "$(reviewed)")"
+  local c
+  for c in 'gh pr merge --subject ";" 7' 'gh pr merge --subject "a && b" 7 2>&1 | tail -1' 'gh pr merge -t \; 7' \
+      "gh pr merge --subject '&' 7; git pull"; do
+    rm -f "$GH_STUB/calls"
+    pre "$c"; silent || { echo "$c: $output"; false; }
+    grep -q '^pr view 7 --json' "$GH_STUB/calls" || { echo "PR 7 was not looked up: $c"; cat "$GH_STUB/calls"; false; }
+  done
+  # An operator that is no && or ; still makes the command complex.
+  pre 'git pull ;; gh pr merge 7'; warned "the merge was not checked because the command is not a plain gh pr merge call"
+}
+
 @test "merge: output handling after the call does not make it complex" {
   commit_lines src/a.py 50
   local c tails=(
     'gh pr merge 7 --squash 2>&1 | tail -2' 'gh pr merge 7 2>/dev/null' 'gh pr merge 7 > /dev/null 2>&1'
     'gh pr merge 7 &>/dev/null' 'gh pr merge 7 | cat' 'gh pr merge 7 2>&1 | grep -v "^$" | head -3'
-    'gh pr merge 7 --squash>/dev/null' 'gh pr merge 7 --squash>>/dev/null 2>&1' 'gh pr merge 7 |& tail -1'
+    'gh pr merge 7 --squash >>/dev/null 2>&1' 'gh pr merge 7 |& tail -1' 'gh pr merge 7 2>&1|tail -n 3'
+    'gh pr merge 7 | tail -1 2>/dev/null' "gh pr merge 7 | grep -v 'a # b' | cat"
     "gh pr merge 7 2>&1 | grep -vE 'Projects \\(classic\\)|^remote:' | tail -2 && git pull -q 2>&1 | tail -1")
   pr_body "no line"
   for c in "${tails[@]}"; do

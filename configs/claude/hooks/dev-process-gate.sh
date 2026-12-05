@@ -27,7 +27,8 @@
 # joined by && or ; with no $, backtick, |, <, >, ( ), { }, newline,
 # shell keyword or word that starts with #. Output handling after a command
 # does not count: 2>&1, a stream sent to /dev/null, and a pipe into tail,
-# head, cat or grep. A merge is checked only as the first command; after
+# head, cat or grep, each as a word of its own in its usual spelling. A
+# merge is checked only as the first command; after
 # another command, or as a T3 merge without number, it is denied. A plain
 # merge that a command starts with is checked whatever follows it after &&,
 # ||, ; or a line break. Anything else that calls gh pr create or merge where
@@ -247,10 +248,14 @@ CALL_AT = re.compile(
     r"(?:[\w./~-]*/)?gh[ \t]+" + FLAG_WORDS + r"pr[ \t]+" + FLAG_WORDS + r"(create|new|merge)(?![\w-])")
 
 # Output handling, which changes nothing about a call: a stream sent to the
-# other one or to /dev/null, and a pipe into a filter that only reads.
-NULL = r"&?>>?[ \t]*/dev/null(?![^\s;&|])"
-TAIL = re.compile(r"(?P<both>2>&1(?![^\s;&|]))|(?P<null>%s)|(?P<pipe>(?<!\|)\|&?[ \t]*(?:tail|head|cat|grep)"
-                  r"(?![^\s;&|])(?:2>&1|\d?%s|[^$`;&|<>(){}\n\r])*)" % (NULL, NULL))
+# other one or to /dev/null, and a pipe into a filter that only reads. Each
+# counts only as a word of its own in its usual spelling, and a filter only
+# with plain words after it. Any other spelling leaves the command as it is,
+# and so complex.
+REDIRECT = r"(?:2>&1|(?:[12]|&)?>>?[ \t]*/dev/null)(?![^\s;&|])"
+ARGUMENT = r"[^\s$`;&|<>(){}#][^\s$`;&|<>(){}]*(?![^\s;&|])"
+TAIL = re.compile(r"(?<=[ \t])%s|(?<!\|)\|&?[ \t]*(?:tail|head|cat|grep)(?![^\s;&|])(?:[ \t]+(?:%s|%s))*"
+                  % (REDIRECT, REDIRECT, ARGUMENT))
 SEPARATOR = re.compile(r"&&|\|\||;|\n")
 QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)
 
@@ -267,17 +272,9 @@ def unquoted(text):
     return QUOTED.sub(blank, text)
 
 def without_tails(text):
-    """The text without its output handling. A word of digits right before a
-    > is a file descriptor: 1 and 2 go with the redirect, another one stays."""
     syntax = unquoted(text)
     for found in reversed(list(TAIL.finditer(syntax))):
-        start, end = found.span()
-        word = re.search(r"[^\s;&|<>()]*$", syntax[max(0, start - 64):start]).group()
-        if found.lastgroup == "null" and word in ("1", "2"):
-            start -= 1
-        elif word and (found.lastgroup == "both" or (found.lastgroup == "null" and word.isdigit())):
-            continue
-        text = text[:start] + text[end:]
+        text = text[:found.start()] + text[found.end():]
     return text
 
 def flags_of(sub, args):
@@ -337,23 +334,20 @@ def plain_calls(text, cwd):
     whole, text = text, without_tails(text)
     if NOT_PLAIN.search(text):
         return None
-    try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&")
-        lexer.whitespace_split, lexer.commenters = True, ""
-        tokens = list(lexer)
-    except ValueError:
-        return None
-    if any(t.startswith("#") for t in tokens):
-        return None
-    commands, words = [], []
-    for token in tokens + [";"]:
-        if token in ("&&", ";"):
-            commands.append(words)
-            words = []
-        elif token and set(token) <= set(";&"):
+    # Split where the shell does: a quoted ; or && is an argument.
+    commands, start = [], 0
+    for found in [*re.finditer(r"[;&]+", unquoted(text)), None]:
+        if found and found.group() not in ("&&", ";"):
             return None
-        else:
-            words.append(token)
+        try:
+            lexer = shlex.shlex(text[start:found.start() if found else len(text)], posix=True)
+            lexer.whitespace_split, lexer.commenters = True, ""
+            commands.append(list(lexer))
+        except ValueError:
+            return None
+        start = found.end() if found else start
+    if any(word.startswith("#") for words in commands for word in words):
+        return None
     calls = []
     for at, words in enumerate(filter(None, commands)):
         name = os.path.basename(words[0])
