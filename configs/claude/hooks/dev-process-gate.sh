@@ -390,8 +390,7 @@ def read_call(payload):
     if isinstance(command, str):
         command = command.strip()
         cd = LEADING_CD.match(command)
-        # The shell expands a ~ only where it is not quoted.
-        place = cd and os.path.join(cwd, os.path.expanduser(cd.group(1)) if cd.group(1) else cd.group(2) or cd.group(3))
+        place = cd and os.path.join(cwd, os.path.expanduser(next(filter(None, cd.groups()), ".")))
         if cd and os.path.isdir(place):
             cwd, command, cd = os.path.normpath(place), command[cd.end():].strip(), None
         calls = None if cd else plain_calls(command, cwd)

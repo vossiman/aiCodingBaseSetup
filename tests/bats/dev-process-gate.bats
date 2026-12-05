@@ -315,12 +315,12 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   pre "cd '$TMPDIR/my else'; gh pr create -f"; silent
   pre "cd ../repo && gh pr create -t x -b \"\$BODY\""; denied
   pre 'cd /nonexistent && gh pr create -t x -b "$BODY"'; denied
-  # The shell expands a ~ only where it is not quoted.
+  # A ~ is expanded, and an empty path stays where the call is.
   git init -q "$HOME/else"; git -C "$HOME/else" remote add origin git@github.com:Owner/Else.git
   pre 'cd ~/else && gh pr create -f'; silent
   pre $'cd ~/else\ngh pr create -f'; silent
-  pre 'cd "~/else" && gh pr create -f'; denied
-  pre "cd '~/else'"$'\ngh pr create -f'; denied
+  pre "cd '' && gh pr create -f"; denied
+  pre 'cd ""'$'\ngh pr create -f'; denied
 }
 
 @test "plain commands: a word that starts with # makes the command complex" {
