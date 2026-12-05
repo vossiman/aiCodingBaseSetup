@@ -237,7 +237,9 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   for c in 'gh pr merge 2&>/dev/null' 'gh pr merge 7 --squash>/dev/null' 'gh pr merge 7 3>/dev/null' \
       'gh pr merge 7 | tail 3>/dev/null' 'gh pr merge 7 | tail>/dev/null' 'gh pr merge 7 2>"/dev/null"' \
       'gh pr merge 7 | tail -1 > merge.log' 'gh pr merge 7 | tail -n "$N"' 'gh pr merge 7 | tail -1 | tee log' \
-      'gh pr merge 7 | tail -1 # keep logs; gh pr merge 8 is not needed'; do
+      'gh pr merge 7 | tail -1 # keep logs; gh pr merge 8 is not needed' \
+      $'gh pr merge 7 | tail -1 \\\n# See the next PR; gh pr merge 8 is not needed' \
+      $'gh pr merge 7 | tail \\\n  -1' $'gh pr merge 7 2>&1 \\\n  | tail -1'; do
     pre "$c"; warned "the merge was not checked because the command is not a plain gh pr merge call" \
       || { echo "$c: $output"; false; }
   done
@@ -313,6 +315,12 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   pre "cd '$TMPDIR/my else'; gh pr create -f"; silent
   pre "cd ../repo && gh pr create -t x -b \"\$BODY\""; denied
   pre 'cd /nonexistent && gh pr create -t x -b "$BODY"'; denied
+  # The shell expands a ~ only where it is not quoted.
+  git init -q "$HOME/else"; git -C "$HOME/else" remote add origin git@github.com:Owner/Else.git
+  pre 'cd ~/else && gh pr create -f'; silent
+  pre $'cd ~/else\ngh pr create -f'; silent
+  pre 'cd "~/else" && gh pr create -f'; denied
+  pre "cd '~/else'"$'\ngh pr create -f'; denied
 }
 
 @test "plain commands: a word that starts with # makes the command complex" {

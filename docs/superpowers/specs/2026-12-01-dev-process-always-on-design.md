@@ -367,7 +367,8 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    It reads only the T3 Code tools and plain shell commands. A leading
    `cd <dir> &&` with one word or one quoted path moves the call to that
    directory first, when it exists; `;` or a line break after the `cd` does
-   the same. The rest is plain when it is commands
+   the same. A `~` is expanded only in an unquoted path, as the shell does.
+   The rest is plain when it is commands
    joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`,
    newline, shell keyword or word that starts with `#`. Output handling
    after a command does not count (owner decision, 2026-12-05): `2>&1`, a
@@ -386,10 +387,11 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    the checkout. For the same reason a create after another command is
    never taken for a retry of the session's open PR. A T3 merge without
    `number` is denied too, since T3 picks
-   the PR from the thread's branch. A plain merge that the command starts
-   with is checked whatever follows it after `&&`, `||`, `;` or a line
-   break: what follows cannot change that call, and is only scanned for
-   further calls. Until 2026-12-05 output handling, and a later command
+   the PR from the thread's branch. When the whole command is not plain, a
+   plain merge that it starts with is still checked: what follows it after
+   `&&`, `||`, `;` or a line break cannot change that call, and is only
+   scanned for further calls. A backslash before a line break joins two
+   lines and leaves a command complex. Until 2026-12-05 output handling, and a later command
    that was not plain itself, made the whole command complex: two of
    fourteen merges in three days drew the warning for it, and both went
    through unchecked.

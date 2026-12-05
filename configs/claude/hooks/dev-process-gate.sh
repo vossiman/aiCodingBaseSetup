@@ -29,9 +29,10 @@
 # does not count: 2>&1, a stream sent to /dev/null, and a pipe into tail,
 # head, cat or grep, each as a word of its own in its usual spelling. A
 # merge is checked only as the first command; after
-# another command, or as a T3 merge without number, it is denied. A plain
-# merge that a command starts with is checked whatever follows it after &&,
-# ||, ; or a line break. Anything else that calls gh pr create or merge where
+# another command, or as a T3 merge without number, it is denied. When the
+# whole command is not plain, a plain merge that it starts with is still
+# checked: what follows it after &&, ||, ; or a line break is only scanned
+# for further calls. Anything else that calls gh pr create or merge where
 # a command can start is a complex command, and the hook does not try to
 # understand it:
 #   merge:  allowed, with one warning line that it was not checked.
@@ -253,18 +254,19 @@ CALL_AT = re.compile(
 # with plain words after it. Any other spelling leaves the command as it is,
 # and so complex.
 REDIRECT = r"(?:2>&1|(?:[12]|&)?>>?[ \t]*/dev/null)(?![^\s;&|])"
-ARGUMENT = r"[^\s$`;&|<>(){}#][^\s$`;&|<>(){}]*(?![^\s;&|])"
+ARGUMENT = r"[^\s$`;&|<>(){}#\\][^\s$`;&|<>(){}\\]*(?![^\s;&|])"
 TAIL = re.compile(r"(?<=[ \t])%s|(?<!\|)\|&?[ \t]*(?:tail|head|cat|grep)(?![^\s;&|])(?:[ \t]+(?:%s|%s))*"
                   % (REDIRECT, REDIRECT, ARGUMENT))
 SEPARATOR = re.compile(r"&&|\|\||;|\n")
-QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)
+QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\[^\n]""", re.S)
 
 def unquoted(text):
     """The text at the same length, with x for quoted text and escaped
     characters. Double quotes with a backtick or a $ that starts an expansion
-    may run a command and stay as they are. Right for a plain command only: a
-    $, a backtick, a < or a comment can shift where quotes pair, and each of
-    them makes a command complex anyway."""
+    may run a command and stay as they are, and so does a backslash before a
+    line break, which joins two lines: it leaves a command complex. Right for
+    a plain command only: a $, a backtick, a < or a comment can shift where
+    quotes pair, and each of them makes a command complex anyway."""
     def blank(found):
         word = found.group()
         live = word[0] == '"' and re.search(r"`|\$[\w({@*#?!$-]", word)
@@ -388,7 +390,8 @@ def read_call(payload):
     if isinstance(command, str):
         command = command.strip()
         cd = LEADING_CD.match(command)
-        place = cd and os.path.join(cwd, os.path.expanduser(next(filter(None, cd.groups()), ".")))
+        # The shell expands a ~ only where it is not quoted.
+        place = cd and os.path.join(cwd, os.path.expanduser(cd.group(1)) if cd.group(1) else cd.group(2) or cd.group(3))
         if cd and os.path.isdir(place):
             cwd, command, cd = os.path.normpath(place), command[cd.end():].strip(), None
         calls = None if cd else plain_calls(command, cwd)
