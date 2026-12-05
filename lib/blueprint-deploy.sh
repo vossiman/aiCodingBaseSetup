@@ -336,6 +336,7 @@ $HOME/.bashrc.d/aicoding-aliases.sh|owned|configs/bash/aliases.sh
 $HOME/.local/bin/git-credential-aicoding|owned|configs/git/git-credential-aicoding
 $HOME/.local/bin/memory-hint|owned|configs/memory/memory-hint
 $HOME/.local/bin/aicoding-worktree|raw|bin/aicoding-worktree
+$HOME/.local/bin/aicoding-stop|raw|bin/aicoding-stop
 $HOME/.local/bin/cloudflare-render|owned|configs/cloudflare/cloudflare-render
 $HOME/.local/bin/secrets-check|owned|configs/secrets/secrets-check
 $HOME/.codex/AGENTS.md|owned|configs/codex/AGENTS.md

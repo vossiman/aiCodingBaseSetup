@@ -231,6 +231,14 @@ _aicoding_runtime_write_wrapper() {
         'esac' \
         'export AGY_CLI_DISABLE_AUTO_UPDATE=true'
     fi
+    case "${current##*/}" in
+      opencode|cursor|antigravity|pi)
+        # These harnesses export no session ID of their own. One inherited
+        # from the shell that starts them would make aicoding-stop take
+        # their commands for that session's.
+        printf '%s\n' 'unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID'
+        ;;
+    esac
     # `command` keeps a failed open from ending the launcher, even in POSIX mode.
     printf '%s\n' \
       'release=$(readlink -f -- "$current") || exit 1' \

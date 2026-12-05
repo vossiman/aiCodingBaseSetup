@@ -7,6 +7,8 @@
 # the calling shell, `pkill -P 1` killed a devcontainer, and an unscoped
 # `pkill` killed a sibling session's tests. The hook blocks the command forms
 # below; the allowed list is the floor of normal work that must keep running.
+# The sanctioned way to end an own process is bin/aicoding-stop, which has its
+# own tests in aicoding-stop.bats.
 
 setup() {
   : "${BLUEPRINT_ROOT:?unset, run via tests/bats/run.sh}"
@@ -151,7 +153,16 @@ expect_allowed() {
   kill_denied
   [[ "$output" == *"agents never send signals to processes"* ]]
   [[ "$output" == *"docker stop <name>"* ]]
+  [[ "$output" == *"aicoding-stop --port <port>"* ]]
   [[ "$output" == *"ask the owner"* ]]
+}
+
+@test "aicoding-stop, which checks ownership itself, stays allowed" {
+  expect_allowed \
+    'aicoding-stop 1942' \
+    'aicoding-stop --kill 1942' \
+    'aicoding-stop --port 4174' \
+    "$HOME/.local/bin/aicoding-stop --wait 10 --port 4174"
 }
 
 @test "wrapper options that take no value do not hide the command" {
@@ -480,7 +491,11 @@ opencode_plugin() {
     "$BLUEPRINT_ROOT/lib/blueprint-deploy.sh"
 }
 
-@test "global instructions state the rule for Claude and Codex" {
-  grep -q '^## Processes: never kill them' "$BLUEPRINT_ROOT/configs/claude/CLAUDE.md"
-  grep -q '^## Processes: never kill them' "$BLUEPRINT_ROOT/configs/codex/AGENTS.md"
+@test "global instructions state the rule and name the helper on every harness" {
+  local f
+  for f in configs/claude/CLAUDE.md configs/codex/AGENTS.md configs/antigravity/AGENTS.md; do
+    grep -q '^## Processes: stop only your own' "$BLUEPRINT_ROOT/$f"
+    grep -qF 'aicoding-stop --port <port>' "$BLUEPRINT_ROOT/$f"
+    grep -qF 'Never `kill`, `pkill`, `killall`' "$BLUEPRINT_ROOT/$f"
+  done
 }

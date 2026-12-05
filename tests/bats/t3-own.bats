@@ -27,6 +27,20 @@ S() { printf '%s\n' "$T3_ENVS_ROOT/demo/aicoding"; }
   grep -q "0.0.42 serve $TMP/work" "$T3_STUB_LOG"
 }
 
+@test "start: the server does not inherit the launching agent's session IDs" {
+  # aicoding-stop reads these IDs as ownership. A server that kept them
+  # would pass them to every thread it hosts.
+  t3_fake_setup
+  CLAUDE_CODE_SESSION_ID=stale-claude CODEX_THREAD_ID=stale-codex "$B/t3-start"
+  sup=$(t3_owner pid)
+  srv=$(jq -r .pid "$T3_ENVS_ROOT/demo/userdata/server-runtime.json")
+  for p in "$sup" "$srv"; do
+    tr '\0' '\n' < "/proc/$p/environ" > "$TMP/env.$p"
+    grep -q '^T3_AICODING_OWNER=' "$TMP/env.$p"
+    if grep -qE '^(CLAUDE_CODE_SESSION_ID|CODEX_THREAD_ID)=' "$TMP/env.$p"; then false; fi
+  done
+}
+
 @test "start: --dir is remembered" {
   t3_fake_setup
   mkdir -p "$TMP/elsewhere"
