@@ -9,56 +9,90 @@ setup() {
   STOP="$BLUEPRINT_ROOT/bin/aicoding-stop"
   # The suite itself may run inside an agent session.
   unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID
-  PIDS=()
+  STRAYS=()
   MINE=CLAUDE_CODE_SESSION_ID=session-a
 }
 
+# Fixtures are cleaned up without trusting a bare number, which the system
+# may have handed to an unrelated process by now.
 teardown() {
   local p
-  for p in "${PIDS[@]}"; do
-    kill -KILL "$p" 2>/dev/null || continue
-    # Reaped here, quietly, so the shell prints no job notice at exit.
+  # An unreaped child keeps its PID, so the jobs table names no stranger.
+  for p in $(jobs -p); do
+    kill -KILL "$p" 2>/dev/null || true
     wait "$p" 2>/dev/null || true
   done
+  # Fixtures that are not children of this shell carry their start time.
+  for p in "${STRAYS[@]}"; do
+    if [[ "$(start_time "${p%%:*}")" == "${p#*:}" ]]; then kill -KILL "${p%%:*}" 2>/dev/null || true; fi
+  done
 }
+
+start_time() {
+  local stat
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  # shellcheck disable=SC2086
+  set -- ${stat##*) }
+  echo "${20}"
+}
+
+stray() { STRAYS+=("$1:$(start_time "$1")"); }
 
 running() {
   local state
   state=$(ps -o stat= -p "$1" 2>/dev/null) && [[ "$state" != Z* ]]
 }
 
-# spawn [NAME=value ...]: a sleeper whose start environment holds exactly
-# these session variables. Returns once the exec has happened, since until
-# then /proc still shows the test shell's environment.
-spawn() {
-  env "$@" sleep 300 >/dev/null 2>&1 3>&- &
-  LAST=$!
-  PIDS+=("$LAST")
+# Until the exec has happened, /proc still shows the test shell's environment.
+await_comm() {
   local i
   for i in $(seq 50); do
-    [[ "$(cat "/proc/$LAST/comm" 2>/dev/null)" == sleep ]] && return 0
+    [[ "$(cat "/proc/$1/comm" 2>/dev/null)" == "$2" ]] && return 0
     sleep 0.1
   done
   return 1
 }
 
+await_file() {
+  local i
+  for i in $(seq 50); do
+    [[ -s "$1" ]] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# spawn [NAME=value ...]: a sleeper whose start environment holds exactly
+# these session variables, left in LAST.
+spawn() {
+  env "$@" sleep 300 >/dev/null 2>&1 3>&- &
+  LAST=$!
+  await_comm "$LAST" sleep
+}
+
+# python_fixture FILE [NAME=value ...] <<script: runs the script with FILE as
+# its argument and returns once the script has written to FILE.
+python_fixture() {
+  local out=$1 script
+  shift
+  script=$(cat)
+  env "$@" python3 - "$out" >/dev/null 2>&1 3>&- <<<"$script" &
+  LAST=$!
+  await_file "$out"
+}
+
 # listen [NAME=value ...]: a TCP listener on a free port, left in PORT.
 listen() {
-  local out="$BATS_TEST_TMPDIR/port.$RANDOM" i
-  env "$@" python3 -c '
+  local out="$BATS_TEST_TMPDIR/port.$RANDOM"
+  python_fixture "$out" "$@" <<'EOF'
 import socket, sys, time
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
 s.listen()
-open(sys.argv[1], "w").write(str(s.getsockname()[1]))
-time.sleep(300)' "$out" >/dev/null 2>&1 3>&- &
-  LAST=$!
-  PIDS+=("$LAST")
-  for i in $(seq 50); do
-    if [[ -s "$out" ]]; then PORT=$(cat "$out"); return 0; fi
-    sleep 0.1
-  done
-  return 1
+open(sys.argv[1], "w").write("%d\n" % s.getsockname()[1])
+time.sleep(300)
+EOF
+  PORT=$(cat "$out")
 }
 
 @test "stops a process that carries this session's ID" {
@@ -67,15 +101,15 @@ time.sleep(300)' "$out" >/dev/null 2>&1 3>&- &
   [ "$status" -eq 0 ]
   [[ "$output" == "stopped $LAST (sleep)" ]]
   wait "$LAST" || [ "$?" -eq 143 ]
-  if running "$LAST"; then false; fi
 }
 
 @test "stops a detached process that was reparented away from the session" {
-  local pidfile="$BATS_TEST_TMPDIR/pid" i pid
+  local pidfile="$BATS_TEST_TMPDIR/pid" pid
   ( env "$MINE" setsid bash -c 'echo "$$" > "$0"; exec sleep 300' "$pidfile" >/dev/null 2>&1 3>&- & )
-  for i in $(seq 50); do [[ -s "$pidfile" ]] && break; sleep 0.1; done
-  pid=$(cat "$pidfile"); PIDS+=("$pid")
-  for i in $(seq 50); do [[ "$(cat "/proc/$pid/comm" 2>/dev/null)" == sleep ]] && break; sleep 0.1; done
+  await_file "$pidfile"
+  pid=$(cat "$pidfile")
+  await_comm "$pid" sleep
+  stray "$pid"
   run env "$MINE" "$STOP" "$pid"
   [ "$status" -eq 0 ]
   if running "$pid"; then false; fi
@@ -140,30 +174,62 @@ time.sleep(300)' "$out" >/dev/null 2>&1 3>&- &
   [ "$status" -eq 1 ]
   [[ "$output" == *"PID 1 is never yours"* ]]
 
-  local out="$BATS_TEST_TMPDIR/tid" i
-  env "$MINE" python3 -c '
+  local out="$BATS_TEST_TMPDIR/tid"
+  python_fixture "$out" "$MINE" <<'EOF'
 import sys, threading, time
 t = threading.Thread(target=time.sleep, args=(300,), daemon=True)
 t.start()
-open(sys.argv[1], "w").write(str(t.native_id))
-time.sleep(300)' "$out" >/dev/null 2>&1 3>&- &
-  PIDS+=("$!")
-  for i in $(seq 50); do [[ -s "$out" ]] && break; sleep 0.1; done
+open(sys.argv[1], "w").write("%d\n" % t.native_id)
+time.sleep(300)
+EOF
   run env "$MINE" "$STOP" "$(cat "$out")"
   [ "$status" -eq 1 ]
   [[ "$output" == *"thread ID"* ]]
-  running "${PIDS[0]}"
+  running "$LAST"
+}
+
+@test "refuses a process on another terminal, even with this session's ID" {
+  # A session that started a tmux server hands its ID to every later pane,
+  # also the ones the owner works in.
+  local out="$BATS_TEST_TMPDIR/pty" pid
+  python_fixture "$out" "$MINE" <<'EOF'
+import os, pty, sys, time
+pid, _ = pty.fork()
+if pid == 0:
+    os.execvp("sleep", ["sleep", "300"])
+open(sys.argv[1], "w").write("%d\n" % pid)
+time.sleep(300)
+EOF
+  pid=$(cat "$out")
+  await_comm "$pid" sleep
+  stray "$pid"
+  run env "$MINE" "$STOP" "$pid"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"another terminal"* ]]
+  running "$pid"
 }
 
 @test "malformed targets are usage errors and signal nothing" {
   spawn "$MINE"
   local args
-  for args in "" "0" "-1" "abc" "007" "$LAST $LAST" "$LAST --port 80" "--port 0" "--port 70000" "--port" "--wait x $LAST" "--frob $LAST"; do
+  for args in "" "0" "-1" "abc" "007" "$LAST $LAST" "$LAST --port 80" "--port 0" "--port 70000" "--port" \
+              "--port 80 --port 81" "--kill --kill $LAST" "--wait x $LAST" "--wait 1 --wait 2 $LAST" "--frob $LAST"; do
     # shellcheck disable=SC2086
     run env "$MINE" "$STOP" $args
     [ "$status" -eq 2 ] || { echo "accepted: $args"; echo "$output"; return 1; }
   done
+  # An empty port is not the same as no port.
+  run env "$MINE" "$STOP" "$LAST" --port ""
+  [ "$status" -eq 2 ]
+  run env "$MINE" "$STOP" ""
+  [ "$status" -eq 2 ]
   running "$LAST"
+}
+
+@test "a padded --wait is read as a decimal number" {
+  spawn "$MINE"
+  run env "$MINE" "$STOP" --wait 08 "$LAST"
+  [ "$status" -eq 0 ]
 }
 
 @test "--port stops the listener this session started and names the port" {
@@ -172,7 +238,7 @@ time.sleep(300)' "$out" >/dev/null 2>&1 3>&- &
   run env "$MINE" "$STOP" --port "$PORT"
   [ "$status" -eq 0 ]
   [[ "$output" == "stopped $server (python3) on port $PORT" ]]
-  if running "$server"; then false; fi
+  wait "$server" || [ "$?" -eq 143 ]
 
   run env "$MINE" "$STOP" --port "$PORT"
   [ "$status" -eq 1 ]
@@ -190,8 +256,8 @@ time.sleep(300)' "$out" >/dev/null 2>&1 3>&- &
 @test "--port signals nothing when one holder of the socket is not this session's" {
   # The listener belongs to session b; its child inherits the socket and
   # carries session a. Stopping the child alone would be half a job.
-  local out="$BATS_TEST_TMPDIR/shared" i port child
-  env CLAUDE_CODE_SESSION_ID=session-b python3 -c '
+  local out="$BATS_TEST_TMPDIR/shared" port child
+  python_fixture "$out" CLAUDE_CODE_SESSION_ID=session-b <<'EOF'
 import os, socket, subprocess, sys, time
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
@@ -200,25 +266,23 @@ os.set_inheritable(s.fileno(), True)
 child = subprocess.Popen(["sleep", "300"], close_fds=False,
                          env={"PATH": os.environ["PATH"], "CLAUDE_CODE_SESSION_ID": "session-a"})
 open(sys.argv[1], "w").write("%d %d\n" % (s.getsockname()[1], child.pid))
-time.sleep(300)' "$out" >/dev/null 2>&1 3>&- &
-  PIDS+=("$!")
-  for i in $(seq 50); do [[ -s "$out" ]] && break; sleep 0.1; done
+time.sleep(300)
+EOF
   read -r port child < "$out"
-  PIDS+=("$child")
-  for i in $(seq 50); do [[ "$(cat "/proc/$child/comm" 2>/dev/null)" == sleep ]] && break; sleep 0.1; done
+  await_comm "$child" sleep
+  stray "$child"
 
   run env "$MINE" "$STOP" --port "$port"
   [ "$status" -eq 1 ]
   [[ "$output" == *"this session did not start it"* ]]
-  running "${PIDS[0]}"
+  running "$LAST"
   running "$child"
 }
 
 @test "a process that ignores SIGTERM is reported, and --kill ends it" {
   env "$MINE" bash -c 'trap "" TERM; exec sleep 300' >/dev/null 2>&1 3>&- &
-  LAST=$!; PIDS+=("$LAST")
-  local i
-  for i in $(seq 50); do [[ "$(cat "/proc/$LAST/comm" 2>/dev/null)" == sleep ]] && break; sleep 0.1; done
+  LAST=$!
+  await_comm "$LAST" sleep
 
   run env "$MINE" "$STOP" --wait 1 "$LAST"
   [ "$status" -eq 1 ]
@@ -228,6 +292,53 @@ time.sleep(300)' "$out" >/dev/null 2>&1 3>&- &
   run env "$MINE" "$STOP" --kill "$LAST"
   [ "$status" -eq 0 ]
   wait "$LAST" || [ "$?" -eq 137 ]
+}
+
+@test "a process whose main thread has exited still counts as running" {
+  # On SIGTERM the main thread leaves and a worker carries on. The process
+  # then shows as a zombie by its PID, although it is alive.
+  local out="$BATS_TEST_TMPDIR/ready"
+  python_fixture "$out" "$MINE" <<'EOF'
+import ctypes, signal, sys, threading, time
+def worker():
+    while True:
+        time.sleep(1)
+threading.Thread(target=worker).start()
+def leave(signum, frame):
+    ctypes.CDLL(None).pthread_exit(None)
+signal.signal(signal.SIGTERM, leave)
+open(sys.argv[1], "w").write("ready\n")
+while True:
+    time.sleep(0.05)
+EOF
+  run env "$MINE" "$STOP" --wait 1 "$LAST"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"still running after SIGTERM"* ]]
+  [[ "$(ps -o stat= -p "$LAST")" == Z* ]]
+  [ "$(ls "/proc/$LAST/task" | wc -l)" -ge 2 ]
+
+  run env "$MINE" "$STOP" --kill "$LAST"
+  [ "$status" -eq 0 ]
+  wait "$LAST" || [ "$?" -eq 137 ]
+}
+
+@test "the managed tmux config keeps session IDs out of new panes" {
+  command -v tmux >/dev/null || skip "tmux is not installed"
+  local conf="$BATS_TEST_TMPDIR/scrub.conf" seen="$BATS_TEST_TMPDIR/seen"
+  grep '^set-environment -gu ' "$BLUEPRINT_ROOT/configs/tmux/tmux.conf" > "$conf"
+  [ "$(wc -l < "$conf")" -eq 2 ]
+  # The pane command ends at once, and the server goes with its last session.
+  pane_sees() {
+    rm -f "$seen"
+    env -u TMUX TMUX_TMPDIR="$BATS_TEST_TMPDIR" CLAUDE_CODE_SESSION_ID=session-a CODEX_THREAD_ID=thread-t \
+      tmux -L "aicoding-stop-$1" -f "$2" new-session -d \
+      "sh -c 'echo \"claude=\${CLAUDE_CODE_SESSION_ID:-none} codex=\${CODEX_THREAD_ID:-none}\" > \"$seen\"'" 3>&-
+    await_file "$seen"
+    cat "$seen"
+  }
+  # Without the lines a pane does inherit them, which is what they are for.
+  [ "$(pane_sees plain /dev/null)" = "claude=session-a codex=thread-t" ]
+  [ "$(pane_sees scrub "$conf")" = "claude=none codex=none" ]
 }
 
 @test "the helper is deployed to every profile and is executable" {
