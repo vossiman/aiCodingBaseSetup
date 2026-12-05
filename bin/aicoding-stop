@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Stop one process that this agent session started, and nothing else.
+
+Agents may not run kill, pkill or killall: the deny hook blocks them, because
+every incident was a wrong lookup (a parent PID that was the systemd user
+manager, a pattern that matched the calling shell). This helper does not
+trust how a PID was found. It asks the kernel:
+
+  - The target's start environment (/proc/PID/environ) must carry the same
+    session identity as this shell. A harness exports that identity to every
+    command it runs, children inherit it even when detached, and no process
+    can be given it after it started.
+  - The target must not be this process or one of its ancestors.
+  - The target must not sit on another terminal than this command.
+
+Both identity variables are compared, set or unset: a Codex session started
+from a Claude shell inherits the Claude ID, and only the pair tells the two
+sessions apart.
+
+Every check and the signal go to one process handle (a pidfd), never to a
+number: a PID that is reused between the check and the signal cannot be hit.
+
+Known limit: the identity is inherited. A long-lived process that a session
+started (a tmux or T3 server) hands it to whatever it starts later, also on
+someone else's behalf. The terminal check covers interactive work in such a
+server; a background job started there does not differ from the session's own.
+
+Best effort, like the deny hook: an agent that sets another session's ID on
+purpose gets through. A wrong lookup does not.
+"""
+
+import os
+import re
+import select
+import signal
+import sys
+import time
+
+SESSION_VARS = ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
+
+USAGE = """\
+Usage: aicoding-stop [--kill] [--wait SECONDS] PID
+       aicoding-stop [--kill] [--wait SECONDS] --port PORT
+
+Stops a process that this agent session started: one PID, or whatever
+listens on one TCP port. Sends SIGTERM and waits up to SECONDS (default 5)
+for the process to exit; --kill sends SIGKILL instead.
+
+Refuses any process that does not carry this session's ID in its start
+environment, this command's own ancestors, and anything on another terminal.
+When it refuses, ask the owner.
+
+Exit status: 0 stopped, 1 refused or still running, 2 usage."""
+
+
+class Refusal(Exception):
+    pass
+
+
+def bad_usage(message):
+    print(f"aicoding-stop: {message}\n\n{USAGE}", file=sys.stderr)
+    sys.exit(2)
+
+
+def refuse(message):
+    print(f"aicoding-stop: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def parse(argv):
+    sig, wait, port, pid, seen = signal.SIGTERM, "5", None, None, set()
+    args = iter(argv)
+    for arg in args:
+        if arg in ("-h", "--help"):
+            print(USAGE)
+            sys.exit(0)
+        if arg in ("--kill", "--wait", "--port"):
+            if arg in seen:
+                bad_usage(f"{arg} given twice")
+            seen.add(arg)
+            if arg == "--kill":
+                sig = signal.SIGKILL
+                continue
+            value = next(args, None)
+            if value is None:
+                bad_usage(f"{arg} needs a value")
+            if arg == "--wait":
+                wait = value
+            else:
+                port = value
+        elif arg.startswith("-"):
+            bad_usage(f"unknown option: {arg}")
+        elif pid is not None:
+            bad_usage("one PID per call")
+        else:
+            pid = arg
+    if not re.fullmatch(r"[0-9]{1,3}", wait):
+        bad_usage("--wait takes whole seconds")
+    if port is not None:
+        if pid is not None:
+            bad_usage("give a PID or --port, not both")
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", port) or int(port) > 65535:
+            bad_usage(f"not a TCP port: {port}")
+        return sig, int(wait), int(port), None
+    if pid is None:
+        bad_usage("give a PID or --port")
+    if not re.fullmatch(r"[1-9][0-9]{0,6}", pid):
+        bad_usage(f"not a PID: {pid}")
+    return sig, int(wait), None, int(pid)
+
+
+def read(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def status_field(pid, name):
+    for line in (read(f"/proc/{pid}/status") or b"").splitlines():
+        key, _, value = line.partition(b":")
+        if key == name.encode():
+            return value.strip().decode()
+    return None
+
+
+def terminal(pid):
+    """The controlling terminal's device number, 0 for none, None if unknown.
+
+    The command name in /proc/PID/stat may hold spaces and brackets, so the
+    fields are counted from the last ")".
+    """
+    fields = (read(f"/proc/{pid}/stat") or b"").rpartition(b")")[2].split()
+    return int(fields[4]) if len(fields) > 4 else None
+
+
+def start_env(pid):
+    data = read(f"/proc/{pid}/environ")
+    if not data:
+        # A main thread that has exited no longer shows the environment that
+        # its remaining threads still share.
+        try:
+            threads = os.listdir(f"/proc/{pid}/task")
+        except OSError:
+            threads = []
+        for thread in threads:
+            shared = read(f"/proc/{pid}/task/{thread}/environ")
+            if shared:
+                data = shared
+                break
+    if data is None:
+        return None
+    env = {}
+    for entry in data.split(b"\0"):
+        name, found, value = entry.partition(b"=")
+        if found:
+            env.setdefault(name, value)
+    return env
+
+
+def identity(env):
+    return tuple(env.get(name.encode(), b"") for name in SESSION_VARS)
+
+
+def comm(pid):
+    return (read(f"/proc/{pid}/comm") or b"?").decode(errors="replace").strip()
+
+
+def lineage():
+    """This process and its ancestors. A chain that cannot be read refuses."""
+    chain, pid = set(), os.getpid()
+    while pid > 1:
+        chain.add(pid)
+        parent = status_field(pid, "PPid")
+        if parent is None or not parent.isdigit():
+            raise Refusal("this command's own ancestry cannot be read. Ask the owner.")
+        pid = int(parent)
+    return chain
+
+
+def exited(handle):
+    """True once every thread of the process is gone, a zombie included."""
+    return bool(select.select([handle], [], [], 0)[0])
+
+
+def claim(pid, mine, chain, my_terminal):
+    """Returns a handle on PID if this session may stop it, else raises."""
+    if pid == 1:
+        raise Refusal("PID 1 is never yours to stop")
+    if pid in chain:
+        raise Refusal("it is this command or one of its ancestors")
+    if not os.path.isdir(f"/proc/{pid}"):
+        raise Refusal("no such process")
+    # A thread ID would pass the ancestor check and still signal its process.
+    if status_field(pid, "Tgid") != str(pid):
+        raise Refusal("that is a thread ID, not a process ID")
+    try:
+        handle = os.pidfd_open(pid)
+    except OSError:
+        raise Refusal("no such process") from None
+    env = start_env(pid)
+    its_terminal = terminal(pid)
+    # /proc was read by number. The handle still running after those reads
+    # means the number was this process during all of them.
+    if exited(handle):
+        raise Refusal("it has already exited")
+    if env is None:
+        raise Refusal("its start environment is not readable, so it runs as another user or is protected")
+    if identity(env) != mine:
+        raise Refusal("this session did not start it: its session ID differs from this shell")
+    if its_terminal is None or (its_terminal != 0 and its_terminal != my_terminal):
+        raise Refusal("it runs on another terminal, where someone may be working")
+    return handle
+
+
+def listeners(port):
+    """PIDs holding a listening socket on the TCP port.
+
+    Refuses when a socket on the port belongs to another user, or when no
+    holder of one is visible: stopping only the visible part of a port's
+    listeners would leave the port busy and say otherwise.
+    """
+    sockets = {}
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        for line in (read(table) or b"").splitlines()[1:]:
+            fields = line.split()
+            if len(fields) < 10 or fields[3] != b"0A":
+                continue
+            if int(fields[1].rpartition(b":")[2], 16) != port:
+                continue
+            if int(fields[7]) != os.getuid():
+                raise Refusal(f"a listener on port {port} belongs to another user. For a container use docker stop <name>, otherwise ask the owner.")
+            sockets[f"socket:[{fields[9].decode()}]"] = set()
+    if not sockets:
+        raise Refusal(f"nothing listens on TCP port {port}.")
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            descriptors = os.listdir(f"/proc/{entry}/fd")
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                link = os.readlink(f"/proc/{entry}/fd/{descriptor}")
+            except OSError:
+                continue
+            if link in sockets:
+                sockets[link].add(int(entry))
+    if not all(sockets.values()):
+        raise Refusal(f"port {port} has a listener whose process this user cannot inspect. Pass the PID of your own process, or ask the owner.")
+    return sorted(set().union(*sockets.values()))
+
+
+def main(argv):
+    sig, wait, port, pid = parse(argv)
+    if not (os.path.isdir("/proc/self") and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")):
+        refuse("needs Linux 5.3 and Python 3.9 or newer to check ownership. Ask the owner to stop the process.")
+    mine = identity(os.environb)
+    if not any(mine):
+        refuse(f"this shell carries no session ID ({' '.join(SESSION_VARS)}), so nothing can be shown to be yours. Use the harness's own task stop, or ask the owner.")
+    where = f" on port {port}" if port is not None else ""
+    try:
+        chain = lineage()
+        pids = listeners(port) if port is not None else [pid]
+    except Refusal as why:
+        refuse(str(why))
+
+    # All or nothing: one listener that is not ours means nothing is signalled.
+    targets, my_terminal = [], terminal(os.getpid())
+    for target in pids:
+        try:
+            targets.append((target, comm(target), claim(target, mine, chain, my_terminal)))
+        except Refusal as why:
+            refuse(f"will not stop {target} ({comm(target)}){where}: {why}. Ask the owner.")
+
+    for target, name, handle in targets:
+        try:
+            signal.pidfd_send_signal(handle, sig)
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            refuse(f"could not signal {target} ({name}){where}: {error.strerror}. Ask the owner.")
+
+    pending = {handle for _, _, handle in targets}
+    deadline = time.monotonic() + wait
+    while pending:
+        remaining = deadline - time.monotonic()
+        gone = select.select(list(pending), [], [], max(remaining, 0))[0]
+        pending.difference_update(gone)
+        if not gone and remaining <= 0:
+            break
+
+    for target, name, handle in targets:
+        if handle in pending:
+            print(f"aicoding-stop: {target} ({name}){where} is still running after {sig.name} and {wait}s.", file=sys.stderr)
+        else:
+            print(f"stopped {target} ({name}){where}")
+    if pending:
+        if sig != signal.SIGKILL:
+            print("aicoding-stop: run it again with --kill.", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -32,7 +32,11 @@ t3_launch() {
   t3_running && { t3_say "a server already owns this workspace; not launching"; return 1; }
   rm -f "$T3_STATE/owner.json"
   T3_LAUNCH_EPOCH=$(date +%s)
-  T3_AICODING_OWNER=$token setsid "$T3_LIB_DIR/t3-supervise" "$T3_STATE" "$(t3_exe "$v")" \
+  # The server outlives the session that starts it. An agent's session ID in
+  # its environment would reach every thread it hosts, and aicoding-stop
+  # would take those threads for the launching session.
+  env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID T3_AICODING_OWNER="$token" \
+    setsid "$T3_LIB_DIR/t3-supervise" "$T3_STATE" "$(t3_exe "$v")" \
     "$(t3_serve_dir)" "$v" "$token" </dev/null >>"$T3CODE_HOME/supervisor.log" 2>&1 7>&- 8>&- &
   for ((i = 0; i < 100; i++)); do
     [ "$(t3_owner_field token)" = "$token" ] && return 0
