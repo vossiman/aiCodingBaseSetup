@@ -363,7 +363,9 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    lines, and none counts when it is indented.
    A repo is left alone when the PR's target branch (for a
    create, the default branch) has `docs/DEV_PROCESS.md`, as long as the
-   call targets that repo.
+   call targets that repo. The default branch also decides for a merge
+   whose PR the hook does not read: one after another command, and one in a
+   complex command.
    It reads only the T3 Code tools and plain shell commands. A leading
    `cd <dir> &&` with one word or one quoted path moves the call to that
    directory first, when it exists. The rest is plain when it is commands
@@ -391,8 +393,11 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    `|`, `(` or a line break and the keywords that may follow one, or as the
    text of a shell's `-c`) is complex and is not parsed. The same words in
    quoted text, in a comment or in the body of a heredoc that feeds no shell
-   are not a call. The text of a shell's `-c` is read, and so are double
-   quotes with a backtick or a `$` that starts an expansion. A complex merge
+   are not a call. What a shell would run is read: a command substitution,
+   also inside double quotes or inside such a heredoc when its end word is
+   unquoted, the script of a shell's `-c`, and a heredoc that feeds a shell
+   or a pipeline that ends in one. The hook follows the shell's quoting for
+   that, short of a `case` pattern inside a substitution. A complex merge
    is denied with how to run it so that it is checked (owner decision,
    2026-12-05; until then it was allowed with a warning line, which two of
    fourteen merges drew in three days, each of them unchecked).

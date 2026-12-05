@@ -36,9 +36,12 @@
 #   create: allowed when this session has no open PR in the repo, else
 #           denied with how to ask for a separate PR in a plain call.
 # Quoted text, a comment and the body of a heredoc that feeds no shell are
-# not a call. The text of a shell's -c is, and so are double quotes that may
-# run a command. A repo whose target branch (for a create, the default
-# branch) has docs/DEV_PROCESS.md runs its own process and is left alone.
+# not a call. What a shell would run is: a command substitution, also in
+# double quotes or in such a heredoc with an unquoted end word, and the
+# script of a shell's -c. A repo whose target branch has docs/DEV_PROCESS.md
+# runs its own process and is left alone. Where the hook does not read the
+# PR (a create, a merge after another command, a merge in a complex command),
+# the default branch decides.
 # Fenced code and HTML comments in a PR body count for nothing. Built for an
 # honest session that sometimes takes the easy path, not against evasion:
 # whatever it cannot find out is allowed with one warning line. Messages
@@ -232,10 +235,10 @@ WRAPPERS = {"sudo", "env", "timeout", "nohup", "nice", "command", "builtin", "se
 WORD = r"(?<![\w-])%s(?![\w-])"
 MENTION = re.compile(r"%s.*?%s.*?%s" % (WORD % "gh", WORD % "pr", WORD % "(create|new|merge)"), re.S)
 # In a complex command a gh pr call counts only where a command can start: at
-# the start, after ; & | ( { or a line break and the keywords that may follow
+# the start, after ; & | ( { ` or a line break and the keywords that may follow
 # one, as the text of a shell's -c, with assignments and one wrapper in front.
 # Words in a commit message, a search pattern or other prose are not a call.
-STARTS = (r"(?:(?:^|[;&|\n(){])(?:[ \t]*(?:if|elif|then|else|do|while|until|!)(?![\w-]))*"
+STARTS = (r"(?:(?:^|[;&|\n(){`])(?:[ \t]*(?:if|elif|then|else|do|while|until|!)(?![\w-]))*"
           r"|\b(?:bash|sh|zsh|dash|ksh)\b[^\n;&|]*?[ \t]-\w*c[ \t]+['\"])")
 LEADING_CD = re.compile(r"\s*cd[ \t]+(?:([^\s'\"$`\\;&|<>(){}#]+)|'([^'$`\\\n]*)'|\"([^\"$`\\\n]*)\")[ \t]*(?:&&|;|\n)")
 FLAG_WORDS = r"(?:-\S+(?:[ \t]+[^-\s]\S*)?[ \t]+)*"
@@ -245,57 +248,166 @@ CALL_AT = re.compile(
     r"[ \t][^\n;&|]*?(?<=[ \t]))?"
     r"(?:[\w./~-]*/)?gh[ \t]+" + FLAG_WORDS + r"pr[ \t]+" + FLAG_WORDS + r"(create|new|merge)(?![\w-])")
 
-STRING = r"""'[^']*'|"(?:\\.|[^"\\])*\""""
-# What a shell does not read as syntax: quoted text, an escaped character and
-# a comment. The text of a shell's -c is read, and so are double quotes with
-# a backtick or a $ that starts an expansion, which may run a command.
-QUOTED = re.compile(r"(?P<run>\b(?:bash|sh|zsh|dash|ksh)\b[^\n;&|'\"]*?[ \t]-\w*c[ \t]+(?:%s))"
-                    r"|%s|\\.|(?<![^\s;&|()<>])#[^\n]*" % (STRING, STRING), re.S)
+ANSI = re.compile(r"\$'(?:\\.|[^'\\])*'", re.S)
+STRING = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|<>()'"\\])+)""")
+# A shell's -c right before a quoted word makes that word a script.
+SCRIPT = re.compile(r"(?:^|[\s;&|(){}])(?:[\w./~-]*/)?(?:bash|sh|zsh|dash|ksh)(?![\w.-])[^\n;&|]*?[ \t]-\w*c[ \t]+$")
+# Commands that run what they read, and commands that may carry one of them.
+READERS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ssh", "su", "source", "."}
+CARRIERS = WRAPPERS | {"exec", "time", "xargs", "docker", "podman", "kubectl"}
 # Output handling, which changes nothing about a call: a stream sent to the
-# other one or to /dev/null, and a pipe into a filter that only reads.
-REDIRECT = r"(?:2>&1|[12&]?>>?[ \t]*/dev/null)(?![^\s;&|])"
-TAIL = re.compile(r"(?<=[ \t])%s|(?<!\|)\|&?[ \t]*(?:tail|head|cat|grep)(?![^\s;&|])(?:%s|[^$`;&|<>(){}\n\r])*"
-                  % (REDIRECT, REDIRECT))
+# other one or to /dev/null, and a pipe into a filter that only reads. Digits
+# right before a > are a file descriptor, so that redirect is left alone.
+NULL = r">>?[ \t]*/dev/null(?![^\s;&|])"
+REDIRECT = r"(?:2>&1(?![^\s;&|])|[12&]?%s)" % NULL
+TAIL = re.compile(r"(?<=[ \t])%s|(?<=[^\s\d;&|<>()])%s"
+                  r"|(?<!\|)\|&?[ \t]*(?:tail|head|cat|grep)(?![^\s;&|])(?:%s|[^$`;&|<>(){}\n\r])*"
+                  % (REDIRECT, NULL, REDIRECT))
 SEPARATOR = re.compile(r"&&|\|\||;|\n")
-HEREDOC = re.compile(r"(?<!<)<<(?!<)[-~]?[ \t]*(?:'([\w.-]+)'|\"([\w.-]+)\"|\\?([\w.-]+))")
-FED_SHELL = re.compile(r"(?<![\w./-])(?:bash|sh|zsh|dash|ksh|fish|ssh|sudo|su|eval|source)(?![\w-])")
 
 def shadow(text):
-    """The text, at the same length, with x for what QUOTED finds: what is
-    left is shell syntax."""
-    def blank(found):
-        word = found.group()
-        live = found.group("run") or (word[0] == '"' and re.search(r"`|\$[\w({@*#?!$-]", word))
-        return word if live else "x" * len(word)
-    return QUOTED.sub(blank, text)
+    """The text at the same length, with x for what a shell does not run:
+    quoted text, escaped characters, comments and heredoc data. What may run
+    stays: a command substitution, the script of a shell's -c and a heredoc
+    that feeds a shell. Not handled: a case pattern inside a substitution."""
+    out, size, waiting = list(text), len(text), []
+
+    def fill(start, end, char="x"):
+        end = min(end, size)
+        out[start:end] = char * (end - start)
+
+    def word(at, end):
+        """A quoted word; -> the index after it."""
+        before = "".join(out[max(text.rfind("\n", 0, at) + 1, at - 400):at])
+        found = STRING.match(text, at, end) if SCRIPT.search(before) else None
+        if found:
+            script = text[at + 1:found.end() - 1]
+            script = re.sub(r'\\(["\\$`])', r" \1", script) if text[at] == '"' else script
+            out[at + 1:found.end() - 1] = shadow(script)
+            return found.end()
+        if text[at] == "'":
+            stop = text.find("'", at + 1, end)
+            stop = end if stop < 0 else stop + 1
+            fill(at, stop)
+            return stop
+        stop = expanding(at + 1, end, '"')
+        fill(at, at + 1)
+        fill(stop, min(stop + 1, end))
+        return min(stop + 1, end)
+
+    def expanding(at, end, close=None):
+        """Text that the shell expands, up to `close` or `end`: only its
+        command substitutions run; -> where it ends."""
+        while at < end and text[at] != close:
+            if text.startswith("$(", at):
+                at = code(at + 2, end, ")") + 1
+            elif text[at] == "`":
+                at = code(at + 1, end, "`") + 1
+            elif text[at] == "\n" and waiting:
+                fill(at, at + 1)
+                at = bodies(at + 1, end)
+            else:
+                step = 1 + (text[at] == "\\")
+                fill(at, min(at + step, end))
+                at += step
+        return min(at, end)
+
+    def heredoc(at, end):
+        """Notes the heredoc whose operator is at `at`; -> the index after its word."""
+        found = HEREDOC.match(text, at, end)
+        if not found:
+            return at + 2
+        name = re.sub(r"""'([^']*)'|"([^"]*)"|\\(.)""", lambda part: part.group(part.lastindex), found.group(2))
+        waiting.append((at, name, bool(found.group(1)), name == found.group(2)))
+        fill(found.start(2), found.end())
+        return found.end()
+
+    def fed(operator):
+        """Whether the heredoc at `operator` feeds a command that runs it: its
+        own command, or one that its pipeline goes on to."""
+        start, last = text.rfind("\n", 0, operator) + 1, text.find("\n", operator)
+        line, at = "".join(out[start:size if last < 0 else last]), operator - start
+        first = max(line.rfind(char, 0, at) for char in ";&|(){}") + 1
+        rest = re.search(r";|(?<!\|)&|\|\||[)}]", line[at:])
+        for stage in line[first:at + rest.start() if rest else len(line)].split("|"):
+            words = stage.split()
+            while words and re.match(r"\w+=", words[0]):
+                words.pop(0)
+            names = [os.path.basename(name) for name in words]
+            if names and (names[0] in READERS or (names[0] in CARRIERS and READERS & set(names[1:]))):
+                return True
+        return False
+
+    def bodies(at, end):
+        """The bodies of the heredocs noted on the line that ended before `at`;
+        -> the index after them."""
+        notes, waiting[:] = waiting[:], []
+        for operator, name, tabs, plain in notes:
+            stop = at
+            while stop < end:
+                last = text.find("\n", stop, end)
+                last = end if last < 0 else last
+                if (text[stop:last].lstrip("\t") if tabs else text[stop:last]) == name:
+                    break
+                stop = last + 1
+            else:
+                return at  # no end line: what follows stays as it is
+            if fed(operator):
+                code(at, stop)
+            elif plain:
+                expanding(at, stop)
+            else:
+                fill(at, stop)
+            fill(stop, last)
+            at = min(last + 1, end)
+        return at
+
+    def code(at, end, close=None):
+        """Commands, up to `end` or to the `close` that ends a substitution;
+        -> where they end."""
+        depth = 0
+        while at < end:
+            char = text[at]
+            if char == close and (close == "`" or not depth):
+                break
+            if char == "\\":
+                fill(at, min(at + 2, end), " " if text.startswith("\\\n", at) else "x")
+                at += 2
+            elif text.startswith("$'", at) and ANSI.match(text, at, end):
+                stop = ANSI.match(text, at, end).end()
+                fill(at, stop)
+                at = stop
+            elif char in "'\"":
+                at = word(at, end)
+            elif char == "#" and (not at or text[at - 1] in " \t\n;&|()<>"):
+                stop = text.find("\n", at, end)
+                stop = end if stop < 0 else stop
+                fill(at, stop)
+                at = stop
+            elif char == "`":
+                at = code(at + 1, end, "`") + 1
+            elif text.startswith("<<", at) and text[at + 2:at + 3] != "<" and text[at - 1:at] != "<":
+                at = heredoc(at, end)
+            elif char == "\n":
+                at = bodies(at + 1, end)
+            else:
+                depth += (char == "(") - (char == ")" and depth > 0)
+                at += 1
+        return min(at, end)
+
+    code(0, size)
+    return "".join(out)
 
 def without_tails(text):
     for found in reversed(list(TAIL.finditer(shadow(text)))):
         text = text[:found.start()] + text[found.end():]
     return text
 
-def without_data(text):
-    """The text without the body of each heredoc that feeds no shell."""
-    lines, kept, n = text.split("\n"), [], 0
-    while n < len(lines):
-        line = lines[n]
-        kept.append(line)
-        n += 1
-        for found in HEREDOC.finditer(line):
-            word, tabs = next(filter(None, found.groups())), found.group().startswith("<<-")
-            end = next((k for k in range(n, len(lines))
-                        if (lines[k].lstrip("\t") if tabs else lines[k]) == word), None)
-            if end is None:
-                break
-            kept += (lines[n:end] if FED_SHELL.search(line) else []) + [word]
-            n = end + 1
-    return "\n".join(kept)
-
 def scanned(text):
     """The gh pr subcommands that a complex command calls where a command can
-    start. Quoted text, comments and heredoc data are not a call."""
-    text = shadow(without_data(text.replace("\\\n", " ")))
-    return {found.group(1) for found in CALL_AT.finditer(text)}
+    start."""
+    return {found.group(1) for found in CALL_AT.finditer(shadow(text))}
 
 def flags_of(sub, args):
     value_flags, short = VALUE_FLAGS[sub]

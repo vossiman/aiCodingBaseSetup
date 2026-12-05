@@ -161,7 +161,8 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
     $'gh pr create -t x --body "$(cat <<\'EOF\'\nsome body\nEOF\n)"' 'env GH_PAGER= gh -R Owner/Repo pr create -f'
     'echo y | xargs /usr/bin/gh pr create -f' 'if ! gh pr create -f; then true; fi' 'sh -lc "gh pr new -f"'
     $'bash <<EOF\ngh pr create -f\nEOF' "bash -c 'cd . && gh pr create -f'" 'echo "$(gh pr create -f)"'
-    'gh pr create -f | tee log')
+    'gh pr create -f | tee log' $'cat <<EOF\nnew: $(gh pr create -f)\nEOF' 'url=`gh pr create -f`'
+    $'/bin/bash <<\'EOF\'\ngh pr create -f\nEOF' $'cat <<EOF | sudo bash\ngh pr create -f\nEOF')
   for c in "${complex[@]}"; do
     pre "$c"; silent || { echo "not silent: $c: $output"; false; }
   done
@@ -191,6 +192,21 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   [ ! -e "$GH_STUB/calls" ]
 }
 
+@test "complex command: only what a shell would run is a call" {
+  opened 5 other
+  local c
+  # Text a variable sits in, a script's own quotes, heredoc data and a quoted word.
+  for c in 'git commit -m "Document $topic; gh pr merge 7 is only an example"' \
+      "bash -c 'echo \"see; gh pr merge 7\"'" 'bash -c "echo \"see; gh pr create -f\""' \
+      $'cat <<\'EOF\' # bash example\ngh pr merge 7\nEOF' $'cat <<\'END DOC\'\ngh pr create -f\nEND DOC' \
+      $'cat <<\'EOF\'\n$(gh pr merge 7)\nEOF' $'grep sh <<EOF\ngh pr merge 7\nEOF' \
+      $'cat > deploy.sh <<EOF\ngh pr create -f\nEOF' "echo \$'it\\'s; gh pr merge 7'" \
+      'echo "$(echo "a; gh pr merge 7")"' $'cat <<-EOF\n\tgh pr merge 7\n\tEOF\ngit status'; do
+    pre "$c"; silent || { echo "not silent: $c: $output"; false; }
+  done
+  [ ! -e "$GH_STUB/calls" ]
+}
+
 @test "complex create: a merged PR does not count, and gh trouble allows with a warning" {
   opened 5 other
   set_json "$GH_STUB/5.json" '.state="MERGED"'
@@ -208,7 +224,9 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
       'cd "$SOMEWHERE_UNSET" && gh pr merge 7' $'gh pr merge 7 \\\n  --squash' 'timeout 60 gh pr merge 7' \
       'gh pr merge 7 --match-head-commit "$H" 2>&1 | tail -1' "bash -c 'git pull; gh pr merge 7'" \
       $'bash <<EOF\ngh pr merge 7\nEOF' 'git pull | wc -l; gh pr merge 7' 'gh pr merge 7 > merge.log' \
-      'gh pr merge 7 & wait' 'gh pr merge 7; H=$(date); gh pr merge 8'; do
+      'gh pr merge 7 & wait' 'gh pr merge 7; H=$(date); gh pr merge 8' 'gh pr merge 7>/dev/null' \
+      $'/bin/bash <<\'EOF\'\ngh pr merge 7\nEOF' $'cat <<EOF\n$(gh pr merge 7)\nEOF' \
+      $'docker exec -i box sh <<EOF\ngh pr merge 7\nEOF' 'echo "`gh pr merge 7`"'; do
     pre "$c"; denied && [[ "$(reason)" == *"this merge cannot be checked"*"Run the merge as its own call so it can be checked"*"T3 tool"* ]] \
       || { echo "$c: $output"; false; }
   done
@@ -220,6 +238,7 @@ reviewed() { printf 'Reviewed: %s @ %s' "${2:-codex gpt-6.2-sol}" "${1:-$(git re
   local c tails=(
     'gh pr merge 7 --squash 2>&1 | tail -2' 'gh pr merge 7 2>/dev/null' 'gh pr merge 7 > /dev/null 2>&1'
     'gh pr merge 7 &>/dev/null' 'gh pr merge 7 | cat' 'gh pr merge 7 2>&1 | grep -v "^$" | head -3'
+    'gh pr merge 7 --squash>/dev/null' 'gh pr merge 7 --squash>>/dev/null 2>&1'
     "gh pr merge 7 2>&1 | grep -vE 'Projects \\(classic\\)|^remote:' | tail -2 && git pull -q 2>&1 | tail -1")
   pr_body "no line"
   for c in "${tails[@]}"; do
