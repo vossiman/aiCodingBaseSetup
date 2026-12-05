@@ -368,7 +368,11 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    `cd <dir> &&` with one word or one quoted path moves the call to that
    directory first, when it exists. The rest is plain when it is commands
    joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`,
-   newline, shell keyword or word that starts with `#`. Such a
+   newline, shell keyword or word that starts with `#`. Output handling
+   after a command does not count (owner decision, 2026-12-05): `2>&1`, a
+   stream sent to `/dev/null`, and a pipe into `tail`, `head`, `cat` or
+   `grep`. A create with such handling is recorded by asking gh, not from
+   its output. A plain
    command is split with Python's `shlex`, and the body of a `Separate PR:`
    line comes only from `--body` or from a regular file named by
    `--body-file`, which is read only for a create while the session has an
@@ -377,16 +381,22 @@ Text alone has a weak record: the finish-in-the-run rule has existed since
    the checkout. For the same reason a create after another command is
    never taken for a retry of the session's open PR. A T3 merge without
    `number` is denied too, since T3 picks
-   the PR from the thread's branch. A shell call's repo is `-R`, a PR URL,
+   the PR from the thread's branch. A plain merge that the command starts
+   with is checked whatever follows it after `&&`, `||`, `;` or a line
+   break: what follows cannot change that call.
+   A shell call's repo is `-R`, a PR URL,
    `GH_REPO` or the local repo, in that order; a create's base is `--base`
    or the default branch. Any other command that calls `gh pr create` or
    `gh pr merge` where a command can start (at the start, after `;`, `&`,
    `|`, `(` or a line break and the keywords that may follow one, or as the
-   text of a shell's `-c`) is complex and is not parsed. The same words in a
-   commit message or a search pattern are not a call, though quoted text
-   with a separator right before them, or a heredoc line that starts with
-   them, still counts. A complex merge is allowed with one warning line that
-   says a plain call or the T3 tool gets it checked. A complex create is allowed
+   text of a shell's `-c`) is complex and is not parsed. The same words in
+   quoted text, in a comment or in the body of a heredoc that feeds no shell
+   are not a call. The text of a shell's `-c` is read, and so are double
+   quotes with a backtick or a `$` that starts an expansion. A complex merge
+   is denied with how to run it so that it is checked (owner decision,
+   2026-12-05; until then it was allowed with a warning line, which two of
+   fourteen merges drew in three days, each of them unchecked).
+   A complex create is allowed
    while the session has no open PR in the repo, and denied otherwise with
    the way to ask for a separate PR in a plain call.
    After a complex create, gh is asked once for a PR of the current branch

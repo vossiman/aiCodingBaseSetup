@@ -24,16 +24,20 @@
 # and a PLAIN shell command. A leading 'cd <dir> &&' (one word or one quoted
 # path) moves the call there first. The rest is plain when it is commands
 # joined by && or ; with no $, backtick, |, <, >, ( ), { }, newline,
-# shell keyword or word that starts with #. A merge is checked only as the
-# first command; after another command, or as a T3 merge without number, it
-# is denied. Anything else that calls gh pr create or merge where a command
-# can start is a complex command, and the hook does not try to understand it:
-#   merge:  allowed, with one warning line that it was not checked.
+# shell keyword or word that starts with #. Output handling after a command
+# does not count: 2>&1, a stream sent to /dev/null, and a pipe into tail,
+# head, cat or grep. A merge is checked only as the first command; after
+# another command, or as a T3 merge without number, it is denied. A plain
+# merge that a command starts with is checked whatever follows it after &&,
+# ||, ; or a line break. Anything else that calls gh pr create or merge where
+# a command can start is a complex command, and the hook does not try to
+# understand it:
+#   merge:  denied, with how to run it so that it is checked.
 #   create: allowed when this session has no open PR in the repo, else
 #           denied with how to ask for a separate PR in a plain call.
-# Words in a commit message or a search pattern are not a call, but quoted
-# text with a separator right before the words, or a heredoc line that starts
-# with them, is. A repo whose target branch (for a create, the default
+# Quoted text, a comment and the body of a heredoc that feeds no shell are
+# not a call. The text of a shell's -c is, and so are double quotes that may
+# run a command. A repo whose target branch (for a create, the default
 # branch) has docs/DEV_PROCESS.md runs its own process and is left alone.
 # Fenced code and HTML comments in a PR body count for nothing. Built for an
 # honest session that sometimes takes the easy path, not against evasion:
@@ -233,13 +237,65 @@ MENTION = re.compile(r"%s.*?%s.*?%s" % (WORD % "gh", WORD % "pr", WORD % "(creat
 # Words in a commit message, a search pattern or other prose are not a call.
 STARTS = (r"(?:(?:^|[;&|\n(){])(?:[ \t]*(?:if|elif|then|else|do|while|until|!)(?![\w-]))*"
           r"|\b(?:bash|sh|zsh|dash|ksh)\b[^\n;&|]*?[ \t]-\w*c[ \t]+['\"])")
-LEADING_CD = re.compile(r"\s*cd[ \t]+(?:([^\s'\"$`\\;&|<>(){}#]+)|'([^'$`\\\n]*)'|\"([^\"$`\\\n]*)\")[ \t]*(?:&&|;)")
+LEADING_CD = re.compile(r"\s*cd[ \t]+(?:([^\s'\"$`\\;&|<>(){}#]+)|'([^'$`\\\n]*)'|\"([^\"$`\\\n]*)\")[ \t]*(?:&&|;|\n)")
 FLAG_WORDS = r"(?:-\S+(?:[ \t]+[^-\s]\S*)?[ \t]+)*"
 CALL_AT = re.compile(
     STARTS + r"[ \t]*(?:\w+=\S*[ \t]+)*"
     r"(?:(?:sudo|env|timeout|nohup|nice|command|builtin|setsid|stdbuf|watch|time|exec|eval|xargs)"
     r"[ \t][^\n;&|]*?(?<=[ \t]))?"
     r"(?:[\w./~-]*/)?gh[ \t]+" + FLAG_WORDS + r"pr[ \t]+" + FLAG_WORDS + r"(create|new|merge)(?![\w-])")
+
+STRING = r"""'[^']*'|"(?:\\.|[^"\\])*\""""
+# What a shell does not read as syntax: quoted text, an escaped character and
+# a comment. The text of a shell's -c is read, and so are double quotes with
+# a backtick or a $ that starts an expansion, which may run a command.
+QUOTED = re.compile(r"(?P<run>\b(?:bash|sh|zsh|dash|ksh)\b[^\n;&|'\"]*?[ \t]-\w*c[ \t]+(?:%s))"
+                    r"|%s|\\.|(?<![^\s;&|()<>])#[^\n]*" % (STRING, STRING), re.S)
+# Output handling, which changes nothing about a call: a stream sent to the
+# other one or to /dev/null, and a pipe into a filter that only reads.
+REDIRECT = r"(?:2>&1|[12&]?>>?[ \t]*/dev/null)(?![^\s;&|])"
+TAIL = re.compile(r"(?<=[ \t])%s|(?<!\|)\|&?[ \t]*(?:tail|head|cat|grep)(?![^\s;&|])(?:%s|[^$`;&|<>(){}\n\r])*"
+                  % (REDIRECT, REDIRECT))
+SEPARATOR = re.compile(r"&&|\|\||;|\n")
+HEREDOC = re.compile(r"(?<!<)<<(?!<)[-~]?[ \t]*(?:'([\w.-]+)'|\"([\w.-]+)\"|\\?([\w.-]+))")
+FED_SHELL = re.compile(r"(?<![\w./-])(?:bash|sh|zsh|dash|ksh|fish|ssh|sudo|su|eval|source)(?![\w-])")
+
+def shadow(text):
+    """The text, at the same length, with x for what QUOTED finds: what is
+    left is shell syntax."""
+    def blank(found):
+        word = found.group()
+        live = found.group("run") or (word[0] == '"' and re.search(r"`|\$[\w({@*#?!$-]", word))
+        return word if live else "x" * len(word)
+    return QUOTED.sub(blank, text)
+
+def without_tails(text):
+    for found in reversed(list(TAIL.finditer(shadow(text)))):
+        text = text[:found.start()] + text[found.end():]
+    return text
+
+def without_data(text):
+    """The text without the body of each heredoc that feeds no shell."""
+    lines, kept, n = text.split("\n"), [], 0
+    while n < len(lines):
+        line = lines[n]
+        kept.append(line)
+        n += 1
+        for found in HEREDOC.finditer(line):
+            word, tabs = next(filter(None, found.groups())), found.group().startswith("<<-")
+            end = next((k for k in range(n, len(lines))
+                        if (lines[k].lstrip("\t") if tabs else lines[k]) == word), None)
+            if end is None:
+                break
+            kept += (lines[n:end] if FED_SHELL.search(line) else []) + [word]
+            n = end + 1
+    return "\n".join(kept)
+
+def scanned(text):
+    """The gh pr subcommands that a complex command calls where a command can
+    start. Quoted text, comments and heredoc data are not a call."""
+    text = shadow(without_data(text.replace("\\\n", " ")))
+    return {found.group(1) for found in CALL_AT.finditer(text)}
 
 def flags_of(sub, args):
     value_flags, short = VALUE_FLAGS[sub]
@@ -295,6 +351,7 @@ def gh_call(words, cwd):
 
 def plain_calls(text, cwd):
     """The gh pr calls of a plain command, or None when it is not plain."""
+    whole, text = text, without_tails(text)
     if NOT_PLAIN.search(text):
         return None
     try:
@@ -320,7 +377,7 @@ def plain_calls(text, cwd):
         if name in KEYWORDS or ((name in WRAPPERS or "=" in words[0]) and MENTION.search(" ".join(words))):
             return None
         call = gh_call(words[1:], cwd) if name == "gh" else None
-        calls += [dict(call, at=at)] if call else []
+        calls += [dict(call, at=at, filtered=text != whole)] if call else []
     return calls
 
 # --- The tool call --------------------------------------------------------------
@@ -360,11 +417,17 @@ def read_call(payload):
         calls = None if cd else plain_calls(command, cwd)
         if calls is not None:
             return session, response, calls
-        found = {m.group(1) for m in CALL_AT.finditer(command.replace("\\\n", " "))}
+        # A first command that is plain is read, unless it is a create, whose
+        # output the rest could add to. What follows it is scanned.
+        cut = None if cd else SEPARATOR.search(shadow(command))
+        first = plain_calls(command[:cut.start()], cwd) if cut else None
+        read = first is not None and not any(c["kind"] == "create" for c in first)
+        first = first if read else []
+        found = scanned(command[cut.end():] if read else command)
         if not found:
-            return session, response, []
-        return session, response, [{"kind": "complex", "cwd": cwd, "repo": None, "flags": {},
-                                    "create": bool(found & {"create", "new"}), "merge": "merge" in found}]
+            return session, response, first
+        return session, response, first + [{"kind": "complex", "cwd": cwd, "repo": None, "flags": {},
+                                            "create": bool(found & {"create", "new"}), "merge": "merge" in found}]
     tool = re.search(r"(?:t3[-_]code\W*_*|^MCP:)pull_request_(create|merge)$", name)
     if not tool:
         return session, response, []
@@ -491,8 +554,9 @@ def record(session, response, calls):
     text, refused = REFUSED.subn("", text)
     if refused and len(creates) == 1:
         return
-    if len(calls) > 1 or calls[0]["kind"] == "complex":
-        # Another call may have printed a URL, or the create may not have run.
+    if len(calls) > 1 or calls[0]["kind"] == "complex" or calls[0].get("filtered"):
+        # Another call may have printed a URL, the create may not have run, or
+        # a filter may have changed what it printed.
         update(session, [u for c in creates for u in look_up(c)])
         return
     # gh prints the new URL on a line of its own.
@@ -677,11 +741,14 @@ def gate(session, calls):
     if late and not own_process(late[0]["cwd"], default_branch(late[0]["cwd"])):
         deny("name the PR with number so its review can be checked." if late[0].get("t3") else
              "a merge after another command cannot be checked. Run the merge as its own call so it can be checked.")
+    unread = [c for c in calls if c["kind"] == "complex" and c["merge"]]
+    if unread and not own_process(unread[0]["cwd"], default_branch(unread[0]["cwd"])):
+        deny("this merge cannot be checked: gh pr merge is read only as a plain command at the start of a call. "
+             "Run the merge as its own call so it can be checked, with its arguments written out: no $, "
+             "backtick, wrapper or command before it. 2>&1 and a pipe into tail, head, cat or grep may follow "
+             "it. Or use the T3 tool.")
     earlier = []
     for call in calls:
-        if call["kind"] == "complex" and call["merge"]:
-            warnings.append("the merge was not checked because the command is not a plain gh pr merge call; "
-                            "a plain call or the T3 tool gets it checked.")
         if call["kind"] == "create" or call.get("create"):
             gate_create(call, session, earlier)
             earlier.append(call)

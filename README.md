@@ -121,9 +121,12 @@ the session's claim. There is no command-line fallback.
   `Council incomplete: <reason>` line. It reads only the T3 Code
   tools and plain `gh pr` calls (an optional leading `cd <dir> &&` that moves the call, then commands
   joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`, newline, shell keyword or word
-  that starts with `#`). A merge is checked only as the first command: after another command, or as a T3
-  merge without `number`, it is denied. Any other command is not parsed: its merge is allowed with one
-  warning line, and its create is denied only while the session already has an open PR in the repo.
+  that starts with `#`; output handling after a command does not count: `2>&1`, a stream sent to
+  `/dev/null`, a pipe into `tail`, `head`, `cat` or `grep`). A merge is checked only as the first command:
+  after another command, or as a T3 merge without `number`, it is denied. A plain merge that the command
+  starts with is checked whatever follows it. Any other command is not parsed: its merge is denied with
+  how to run it so that it is checked, and its create is denied only while the session already has an open
+  PR in the repo. Quoted text, comments and heredoc data are not a call.
   Fenced code and HTML comments in a PR body count for nothing. It leaves a repo alone when the PR's
   target branch has `docs/DEV_PROCESS.md`; for a create, the default branch decides. It allows, with one
   warning line, whatever it cannot find out. Wired into Claude Code, Codex (managed),
