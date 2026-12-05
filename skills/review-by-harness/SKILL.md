@@ -80,11 +80,17 @@ comments and indented lines count for nothing, and no other wording waives.
 It does
 not judge the review itself, nor whether later commits only fix its findings.
 It reads only the T3 Code tools and plain `gh pr create` and `gh pr merge`
-calls: an optional leading `cd <dir> &&` that moves the call, then commands
+calls: an optional leading `cd <dir>` that moves the call, followed by `&&`,
+`;` or a line break, then commands
 joined by `&&` or `;`, with no `$`, backtick, pipe, redirect, `(`, `{`,
-newline, shell keyword or word that starts with `#`. A merge is checked only
-as the first command: after another command, or as a T3 merge without
-`number`, it is denied. It does not try to understand any other command:
+newline, shell keyword or word that starts with `#`. Output handling after a
+command does not count, each as a word of its own: `2>&1`, a stream sent to
+`/dev/null`, and a pipe into `tail`, `head`, `cat` or `grep`. A merge is
+checked only as the first command: after another command, or as a T3 merge
+without `number`, it is denied. When the whole command is not plain, a plain
+merge that it starts with is still checked, and what follows it after `&&`,
+`||`, `;` or a line break is only scanned. It does not try to understand any
+other command:
 such a merge is allowed with one warning line, and such a create is denied
 only while the session already has an open PR in the repo. It never sees the
 GitHub API, the website or a script file. When gh fails, the head is not checked out in a

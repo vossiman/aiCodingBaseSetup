@@ -22,12 +22,19 @@
 #
 # What it reads: the T3 Code tools pull_request_create and pull_request_merge,
 # and a PLAIN shell command. A leading 'cd <dir> &&' (one word or one quoted
-# path) moves the call there first. The rest is plain when it is commands
+# path; also with ; or on a line of its own) moves the call there first. The
+# rest is plain when it is commands
 # joined by && or ; with no $, backtick, |, <, >, ( ), { }, newline,
-# shell keyword or word that starts with #. A merge is checked only as the
-# first command; after another command, or as a T3 merge without number, it
-# is denied. Anything else that calls gh pr create or merge where a command
-# can start is a complex command, and the hook does not try to understand it:
+# shell keyword or word that starts with #. Output handling after a command
+# does not count: 2>&1, a stream sent to /dev/null, and a pipe into tail,
+# head, cat or grep, each as a word of its own in its usual spelling. A
+# merge is checked only as the first command; after
+# another command, or as a T3 merge without number, it is denied. When the
+# whole command is not plain, a plain merge that it starts with is still
+# checked: what follows it after &&, ||, ; or a line break is only scanned
+# for further calls. Anything else that calls gh pr create or merge where
+# a command can start is a complex command, and the hook does not try to
+# understand it:
 #   merge:  allowed, with one warning line that it was not checked.
 #   create: allowed when this session has no open PR in the repo, else
 #           denied with how to ask for a separate PR in a plain call.
@@ -233,13 +240,44 @@ MENTION = re.compile(r"%s.*?%s.*?%s" % (WORD % "gh", WORD % "pr", WORD % "(creat
 # Words in a commit message, a search pattern or other prose are not a call.
 STARTS = (r"(?:(?:^|[;&|\n(){])(?:[ \t]*(?:if|elif|then|else|do|while|until|!)(?![\w-]))*"
           r"|\b(?:bash|sh|zsh|dash|ksh)\b[^\n;&|]*?[ \t]-\w*c[ \t]+['\"])")
-LEADING_CD = re.compile(r"\s*cd[ \t]+(?:([^\s'\"$`\\;&|<>(){}#]+)|'([^'$`\\\n]*)'|\"([^\"$`\\\n]*)\")[ \t]*(?:&&|;)")
+LEADING_CD = re.compile(r"\s*cd[ \t]+(?:([^\s'\"$`\\;&|<>(){}#]+)|'([^'$`\\\n]*)'|\"([^\"$`\\\n]*)\")[ \t]*(?:&&|;|\n)")
 FLAG_WORDS = r"(?:-\S+(?:[ \t]+[^-\s]\S*)?[ \t]+)*"
 CALL_AT = re.compile(
     STARTS + r"[ \t]*(?:\w+=\S*[ \t]+)*"
     r"(?:(?:sudo|env|timeout|nohup|nice|command|builtin|setsid|stdbuf|watch|time|exec|eval|xargs)"
     r"[ \t][^\n;&|]*?(?<=[ \t]))?"
     r"(?:[\w./~-]*/)?gh[ \t]+" + FLAG_WORDS + r"pr[ \t]+" + FLAG_WORDS + r"(create|new|merge)(?![\w-])")
+
+# Output handling, which changes nothing about a call: a stream sent to the
+# other one or to /dev/null, and a pipe into a filter that only reads. Each
+# counts only as a word of its own in its usual spelling, and a filter only
+# with plain words after it. Any other spelling leaves the command as it is,
+# and so complex.
+REDIRECT = r"(?:2>&1|(?:[12]|&)?>>?[ \t]*/dev/null)(?![^\s;&|])"
+ARGUMENT = r"[^\s$`;&|<>(){}#\\][^\s$`;&|<>(){}\\]*(?![^\s;&|])"
+TAIL = re.compile(r"(?<=[ \t])%s|(?<!\|)\|&?[ \t]*(?:tail|head|cat|grep)(?![^\s;&|])(?:[ \t]+(?:%s|%s))*"
+                  % (REDIRECT, REDIRECT, ARGUMENT))
+SEPARATOR = re.compile(r"&&|\|\||;|\n")
+QUOTED = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\[^\n]""", re.S)
+
+def unquoted(text):
+    """The text at the same length, with x for quoted text and escaped
+    characters. Double quotes with a backtick or a $ that starts an expansion
+    may run a command and stay as they are, and so does a backslash before a
+    line break, which joins two lines: it leaves a command complex. Right for
+    a plain command only: a $, a backtick, a < or a comment can shift where
+    quotes pair, and each of them makes a command complex anyway."""
+    def blank(found):
+        word = found.group()
+        live = word[0] == '"' and re.search(r"`|\$[\w({\[@*#?!$-]", word)
+        return word if live else "x" * len(word)
+    return QUOTED.sub(blank, text)
+
+def without_tails(text):
+    syntax = unquoted(text)
+    for found in reversed(list(TAIL.finditer(syntax))):
+        text = text[:found.start()] + text[found.end():]
+    return text
 
 def flags_of(sub, args):
     value_flags, short = VALUE_FLAGS[sub]
@@ -295,32 +333,30 @@ def gh_call(words, cwd):
 
 def plain_calls(text, cwd):
     """The gh pr calls of a plain command, or None when it is not plain."""
+    whole, text = text, without_tails(text)
     if NOT_PLAIN.search(text):
         return None
-    try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars=";&")
-        lexer.whitespace_split, lexer.commenters = True, ""
-        tokens = list(lexer)
-    except ValueError:
-        return None
-    if any(t.startswith("#") for t in tokens):
-        return None
-    commands, words = [], []
-    for token in tokens + [";"]:
-        if token in ("&&", ";"):
-            commands.append(words)
-            words = []
-        elif token and set(token) <= set(";&"):
+    # Split where the shell does: a quoted ; or && is an argument.
+    commands, start = [], 0
+    for found in [*re.finditer(r"[;&]+", unquoted(text)), None]:
+        if found and found.group() not in ("&&", ";"):
             return None
-        else:
-            words.append(token)
+        try:
+            lexer = shlex.shlex(text[start:found.start() if found else len(text)], posix=True)
+            lexer.whitespace_split, lexer.commenters = True, ""
+            commands.append(list(lexer))
+        except ValueError:
+            return None
+        start = found.end() if found else start
+    if any(word.startswith("#") for words in commands for word in words):
+        return None
     calls = []
     for at, words in enumerate(filter(None, commands)):
         name = os.path.basename(words[0])
         if name in KEYWORDS or ((name in WRAPPERS or "=" in words[0]) and MENTION.search(" ".join(words))):
             return None
         call = gh_call(words[1:], cwd) if name == "gh" else None
-        calls += [dict(call, at=at)] if call else []
+        calls += [dict(call, at=at, filtered=text != whole)] if call else []
     return calls
 
 # --- The tool call --------------------------------------------------------------
@@ -354,17 +390,26 @@ def read_call(payload):
     if isinstance(command, str):
         command = command.strip()
         cd = LEADING_CD.match(command)
-        place = cd and os.path.join(cwd, os.path.expanduser(next(filter(None, cd.groups()), ".")))
+        # The shell expands a ~ only in a path that is not quoted, and an
+        # empty path is the directory the call is in.
+        place = cd and os.path.join(cwd, os.path.expanduser(cd.group(1)) if cd.group(1)
+                                    else next(filter(None, cd.groups()), "."))
         if cd and os.path.isdir(place):
             cwd, command, cd = os.path.normpath(place), command[cd.end():].strip(), None
         calls = None if cd else plain_calls(command, cwd)
         if calls is not None:
             return session, response, calls
-        found = {m.group(1) for m in CALL_AT.finditer(command.replace("\\\n", " "))}
+        # A plain merge that the command starts with is read: what follows it
+        # cannot change that call, and is only scanned.
+        cut = None if cd else SEPARATOR.search(unquoted(command))
+        first = plain_calls(command[:cut.start()], cwd) if cut else None
+        first = first if first and first[0]["kind"] == "merge" else []
+        rest = command[cut.end():] if first else command
+        found = {m.group(1) for m in CALL_AT.finditer(rest.replace("\\\n", " "))}
         if not found:
-            return session, response, []
-        return session, response, [{"kind": "complex", "cwd": cwd, "repo": None, "flags": {},
-                                    "create": bool(found & {"create", "new"}), "merge": "merge" in found}]
+            return session, response, first
+        return session, response, first + [{"kind": "complex", "cwd": cwd, "repo": None, "flags": {},
+                                            "create": bool(found & {"create", "new"}), "merge": "merge" in found}]
     tool = re.search(r"(?:t3[-_]code\W*_*|^MCP:)pull_request_(create|merge)$", name)
     if not tool:
         return session, response, []
@@ -491,8 +536,9 @@ def record(session, response, calls):
     text, refused = REFUSED.subn("", text)
     if refused and len(creates) == 1:
         return
-    if len(calls) > 1 or calls[0]["kind"] == "complex":
-        # Another call may have printed a URL, or the create may not have run.
+    if len(calls) > 1 or calls[0]["kind"] == "complex" or calls[0].get("filtered"):
+        # Another call may have printed a URL, the create may not have run, or
+        # a filter may have changed what it printed.
         update(session, [u for c in creates for u in look_up(c)])
         return
     # gh prints the new URL on a line of its own.
