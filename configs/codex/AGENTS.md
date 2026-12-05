@@ -41,15 +41,19 @@ appending a correction, and commit with a fresh `operation_id`; on `unknown`
 or `unavailable`, retry with the SAME id. Only when those tools are absent or
 answer `not_authorized`, edit the wiki with git and follow its `AGENTS.md`.
 
-## Processes: never kill them
+## Processes: stop only your own
 
-- Never send a signal to a process or stop a service (`kill`, `pkill`,
-  `killall`, `fuser -k`, `systemctl stop|restart|kill`); stop only what you
-  started, by name (`docker stop <name>`, `docker compose down`, `make down`,
-  the harness's own task stop), and ask the owner for anything else.
-  On 2026-11-12 a `kill` on a looked-up parent PID hit the systemd user
-  manager and ended the owner's desktop session, so the deny hook blocks
-  these commands on every harness.
+- Stop only what this session started. In order of preference: the
+  harness's own task stop (so start scratch servers as background tasks), a
+  name (`docker stop <name>`, `docker compose down`, `make down`), or
+  `aicoding-stop <pid>` / `aicoding-stop --port <port>`. That helper checks
+  with the kernel that this session started the process, and refuses
+  otherwise. It works in Claude and Codex sessions, which export a session ID.
+- Never `kill`, `pkill`, `killall`, `fuser -k` or
+  `systemctl stop|restart|kill`: the deny hook blocks them on every harness.
+  When `aicoding-stop` refuses, ask the owner. On 2026-11-12 a `kill` on a
+  looked-up parent PID hit the systemd user manager and ended the owner's
+  desktop session.
 
 ## Secrets — never read them
 
