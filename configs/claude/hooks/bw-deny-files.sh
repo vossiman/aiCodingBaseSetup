@@ -1122,6 +1122,10 @@ is_process_cmdline_listing() {
 # devcontainer, and an unscoped `pkill` killed a sibling session's tests.
 # Checking the PID first was the safeguard each time, and it failed each time.
 #
+# The one way to end a process is bin/aicoding-stop (2026-12-05). It is not
+# parsed here: it checks in /proc that the calling session started the target,
+# so a wrong lookup is refused there, whatever the command line says.
+#
 # Only a word in COMMAND POSITION counts: after the start, a separator
 # (`;` `&&` `||` `|` `&` newline), `(`, `$(`, a backtick, a shell keyword, or a
 # wrapper such as sudo, env, nohup, setsid, timeout, xargs, command, builtin
@@ -1793,7 +1797,7 @@ case "$TOOL_NAME" in
     KILL_CMD="$HEREDOC_STRIPPED"$'\n'"$(unquoted_heredoc_bodies "$CMD" | heredoc_substitutions)"
     if is_process_kill "$KILL_CMD" \
        || { (( HEREDOC_SHELL_FED )) && is_process_kill "$(drop_unread_heredocs "$CMD")"; }; then
-      block SG-PROCESS-KILL "Bash: agents never send signals to processes (owner rule 2026-11-12, after a kill ended the owner's desktop session). Stop only what you started, by name: docker stop <name>, docker compose down, make down, or the harness's own task stop. Anything else: ask the owner."
+      block SG-PROCESS-KILL "Bash: agents never send signals to processes (owner rule 2026-11-12, after a kill ended the owner's desktop session). Stop only what this session started: the harness's own task stop, a name (docker stop <name>, docker compose down, make down), or aicoding-stop <pid> / aicoding-stop --port <port>, which refuses any process this session did not start. Anything else: ask the owner."
     fi
 
     # Pass 1 — every token in the whole command, not just arguments to a

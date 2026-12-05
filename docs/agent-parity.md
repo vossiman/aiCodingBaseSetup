@@ -20,6 +20,7 @@ UI, permission prompts, or third-party plugin inventories.
 | Archive reminder | SessionStart | Same script, managed SessionStart |
 | Phone notification | PermissionRequest hook | Turn-complete notify; tmux fallback for waiting |
 | Branch isolation | Shared `worktree-session` skill and `aicoding-worktree` | Same helper and location |
+| Stopping own processes | `aicoding-stop`, keyed on `CLAUDE_CODE_SESSION_ID` | Same helper, keyed on `CODEX_THREAD_ID` |
 | Dev process | `dev-process-lite` and `assess-run` skills; repo `docs/DEV_PROCESS.md` wins | Same skills via `~/.agents/skills`; same precedence |
 | Independent session messages | Native Claude peers | No equivalent cross-harness transport; AICODINGBASESETUP-29 |
 | Subagents | Native Claude tools | Native Codex multi-agent feature |

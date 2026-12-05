@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Stop one process that this agent session started, and nothing else.
+#
+# Agents may not run kill, pkill or killall: the deny hook blocks them, because
+# every incident was a wrong lookup (a parent PID that was the systemd user
+# manager, a pattern that matched the calling shell). This helper does not
+# trust how a PID was found. It asks the kernel:
+#
+#   - The target's start environment (/proc/PID/environ) must carry the same
+#     session identity as this shell. A harness exports that identity to every
+#     command it runs, children inherit it even when detached, and no process
+#     can be given it after it started.
+#   - The target must not be this process or one of its ancestors.
+#
+# Both identity variables are compared, set or unset: a Codex session started
+# from a Claude shell inherits the Claude ID, and only the pair tells the two
+# sessions apart.
+#
+# Best effort, like the deny hook: an agent that sets another session's ID on
+# purpose gets through. A wrong lookup does not.
+set -euo pipefail
+
+SESSION_VARS=(CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID)
+
+usage() {
+  cat <<'EOF'
+Usage: aicoding-stop [--kill] [--wait SECONDS] PID
+       aicoding-stop [--kill] [--wait SECONDS] --port PORT
+
+Stops a process that this agent session started: one PID, or whatever
+listens on one TCP port. Sends SIGTERM and waits up to SECONDS (default 5)
+for the process to exit; --kill sends SIGKILL instead.
+
+Refuses any process that does not carry this session's ID in its start
+environment, and this command's own ancestors. When it refuses, ask the owner.
+
+Exit status: 0 stopped, 1 refused or still running, 2 usage.
+EOF
+}
+
+refuse() { printf 'aicoding-stop: %s\n' "$1" >&2; exit 1; }
+bad_usage() { printf 'aicoding-stop: %s\n\n' "$1" >&2; usage >&2; exit 2; }
+
+signal=TERM wait_s=5 port='' pid=''
+while (( $# )); do
+  case $1 in
+    -h|--help) usage; exit 0 ;;
+    --kill) signal=KILL ;;
+    --wait) (( $# > 1 )) || bad_usage '--wait needs a number of seconds'; wait_s=$2; shift ;;
+    --port) (( $# > 1 )) || bad_usage '--port needs a port number'; port=$2; shift ;;
+    -*) bad_usage "unknown option: $1" ;;
+    *) [[ -z "$pid" ]] || bad_usage 'one PID per call'; pid=$1 ;;
+  esac
+  shift
+done
+
+number='^[1-9][0-9]{0,6}$'
+[[ "$wait_s" =~ ^[0-9]{1,3}$ ]] || bad_usage '--wait takes whole seconds'
+if [[ -n "$port" ]]; then
+  [[ -z "$pid" ]] || bad_usage 'give a PID or --port, not both'
+  [[ "$port" =~ $number ]] && (( port <= 65535 )) || bad_usage "not a TCP port: $port"
+else
+  [[ -n "$pid" ]] || bad_usage 'give a PID or --port'
+  [[ "$pid" =~ $number ]] || bad_usage "not a PID: $pid"
+fi
+
+[[ -r /proc/self/environ ]] || refuse 'needs Linux /proc to check ownership. Ask the owner to stop the process.'
+
+have_identity=0
+for name in "${SESSION_VARS[@]}"; do
+  [[ -z "${!name:-}" ]] || have_identity=1
+done
+(( have_identity )) || refuse "this shell carries no session ID (${SESSION_VARS[*]}), so nothing can be shown to be yours. Use the harness's own task stop, or ask the owner."
+
+# Prints NAME's value in PID's start environment, or nothing when unset.
+start_env() {
+  local entry
+  while IFS= read -r -d '' entry; do
+    if [[ "$entry" == "$2="* ]]; then printf '%s' "${entry#*=}"; return; fi
+  done 2>/dev/null < "/proc/$1/environ"
+}
+
+status_value() {
+  local key value
+  while read -r key value; do
+    if [[ "$key" == "$2:" ]]; then printf '%s' "$value"; return; fi
+  done 2>/dev/null < "/proc/$1/status"
+}
+
+# Field N of /proc/PID/stat, counted after the command name. The name may
+# hold spaces and brackets, so the split starts at the last ")".
+stat_field() {
+  local stat fields
+  { stat=$(< "/proc/$1/stat"); } 2>/dev/null || return 1
+  read -ra fields <<<"${stat##*) }"
+  printf '%s' "${fields[$2]}"
+}
+state_of() { stat_field "$1" 0; }
+started_at() { stat_field "$1" 19; }
+
+alive() {
+  local state
+  state=$(state_of "$1") || return 1
+  [[ "$state" != Z && "$state" != X ]]
+}
+
+# A chain that cannot be read counts as an ancestor, so the answer is refuse.
+is_self_or_ancestor() {
+  local cur=$$ next
+  while (( cur > 1 )); do
+    (( cur != $1 )) || return 0
+    next=$(status_value "$cur" PPid)
+    [[ "$next" =~ ^[0-9]+$ ]] || return 0
+    cur=$next
+  done
+  return 1
+}
+
+label() { printf '%s (%s)' "$1" "$(cat "/proc/$1/comm" 2>/dev/null || echo '?')"; }
+
+# Prints why PID may not be stopped, or nothing when it may.
+objection() {
+  local name
+  (( $1 > 1 )) || { echo 'PID 1 is never yours to stop'; return; }
+  [[ -d "/proc/$1" ]] || { echo 'no such process'; return; }
+  # A thread ID would pass the ancestor check and still signal its process.
+  [[ "$(status_value "$1" Tgid)" == "$1" ]] || { echo 'that is a thread ID, not a process ID'; return; }
+  ! is_self_or_ancestor "$1" || { echo 'it is this command or one of its ancestors'; return; }
+  [[ -r "/proc/$1/environ" ]] || { echo 'its start environment is not readable, so it runs as another user or is protected'; return; }
+  for name in "${SESSION_VARS[@]}"; do
+    [[ "$(start_env "$1" "$name")" == "${!name:-}" ]] || { echo 'this session did not start it: its session ID differs from this shell'; return; }
+  done
+}
+
+# PIDs holding a listening socket on the TCP port. Fails when a listener
+# exists that this user cannot inspect.
+listeners() {
+  local hex table laddr state inode found=0 path
+  local -A seen=()
+  printf -v hex '%04X' "$1"
+  for table in /proc/net/tcp /proc/net/tcp6; do
+    [[ -r "$table" ]] || continue
+    while read -r _ laddr _ state _ _ _ _ _ inode _; do
+      [[ "$state" == 0A && "${laddr##*:}" == "$hex" ]] || continue
+      found=1
+      while IFS= read -r path; do
+        path=${path#/proc/}
+        seen[${path%%/*}]=1
+      done < <(find /proc/[0-9]*/fd -maxdepth 1 -lname "socket:\[$inode\]" 2>/dev/null || true)
+    done < "$table"
+  done
+  (( found )) || return 0
+  (( ${#seen[@]} )) || return 1
+  printf '%s\n' "${!seen[@]}"
+}
+
+targets=()
+if [[ -n "$port" ]]; then
+  pids=$(listeners "$port") || refuse "port $port is held by a process this user cannot inspect. For a container use docker stop <name>, otherwise ask the owner."
+  [[ -n "$pids" ]] || refuse "nothing listens on TCP port $port."
+  mapfile -t targets < <(sort -n <<<"$pids")
+  where=" on port $port"
+else
+  targets=("$pid")
+  where=''
+fi
+
+# All or nothing: one listener that is not ours means nothing is signalled.
+declare -A started=() names=()
+for target in "${targets[@]}"; do
+  why=$(objection "$target")
+  [[ -z "$why" ]] || refuse "will not stop $(label "$target")$where: $why. Ask the owner."
+  started[$target]=$(started_at "$target") || refuse "will not stop $target$where: it exited during the check."
+done
+
+for target in "${targets[@]}"; do
+  # Same PID with another start time is a new process that reused the number.
+  [[ "$(started_at "$target" 2>/dev/null)" == "${started[$target]}" ]] || continue
+  names[$target]=$(label "$target")
+  kill -s "$signal" -- "$target" 2>/dev/null || true
+done
+
+still_running() {
+  [[ "$(started_at "$1" 2>/dev/null)" == "${started[$1]}" ]] && alive "$1"
+}
+
+left=("${targets[@]}")
+for (( tick = 0; ; tick++ )); do
+  remaining=()
+  for target in "${left[@]}"; do
+    if still_running "$target"; then remaining+=("$target"); fi
+  done
+  left=("${remaining[@]}")
+  (( ${#left[@]} && tick < wait_s * 5 )) || break
+  sleep 0.2
+done
+
+for target in "${targets[@]}"; do
+  if [[ " ${left[*]} " == *" $target "* ]]; then
+    printf 'aicoding-stop: %s%s is still running after SIG%s and %ss.\n' "${names[$target]:-$target}" "$where" "$signal" "$wait_s" >&2
+  else
+    printf 'stopped %s%s\n' "${names[$target]:-$target}" "$where"
+  fi
+done
+if (( ${#left[@]} )); then
+  [[ "$signal" == KILL ]] || echo 'aicoding-stop: run it again with --kill.' >&2
+  exit 1
+fi
