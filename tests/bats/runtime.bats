@@ -556,6 +556,28 @@ BIN
   chmod +x "$HOME/.local/bin/aicoding-auto-update"
 }
 
+@test "launchers of harnesses without a session ID of their own drop an inherited one" {
+  # aicoding-stop reads these IDs as ownership. A Cursor agent started from a
+  # Claude shell must not count as that Claude session.
+  local comp
+  mkdir -p "$TEST_ROOT/rel/bin" "$AICODING_DATA_DIR/current"
+  cat > "$TEST_ROOT/rel/bin/tool" <<'BIN'
+#!/usr/bin/env bash
+printf 'claude=%s codex=%s\n' "${CLAUDE_CODE_SESSION_ID-unset}" "${CODEX_THREAD_ID-unset}"
+BIN
+  chmod +x "$TEST_ROOT/rel/bin/tool"
+  for comp in opencode cursor antigravity pi claude codex; do
+    ln -sfn "$TEST_ROOT/rel" "$AICODING_DATA_DIR/current/$comp"
+    _aicoding_runtime_write_wrapper "$TEST_ROOT/launch-$comp" "$AICODING_DATA_DIR/current/$comp" bin/tool
+    run env CLAUDE_CODE_SESSION_ID=outer-claude CODEX_THREAD_ID=outer-codex "$TEST_ROOT/launch-$comp"
+    [ "$status" -eq 0 ]
+    case "$comp" in
+      claude|codex) [ "$output" = "claude=outer-claude codex=outer-codex" ] ;;
+      *) [ "$output" = "claude=unset codex=unset" ] || { echo "$comp: $output"; return 1; } ;;
+    esac
+  done
+}
+
 @test "the managed claude launcher switches off Claude's own updater by default" {
   _claude_launcher
   run env -u DISABLE_AUTOUPDATER -u FORCE_AUTOUPDATE_PLUGINS "$HOME/.local/bin/claude" doctor
