@@ -93,6 +93,32 @@ unattended. Assess a finished run from a fresh session with `assess-run`.
 The `wrapup` skill is the owner's end-of-session check of these rules, not a
 second chance: a session that followed them leaves it nothing to fix.
 
+## Tests: each one earns its place
+
+This applies in every repo, including one with its own `docs/DEV_PROCESS.md`
+(owner decision 2026-12-06). Agents add a test for every fix and review
+finding and nothing removes one, so a suite grows until CI is slow and flaky.
+
+- **A new test names the failure it guards**, in one sentence: a bug that
+  could realistically reach production and that we would fix soon. No such
+  sentence, no test.
+- **Extend before you add.** Behavior an existing test already exercises
+  gets an assertion there, or the new test replaces the weaker one. A fix
+  gets at most one regression test, at the level where the bug lived.
+- **Not worth a test:** what the type checker or linter already proves, a
+  trivial wrapper, display wording or styling, a mock that only mirrors the
+  implementation, and a further case on a code path an existing test
+  already takes (an extra table row, an exotic input).
+- **Spend tests on** auth, permission and secret boundaries, data loss,
+  persistence and migrations, git and worktree safety, parsing of outside
+  input, and any bug that already cost a deploy or a session.
+- **In review**, a new test that fails this rule is a finding, like a
+  missing one. Whoever asks for a test names the failure it would catch.
+- **Deleting a test** that fails this rule is fine in a file the change
+  already touches. The PR body lists each deleted test with its reason, so
+  the reviewer can check that no sole guard went with it. A sweep across a
+  suite needs the owner's go.
+
 ## Crypto baseline
 
 Applies to every service you build, deploy or put behind a proxy (owner

@@ -19,6 +19,12 @@ check it against the code and tools it names, and report the ones that are
 wrong. "No executable code changed" is not a review result: when the diff is
 prose, review what the prose claims.
 
+Tests in the diff answer one question: does this test guard a bug that could
+realistically reach production? Report as P3 a new test that only re-checks
+what types or lint prove, pins display wording, mirrors a mock, or repeats a
+code path an existing test already takes. Ask for a new test only when you
+name the failure it would catch; a finding does not need one by default.
+
 Your report is the only output. Do not file tickets or board comments (never
 call the kanban MCP write tools), do not open issues or post PR comments, and do not write,
 commit or push anything: the author fixes findings from what you write here.
