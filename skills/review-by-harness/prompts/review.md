@@ -21,9 +21,12 @@ prose, review what the prose claims.
 
 Tests in the diff answer one question: does this test guard a bug that could
 realistically reach production? Report as P3 a new test that only re-checks
-what types or lint prove, pins display wording, mirrors a mock, or repeats a
-code path an existing test already takes. Ask for a new test only when you
-name the failure it would catch; a finding does not need one by default.
+what types or lint prove, pins display wording, mirrors a mock, or catches no
+failure an existing test misses. Judge that by the failure, not the code
+path: two cases on one path can catch different bugs. A deleted test is in
+scope too: report it as P2 when it was the only guard of such a bug. Ask for
+a new test only when you name the failure it would catch; a finding does not
+need one by default.
 
 Your report is the only output. Do not file tickets or board comments (never
 call the kanban MCP write tools), do not open issues or post PR comments, and do not write,

@@ -22,7 +22,8 @@ section() {
   [ "$c" = "$u" ]
   t=$(section "$BLUEPRINT_ROOT/configs/claude/CLAUDE.md" 'Tests: each one earns its place')
   [ -n "$t" ]
-  for f in configs/codex/AGENTS.md configs/antigravity/AGENTS.md configs/cursor/skills/aicoding-estate/SKILL.md; do
+  for f in configs/claude/CLAUDE.md configs/codex/AGENTS.md configs/antigravity/AGENTS.md configs/cursor/skills/aicoding-estate/SKILL.md; do
+    [ "$(grep -c '^## Tests: each one earns its place$' "$BLUEPRINT_ROOT/$f")" -eq 1 ]
     [ "$t" = "$(section "$BLUEPRINT_ROOT/$f" 'Tests: each one earns its place')" ]
   done
 }

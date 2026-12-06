@@ -284,17 +284,19 @@ finding and nothing removes one, so a suite grows until CI is slow and flaky.
   gets at most one regression test, at the level where the bug lived.
 - **Not worth a test:** what the type checker or linter already proves, a
   trivial wrapper, display wording or styling, a mock that only mirrors the
-  implementation, and a further case on a code path an existing test
-  already takes (an extra table row, an exotic input).
+  implementation, and a further case that catches no failure an existing
+  test misses (an extra table row, an exotic input). Judge by the failure,
+  not the code path: two cases on one path can catch different bugs.
 - **Spend tests on** auth, permission and secret boundaries, data loss,
   persistence and migrations, git and worktree safety, parsing of outside
   input, and any bug that already cost a deploy or a session.
 - **In review**, a new test that fails this rule is a finding, like a
   missing one. Whoever asks for a test names the failure it would catch.
 - **Deleting a test** that fails this rule is fine in a file the change
-  already touches. The PR body lists each deleted test with its reason, so
-  the reviewer can check that no sole guard went with it. A sweep across a
-  suite needs the owner's go.
+  already touches. Name each deleted test and its reason in the PR body. A
+  reviewer sees the deletion in the diff, not the PR body, and reports a
+  test that was the only guard of a real failure. A sweep across a suite
+  needs the owner's go.
 
 ## Worktree isolation and session coordination
 
