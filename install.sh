@@ -147,6 +147,7 @@ main() {
   install_bugsink_api_symlink
   install_leaniptv_diag_symlink
   install_pq_check_symlink
+  install_reddit_read_symlink
   install_kuma_admin_symlink
   install_redact_transcript_symlink
   install_redact_sessions_symlinks

@@ -530,9 +530,9 @@ EOF
 
 @test "sync --boot restores missing dokploy-api and kuma-admin symlinks" {
   bash "$BLUEPRINT_ROOT/install.sh" </dev/null
-  rm -f "$HOME/.local/bin/dokploy-api" "$HOME/.local/bin/kuma-admin" "$HOME/.local/bin/bugsink-api" "$HOME/.local/bin/leaniptv-diag" "$HOME/.local/bin/pq-check"
+  rm -f "$HOME/.local/bin/dokploy-api" "$HOME/.local/bin/kuma-admin" "$HOME/.local/bin/bugsink-api" "$HOME/.local/bin/leaniptv-diag" "$HOME/.local/bin/pq-check" "$HOME/.local/bin/reddit-read"
   AICODING_UPDATE_TTL=0 aicoding_sync --boot
-  for h in dokploy-api kuma-admin bugsink-api leaniptv-diag pq-check; do
+  for h in dokploy-api kuma-admin bugsink-api leaniptv-diag pq-check reddit-read; do
     [ -L "$HOME/.local/bin/$h" ]
     readlink "$HOME/.local/bin/$h" | grep -q "bin/$h"
   done

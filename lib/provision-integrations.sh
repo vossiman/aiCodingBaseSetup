@@ -211,6 +211,17 @@ install_pq_check_symlink() {
   ok "pq-check installed at ~/.local/bin/pq-check -> $src"
 }
 
+# Reads a Reddit post through the Arctic Shift archive and prints it as quoted,
+# untrusted text. No credential; python3 standard library only.
+install_reddit_read_symlink() {
+  header "reddit reader"
+  local src="$SCRIPT_DIR/bin/reddit-read"
+  [[ -f "$src" ]] || { warn "bin/reddit-read not found; skipping"; return; }
+  mkdir -p "$HOME/.local/bin"; chmod +x "$src"
+  ln -sf "$src" "$HOME/.local/bin/reddit-read"
+  ok "reddit-read installed at ~/.local/bin/reddit-read -> $src"
+}
+
 install_aicoding_root_install_symlink() {
   header "aicoding root runner installer"
   local src="$SCRIPT_DIR/bin/aicoding-root-install"
