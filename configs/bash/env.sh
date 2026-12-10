@@ -81,3 +81,7 @@ case ":$PATH:" in
     PATH="${_aicoding_p:+$_aicoding_p:}$HOME/.opencode/bin"
     unset _aicoding_p ;;
 esac
+
+# pi installs under the aicoding immutable runtime, so its own `pi update`
+# cannot replace itself. Point it at the managed updater instead.
+export PI_SELF_UPDATE_COMMAND="aicoding-auto-update --once"
