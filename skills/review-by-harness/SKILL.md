@@ -326,6 +326,15 @@ matched the file word for word and still stated a run time of twelve minutes
 for a run of two and a half; on #325 its first wait call was refused for a
 wrong parameter name before it tried again.
 
+The child waits for the end and must not poll, so the deadline is yours
+(global rule "Waiting: watch what you wait for"). Reviews of up to a few
+hundred lines have taken 3 to 15 minutes. When you start a child, also start
+a background command that ends 40 minutes later, and wait on it too. If it
+ends before the child has reported, look into the review worktree's
+`.review-round/`: when its files last changed and how the reviewer's log
+there ends. Tell the owner what you found, and do not start a second review
+beside the first.
+
 Never give a child the review itself as its task: T3 has no read-only mode
 for children, so such a review loses the read-only tools, the throwaway
 worktree and the `Reviewed:` line.
