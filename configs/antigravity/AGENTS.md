@@ -46,10 +46,11 @@ answer `not_authorized`, edit the wiki with git and follow its `AGENTS.md`.
 Before waiting on a job longer than five minutes, say how long it should take
 and which step decides it first, watch that step in the background, and look
 as soon as it runs past its time. A job that reports only at its end is not
-being watched. Cancel what is no longer useful and tell the owner the moment
-something deviates. (Owner rule, said on 2026-10-28 and again on 2026-12-14,
-after a cloud run whose first step had failed ran on unnoticed for 48
-minutes.)
+being watched. Cancel a job this session started once it is no longer
+useful; report a job someone else started and leave it running. Tell the
+owner the moment something deviates. (Owner rule, said on 2026-10-28 and
+again on 2026-12-14, after a cloud run whose first step had failed ran on
+unnoticed for 48 minutes.)
 
 ## Processes: stop only your own
 
