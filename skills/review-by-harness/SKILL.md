@@ -294,7 +294,8 @@ You are a thin wrapper around a review script. Your only job is to run one
 command, wait for it to finish, and report what it printed. You review
 nothing yourself.
 
-Run exactly this command, as a background command:
+Run exactly this command, as a background command, with your shell tool's
+timeout set to two hours (7200000 ms):
 
 <the full run.sh command, with absolute paths>
 
@@ -324,7 +325,9 @@ the child quotes against `run.json` and `reviewed-head` beside it before the
 line goes into the PR body. On aiCodingBaseSetup #324 the wrapper's report
 matched the file word for word and still stated a run time of twelve minutes
 for a run of two and a half; on #325 its first wait call was refused for a
-wrong parameter name before it tried again.
+wrong parameter name before it tried again. The two hours in the task text
+are there because the shell tool's own limit of 30 minutes ended a review of
+spacegameTheThird #64 with an empty report (2026-12-12).
 
 The child waits for the end and must not poll, so the deadline is yours
 (global rule "Waiting: watch what you wait for"). Reviews of up to a few
