@@ -46,24 +46,25 @@ teardown() { cd /; rm -rf "$TEST_DIR"; }
   [ "$status" -ne 0 ]
 }
 
-# --done helpers: a bare origin, and a gh stub that reports $GH_MERGED as a merged PR head.
+# --done helpers: a bare origin that answers as github.com/o/r, and a gh stub
+# that reports $GH_MERGED as a merged PR head only when asked about o/r.
 with_origin() {
   git init -q --bare "$TEST_DIR/origin.git"
-  git remote add origin "$TEST_DIR/origin.git"
+  git config url."$TEST_DIR/origin.git".insteadOf https://github.com/o/r
+  git remote add origin https://github.com/o/r
   git push -q origin main
   git remote set-head origin main
-  printf 'out/\n' >> .git/info/exclude
   mkdir -p "$TEST_DIR/bin"
-  printf '#!/bin/sh\n[ -n "$GH_MERGED" ] && echo "$GH_MERGED"\nexit 0\n' > "$TEST_DIR/bin/gh"
+  printf '#!/bin/sh\ncase "$*" in *"--repo o/r "*) [ -n "$GH_MERGED" ] && echo "$GH_MERGED";; esac\nexit 0\n' > "$TEST_DIR/bin/gh"
   chmod +x "$TEST_DIR/bin/gh"
-  export PATH="$TEST_DIR/bin:$PATH" GH_MERGED=
+  export PATH="$TEST_DIR/bin:$PATH" GH_MERGED= AICODINGSETUP_SKIP_NETWORK=
 }
 work_in() {
   "$HELPER" "$1" origin/main >/dev/null 2>&1
   git -C ".claude/worktrees/$1" -c user.name=t -c user.email=t@t commit --allow-empty -qm "$1"
 }
 
-@test "done: a merged worktree goes, with its branch, and its out/ files land in the primary out/" {
+@test "done: a merged worktree goes, with its branch, and its untracked out/ files land in the primary out/" {
   with_origin
   work_in feat/a
   git push -q origin feat/a:main
@@ -78,7 +79,7 @@ work_in() {
   [ "$(cat out/r/x.txt)" = report ]
 }
 
-@test "done: refuses a dirty, unmerged, out/-conflicting or occupied worktree and removes nothing" {
+@test "done: refuses a dirty, unmerged, out/-conflicting, nested or occupied worktree and removes nothing" {
   with_origin
   work_in feat/b
   wt="$REPO/.claude/worktrees/feat/b"
@@ -87,20 +88,25 @@ work_in() {
   export GH_MERGED=$(git -C "$wt" rev-parse HEAD)
   echo wip > "$wt/new.txt"
   run "$HELPER" --done "$wt"
-  [ "$status" -eq 1 ]; [[ "$output" == *'uncommitted or untracked'* ]]
+  [ "$status" -eq 1 ]; [[ "$output" == *'untracked files outside out/'* ]]
   rm "$wt/new.txt"
   mkdir -p out "$wt/out"; echo mine > out/x.txt; echo theirs > "$wt/out/x.txt"
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'out/x.txt'* ]]
   [ "$(cat out/x.txt)" = mine ]
   rm "$wt/out/x.txt"
-  mkdir -p "$HOME/.claude/sessions"
-  jq -n --argjson pid $$ --arg cwd "$wt" '{pid:$pid,sessionId:"other",cwd:$cwd,name:"peer"}' > "$HOME/.claude/sessions/1.json"
+  git worktree add -q --detach "$wt/.claude/worktrees/review" HEAD
   run "$HELPER" --done "$wt"
-  [ "$status" -eq 1 ]; [[ "$output" == *'another live session'*peer* ]]
+  [ "$status" -eq 1 ]; [[ "$output" == *'other worktrees live inside'* ]]
+  git worktree remove "$wt/.claude/worktrees/review"
+  mkfifo "$TEST_DIR/hold"
+  (cd "$wt" && exec cat "$TEST_DIR/hold" >/dev/null) &
+  sleep 0.2
+  run "$HELPER" --done "$wt"
+  echo > "$TEST_DIR/hold"; wait
+  [ "$status" -eq 1 ]; [[ "$output" == *'another process works in'* ]]
   [ -d "$wt" ]
-  rm "$HOME/.claude/sessions/1.json"
-  # Squash-merged: not an ancestor of main, but gh reports it as a merged PR head.
+  # Squash-merged: not an ancestor of main, but gh reports it merged on origin's repo.
   run "$HELPER" --done "$wt"
   [ "$status" -eq 0 ]
   [ ! -e "$wt" ]

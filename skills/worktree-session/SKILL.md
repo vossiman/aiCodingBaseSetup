@@ -41,10 +41,14 @@ a reviewed, green PR announces its touched files and merges, and the other
 branch rebases once (global Parallel-session coordination rule).
 When the PR has merged and any release the repository requires has passed,
 remove your own worktree: run `aicoding-worktree --done` in it, or pass its
-path from the primary checkout. It refuses a dirty tree, an unmerged head
-(a squash merge counts when `gh` reports the PR merged) and a worktree that
-another live session works in. It copies the worktree's `out/` files into
-the primary checkout's `out/` first, refusing if a file there differs, then
+path from the primary checkout. It refuses tracked changes, untracked files
+outside `out/`, an unmerged head (a squash merge counts when `gh` reports the
+PR merged on origin's repository), worktrees nested inside it (clean up a
+review worktree with review-by-harness `cleanup.sh` first), and any process
+outside its own shell chain whose working directory is inside the worktree,
+whichever harness started it. It copies the worktree's `out/` files into the
+primary checkout's `out/` first, refusing if a file there differs, then
 removes the worktree and its local branch and prints the primary checkout's
-path to continue in. Removing your own finished worktree is part of done;
-`wrapup` only checks it.
+path to continue in. Removing your own finished worktree is part of done, so
+do not leave it for `wrapup`; an owner-invoked `wrapup` removes one that was
+missed.

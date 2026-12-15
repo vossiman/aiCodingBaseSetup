@@ -110,7 +110,7 @@ reused for their current branch. The shared skill adds overlap checks and
 handoff guidance.
 `aicoding-worktree --done` removes a session's own merged, clean worktree and
 its local branch, after copying its `out/` files to the primary checkout. It
-refuses while another live session works in that worktree.
+refuses while any other process, of any harness, works in that worktree.
 
 Claude ListAgents/SendMessage is independent-session messaging. Codex's
 subagent tools are coordination inside a task tree. Neither is a native
