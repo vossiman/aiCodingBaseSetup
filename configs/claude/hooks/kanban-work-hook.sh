@@ -20,16 +20,22 @@ if [ "$1" = antigravity ]; then
   exit 0
 fi
 if [ "$1" = codex ] && [ "$2" = PreToolUse ]; then
-  # Codex runs this beside the deny hook and sends no PostToolUse for a call
-  # that hook denied, so such a call would stay open and defer Stop for up to
-  # two hours. The check is capped well inside this hook's 10 s timeout; a
+  # Codex runs this beside the hooks that can deny and sends no PostToolUse
+  # for a call one of them denied, so such a call would stay open and defer
+  # Stop for up to two hours. Both are rerun here: neither changes anything
+  # on a second run. Each is capped well inside this hook's 10 s timeout; a
   # slow or failed check records the call as before.
   payload=$(cat; printf x); payload=${payload%x}
-  deny="$(dirname "$0")/bw-deny-files.sh"
-  if [ -f "$deny" ] && printf '%s' "$payload" | timeout 3 bash "$deny" 2>/dev/null \
-      | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then
-    exit 0
-  fi
+  hooks=$(dirname "$0")
+  for check in "bw-deny-files.sh" "dev-process-gate.sh codex pre"; do
+    set -- $check
+    [ -f "$hooks/$1" ] || continue
+    if printf '%s' "$payload" | timeout 3 bash "$hooks/$1" "${@:2}" 2>/dev/null \
+        | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then
+      exit 0
+    fi
+  done
+  set -- codex PreToolUse
   printf '%s' "$payload" | "$HOME/.local/bin/kanban-work" hook --harness "$1" --event "$2"
   exit
 fi
