@@ -104,7 +104,9 @@ work_in() {
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'another worktree lives inside'* ]]
   git worktree remove "$wt/.claude/worktrees/review"
+  printf 'out/\n' >> .git/info/exclude; echo kept > "$wt/out/y.txt"
   run "$HELPER" --done "$wt"
   [ "$status" -eq 0 ]
+  [ "$(cat out/y.txt)" = kept ]
   [ ! -e "$wt" ]
 }

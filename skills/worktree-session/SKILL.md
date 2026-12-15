@@ -48,7 +48,9 @@ outside `out/`, ignored files that are not copies of the primary checkout's
 origin's default branch, and any git checkout nested inside it (clean up a
 review worktree with review-by-harness `cleanup.sh` first). It does not look
 for other sessions: run it only on your own worktree. After a squash merge it
-refuses too; check the PR yourself and use `git worktree remove`. It moves the
+refuses too; check the PR yourself, copy `out/` and any ignored file you keep
+into the primary checkout, then use `git worktree remove`, which deletes
+ignored files without asking. It moves the
 worktree's untracked `out/` files into the primary checkout's `out/` first,
 refusing if a file there differs, then removes the worktree and its local
 branch and prints the primary checkout's path to continue in. Removing your

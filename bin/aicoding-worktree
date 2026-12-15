@@ -13,6 +13,23 @@ usage() {
 
 die() { echo "aicoding-worktree: $*" >&2; exit 1; }
 
+# Same bytes and same execute bit, and both regular files.
+same_file() {
+  [[ -f "$1" && ! -L "$1" && -f "$2" && ! -L "$2" ]] || return 1
+  { [[ -x "$1" ]] && [[ -x "$2" ]]; } || { [[ ! -x "$1" ]] && [[ ! -x "$2" ]]; } || return 1
+  cmp -s "$1" "$2"
+}
+
+# Puts a staged out/ file back unless something took its place, then stops.
+restore() {
+  if [[ -e "$wt/out/$1" || -L "$wt/out/$1" ]]; then
+    die "refusing: $2; your file is kept at $stage/$1."
+  fi
+  mv -- "$stage/$1" "$wt/out/$1"
+  rmdir "$stage" 2>/dev/null || true
+  die "refusing: $2; the file is back in $wt/out."
+}
+
 # Refuses unless $wt is clean apart from out/ and disposable ignored directories,
 # and no other checkout lives inside it.
 check_removable() {
@@ -53,7 +70,8 @@ check_removable() {
 
 done_mode() {
   local wt common configured primary branch head base merged=no
-  local src rel dst d stage default conflicts=() pending=()
+  local src rel dst d left default conflicts=() pending=()
+  stage=
   wt=$(git -C "${1:-.}" rev-parse --show-toplevel)
   common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)
   [[ "$(git -C "$wt" rev-parse --absolute-git-dir)" != "$common" ]] \
@@ -70,6 +88,8 @@ done_mode() {
 
   if [[ "${AICODINGSETUP_SKIP_NETWORK:-}" != 1 ]]; then
     git -C "$primary" fetch -q origin 2>/dev/null || echo 'warning: fetch from origin failed; checking against the last fetched state' >&2
+    # fetch never refreshes origin/HEAD; ask the remote which branch is the default now.
+    git -C "$primary" remote set-head origin --auto >/dev/null 2>&1 || true
   fi
   check_removable "$wt" "$primary"
   branch=$(git -C "$wt" branch --show-current)
@@ -83,7 +103,7 @@ done_mode() {
     && git -C "$primary" merge-base --is-ancestor "$head" "$base"; then
     merged=yes
   fi
-  [[ $merged == yes ]] || die "refusing: $head is not in ${base#refs/remotes/}. Merge it first. After a squash merge, check the PR yourself and remove the worktree with git worktree remove."
+  [[ $merged == yes ]] || die "refusing: $head is not in ${base#refs/remotes/}. Merge it first. After a squash merge, check the PR yourself, copy out/ and any ignored file you keep into $primary, then run git worktree remove: it deletes ignored files."
 
   if [[ -d "$wt/out" ]]; then
     [[ ! -L "$primary/out" ]] || die "refusing: $primary/out is a symlink."
@@ -98,7 +118,7 @@ done_mode() {
       done
       if [[ ! -f "$src" || -L "$src" ]]; then
         conflicts+=("out/$rel (not a regular file)")
-      elif [[ -e "$dst" || -L "$dst" ]] && { [[ ! -f "$dst" || -L "$dst" ]] || ! cmp -s "$src" "$dst"; }; then
+      elif [[ -e "$dst" || -L "$dst" ]] && ! same_file "$src" "$dst"; then
         conflicts+=("out/$rel")
       else
         pending+=("$rel")
@@ -108,25 +128,24 @@ done_mode() {
       || die "refusing: these out/ entries differ from the primary checkout's or are not plain files; rename or remove one and rerun: ${conflicts[*]}"
     # Move each file out of the worktree in one rename before verifying it, so a
     # writer that replaces it meanwhile creates a new file the last check sees.
-    stage="$common/aicoding-worktree-done.$$"
+    if ((${#pending[@]})); then
+      stage=$(mktemp -d "$common/aicoding-worktree-done.XXXXXX")
+    fi
     for rel in "${pending[@]}"; do
       mkdir -p "$(dirname "$stage/$rel")" "$(dirname "$primary/out/$rel")"
       mv -- "$wt/out/$rel" "$stage/$rel"
-      if [[ -e "$primary/out/$rel" ]]; then
-        cmp -s "$stage/$rel" "$primary/out/$rel" \
-          || die "refusing: out/$rel changed during the copy; your file is kept at $stage/$rel."
-        rm -f -- "$stage/$rel"
+      if [[ -e "$primary/out/$rel" || -L "$primary/out/$rel" ]]; then
+        same_file "$stage/$rel" "$primary/out/$rel" || restore "$rel" "out/$rel changed during the copy"
       else
-        cp -a -n -- "$stage/$rel" "$primary/out/$rel"
-        cmp -s "$stage/$rel" "$primary/out/$rel" \
-          || die "copy of out/$rel did not land intact; your file is kept at $stage/$rel."
-        rm -f -- "$stage/$rel"
+        cp -a -n -- "$stage/$rel" "$primary/out/$rel" 2>/dev/null || restore "$rel" "copying out/$rel failed"
+        same_file "$stage/$rel" "$primary/out/$rel" || restore "$rel" "copy of out/$rel did not land intact"
       fi
+      rm -f -- "$stage/$rel"
     done
-    rm -rf -- "$stage"
+    [[ -z "$stage" ]] || rm -rf -- "$stage"
     find "$wt/out" -mindepth 1 -type d -empty -delete
-    [[ -z "$(git -C "$wt" status --porcelain --untracked-files=all --ignored=matching -- out/)" ]] \
-      || die "refusing: new files appeared in $wt/out during the copy; rerun."
+    left=$(git -C "$wt" ls-files --others -- out/) || die "cannot list $wt/out."
+    [[ -z "$left" ]] || die "refusing: new files appeared in $wt/out during the copy; rerun."
     echo "copied $wt/out/ into $primary/out/" >&2
   fi
 
