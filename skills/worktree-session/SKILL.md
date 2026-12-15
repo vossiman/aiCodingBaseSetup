@@ -42,11 +42,12 @@ branch rebases once (global Parallel-session coordination rule).
 When the PR has merged and any release the repository requires has passed,
 remove your own worktree: run `aicoding-worktree --done` in it, or pass its
 path from the primary checkout. It refuses tracked changes, untracked files
-outside `out/`, an unmerged head (a squash merge counts when `gh` reports the
+outside `out/`, ignored files that are not copies of the primary checkout's
+(ignored directories count as build output and go), an unmerged head (a squash merge counts when `gh` reports the
 PR merged on origin's repository), worktrees nested inside it (clean up a
 review worktree with review-by-harness `cleanup.sh` first), and any process
 outside its own shell chain whose working directory is inside the worktree,
-whichever harness started it. It copies the worktree's `out/` files into the
+whichever harness started it (in its own PID namespace only). It copies the worktree's `out/` files into the
 primary checkout's `out/` first, refusing if a file there differs, then
 removes the worktree and its local branch and prints the primary checkout's
 path to continue in. Removing your own finished worktree is part of done, so

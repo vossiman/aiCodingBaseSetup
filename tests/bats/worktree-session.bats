@@ -55,7 +55,7 @@ with_origin() {
   git push -q origin main
   git remote set-head origin main
   mkdir -p "$TEST_DIR/bin"
-  printf '#!/bin/sh\ncase "$*" in *"--repo o/r "*) [ -n "$GH_MERGED" ] && echo "$GH_MERGED";; esac\nexit 0\n' > "$TEST_DIR/bin/gh"
+  printf '#!/bin/sh\ncase "$*" in *"--repo github.com/o/r "*) [ -n "$GH_MERGED" ] && echo "$GH_MERGED";; esac\nexit 0\n' > "$TEST_DIR/bin/gh"
   chmod +x "$TEST_DIR/bin/gh"
   export PATH="$TEST_DIR/bin:$PATH" GH_MERGED= AICODINGSETUP_SKIP_NETWORK=
 }
@@ -79,7 +79,7 @@ work_in() {
   [ "$(cat out/r/x.txt)" = report ]
 }
 
-@test "done: refuses a dirty, unmerged, out/-conflicting, nested or occupied worktree and removes nothing" {
+@test "done: refuses a dirty, unmerged, ignored-file, out/-conflicting, nested or occupied worktree and removes nothing" {
   with_origin
   work_in feat/b
   wt="$REPO/.claude/worktrees/feat/b"
@@ -90,6 +90,10 @@ work_in() {
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'untracked files outside out/'* ]]
   rm "$wt/new.txt"
+  printf '.env\n' >> .git/info/exclude; echo token > "$wt/.env"
+  run "$HELPER" --done "$wt"
+  [ "$status" -eq 1 ]; [[ "$output" == *'ignored files'*'.env'* ]]
+  rm "$wt/.env"
   mkdir -p out "$wt/out"; echo mine > out/x.txt; echo theirs > "$wt/out/x.txt"
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'out/x.txt'* ]]
@@ -97,11 +101,12 @@ work_in() {
   rm "$wt/out/x.txt"
   git worktree add -q --detach "$wt/.claude/worktrees/review" HEAD
   run "$HELPER" --done "$wt"
-  [ "$status" -eq 1 ]; [[ "$output" == *'other worktrees live inside'* ]]
+  [ "$status" -eq 1 ]; [[ "$output" == *'another worktree lives inside'* ]]
   git worktree remove "$wt/.claude/worktrees/review"
   mkfifo "$TEST_DIR/hold"
-  (cd "$wt" && exec cat "$TEST_DIR/hold" >/dev/null) &
-  sleep 0.2
+  (cd "$wt" && touch "$TEST_DIR/ready" && exec cat "$TEST_DIR/hold" >/dev/null) &
+  for _ in $(seq 50); do [ -e "$TEST_DIR/ready" ] && break; sleep 0.1; done
+  sleep 0.1
   run "$HELPER" --done "$wt"
   echo > "$TEST_DIR/hold"; wait
   [ "$status" -eq 1 ]; [[ "$output" == *'another process works in'* ]]
