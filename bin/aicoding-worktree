@@ -41,7 +41,8 @@ other_process_in() {
     cwd=$(readlink "$d/cwd" 2>/dev/null) || continue
     [[ "$cwd" == "$target" || "$cwd" == "$target"/* ]] || continue
     ours=no p=$pid
-    if grep -qxF "$pid" <<<"$mine"; then ours=yes; fi
+    # Its own chain, and siblings from the same command line (a pipe into tail).
+    if grep -qxF "$pid" <<<"$mine" || [[ "$(ppid_of "$pid")" == "$PPID" ]]; then ours=yes; fi
     while [[ $ours == no && -n "$p" && "$p" != 0 ]]; do
       [[ "$p" == "$$" ]] && ours=yes
       p=$(ppid_of "$p") || break
