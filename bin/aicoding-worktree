@@ -96,7 +96,7 @@ check_removable() {
   done < <(git -C "$primary" worktree list --porcelain -z)
 
   if who=$(other_process_in "$wt"); then
-    die "refusing: another process works in $wt, maybe another session: $who"
+    die "refusing: another process works in $wt: $who. Stop it if this session started it (a background task or server), else leave the worktree to its owner."
   fi
 }
 
