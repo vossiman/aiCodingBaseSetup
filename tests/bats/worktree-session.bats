@@ -57,7 +57,7 @@ with_origin() {
   mkdir -p "$TEST_DIR/bin"
   printf '#!/bin/sh\ncase "$*" in *"--repo github.com/o/r "*) [ -n "$GH_MERGED" ] && echo "$GH_MERGED";; esac\nexit 0\n' > "$TEST_DIR/bin/gh"
   chmod +x "$TEST_DIR/bin/gh"
-  export PATH="$TEST_DIR/bin:$PATH" GH_MERGED= AICODINGSETUP_SKIP_NETWORK=
+  export PATH="$TEST_DIR/bin:$PATH" GH_MERGED= AICODINGSETUP_SKIP_NETWORK= CODEX_THREAD_ID= CLAUDE_CODE_SESSION_ID=me
 }
 work_in() {
   "$HELPER" "$1" origin/main >/dev/null 2>&1
@@ -105,7 +105,7 @@ work_in() {
   [ "$status" -eq 1 ]; [[ "$output" == *'another worktree lives inside'* ]]
   git worktree remove "$wt/.claude/worktrees/review"
   mkfifo "$TEST_DIR/hold"
-  (cd "$wt" && touch "$TEST_DIR/ready" && exec cat "$TEST_DIR/hold" >/dev/null) &
+  (cd "$wt" && touch "$TEST_DIR/ready" && CLAUDE_CODE_SESSION_ID=peer exec cat "$TEST_DIR/hold" >/dev/null) &
   for _ in $(seq 50); do [ -e "$TEST_DIR/ready" ] && break; sleep 0.1; done
   sleep 0.1
   run "$HELPER" --done "$wt"
@@ -113,7 +113,13 @@ work_in() {
   [ "$status" -eq 1 ]; [[ "$output" == *'another process works in'* ]]
   [ -d "$wt" ]
   # Squash-merged: not an ancestor of main, but gh reports it merged on origin's repo.
+  # A detached process of this same session (a harness hook) does not block it.
+  mkfifo "$TEST_DIR/own"; rm -f "$TEST_DIR/ready"
+  (cd "$wt" && touch "$TEST_DIR/ready" && exec setsid cat "$TEST_DIR/own" >/dev/null) &
+  for _ in $(seq 50); do [ -e "$TEST_DIR/ready" ] && break; sleep 0.1; done
+  sleep 0.1
   run "$HELPER" --done "$wt"
+  echo > "$TEST_DIR/own"; wait
   [ "$status" -eq 0 ]
   [ ! -e "$wt" ]
 }

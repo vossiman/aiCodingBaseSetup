@@ -31,18 +31,22 @@ ancestors() {
   done
 }
 
-# A live process outside this helper's own chain whose cwd is inside $1, on any
+# A live process of another session (or of none) whose cwd is inside $1, on any
 # harness. Only this PID namespace is visible.
 other_process_in() {
-  local target=$1 mine d pid cwd p ours
+  local target=$1 mine d pid cwd p ours self=
   mine=$(ancestors)
+  if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then self="CLAUDE_CODE_SESSION_ID=$CLAUDE_CODE_SESSION_ID"
+  elif [[ -n "${CODEX_THREAD_ID:-}" ]]; then self="CODEX_THREAD_ID=$CODEX_THREAD_ID"; fi
   for d in /proc/[0-9]*; do
     pid=${d#/proc/}
     cwd=$(readlink "$d/cwd" 2>/dev/null) || continue
     [[ "$cwd" == "$target" || "$cwd" == "$target"/* ]] || continue
     ours=no p=$pid
-    # Its own chain, and siblings from the same command line (a pipe into tail).
+    # Its own chain, siblings from the same command line (a pipe into tail), and
+    # anything carrying this session's ID, such as the harness's detached hooks.
     if grep -qxF "$pid" <<<"$mine" || [[ "$(ppid_of "$pid")" == "$PPID" ]]; then ours=yes; fi
+    if [[ $ours == no && -n "$self" ]] && tr '\0' '\n' < "$d/environ" 2>/dev/null | grep -qxF "$self"; then ours=yes; fi
     while [[ $ours == no && -n "$p" && "$p" != 0 ]]; do
       [[ "$p" == "$$" ]] && ours=yes
       p=$(ppid_of "$p") || break
