@@ -27,6 +27,19 @@ teardown() { rm -rf "$HOME"; }
   [ ! -e /tmp/never-run ]
 }
 
+@test "codex: a call the deny hook blocks is never recorded, so it cannot defer Stop" {
+  blocked='{"session_id":"s","hook_event_name":"PreToolUse","turn_id":"t","tool_use_id":"x","tool_name":"Bash","tool_input":{"command":"kill -0 1"},"cwd":"/tmp"}'
+  run bash "$HOOK" codex PreToolUse <<<"$blocked"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ ! -e "$HOME/argv.log" ]
+
+  allowed=${blocked/kill -0 1/git status}
+  run bash "$HOOK" codex PreToolUse <<<"$allowed"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HOME/stdin.log")" = "$allowed" ]
+}
+
 @test "Claude config routes lifecycle events through the shared wrapper" {
   run python3 - "$BLUEPRINT_ROOT/configs/claude/settings.json" <<'PY'
 import json, sys
