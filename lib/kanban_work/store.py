@@ -765,11 +765,12 @@ class Store:
                 (_stamp(observed_at), handle, run_generation),
             )
 
-    def active_tool_call_ids(self, handle: str, run_generation: str) -> list[str]:
+    def active_tool_call_ids(self, handle: str, run_generation: str,
+                             since: datetime) -> list[str]:
         return [row[0] for row in self._connection.execute(
             "SELECT native_call_id FROM tool_operations "
-            "WHERE handle=? AND run_generation=? AND active=1",
-            (handle, run_generation),
+            "WHERE handle=? AND run_generation=? AND active=1 AND started_at>=?",
+            (handle, run_generation, _stamp(since)),
         )]
 
     def close_tool_operation(self, handle: str, run_generation: str, native_call_id: str,

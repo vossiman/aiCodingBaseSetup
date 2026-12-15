@@ -9,7 +9,7 @@ from uuid import uuid5
 
 from .schema import BridgeError
 from .store import OPERATION_NAMESPACE, QueueRow, Store
-from .transcript import SUPERVISOR_LOOKBACK, ResultWatch
+from .transcript import ResultWatch
 from .transport import DEFAULT_TIMEOUT, HttpTransport
 
 
@@ -218,15 +218,17 @@ class LifecycleQueue:
             self.store.mark_tool_activity(handle, operation["run_generation"], native_call_id, now)
         return True
 
-    def supervise(self, handle: str, native_call_id: str, transcript: str | None = None) -> dict:
+    def supervise(self, handle: str, native_call_id: str, transcript: str | None = None,
+                  offset: int = 0) -> dict:
         iterations = 0
-        watch = ResultWatch(transcript, native_call_id, SUPERVISOR_LOOKBACK) if transcript else None
+        watch = ResultWatch(transcript, offset) if transcript else None
         while True:
-            if watch is not None and watch.seen():
-                operation = self.store.tool_operation(handle, native_call_id)
-                if operation is not None:
-                    self.store.close_tool_operation(
-                        handle, operation["run_generation"], native_call_id, self.now())
+            operation = self.store.tool_operation(handle, native_call_id)
+            if operation is None or not operation["active"]:
+                break
+            if watch is not None and watch.answered([native_call_id]):
+                self.store.close_tool_operation(
+                    handle, operation["run_generation"], native_call_id, self.now())
                 break
             if not self.supervise_once(handle, native_call_id):
                 break

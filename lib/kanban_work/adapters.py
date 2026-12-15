@@ -17,7 +17,7 @@ from .events import EventIngestor, network_allowed
 from .queue import SUPERVISOR_MAX_AGE
 from .schema import CLAIM_TOOL, BridgeError, qualified_client_version
 from .store import Execution, MAX_OPAQUE, Store
-from .transcript import result_seen, transcript_path_ok
+from .transcript import ResultWatch, transcript_size
 from .transport import fetch_instructions
 
 
@@ -482,13 +482,14 @@ class ClaudeCodexAdapter:
         )
         return AdapterResult({}, lifecycle)
 
-    def _close_answered_calls(self, execution: Execution, transcript_path) -> None:
+    def _close_answered_calls(self, execution: Execution, transcript_path,
+                              since: datetime) -> None:
         # A call another hook denied has a result but never gets a PostToolUse.
-        for call_id in self.store.active_tool_call_ids(
-                execution.handle, execution.run_generation):
-            if result_seen(transcript_path, call_id):
-                self.store.close_tool_operation(
-                    execution.handle, execution.run_generation, call_id, self.now())
+        open_calls = self.store.active_tool_call_ids(
+            execution.handle, execution.run_generation, since)
+        for call_id in ResultWatch(transcript_path).answered(open_calls):
+            self.store.close_tool_operation(
+                execution.handle, execution.run_generation, call_id, self.now())
 
     def _stop(self, harness: str, event_name: str, payload: dict) -> AdapterResult:
         execution, prompt_id = self._execution_for_prompt(harness, payload, event_name)
@@ -504,11 +505,11 @@ class ClaudeCodexAdapter:
                 "status": "deferred_active_work", "handle": execution.handle,
                 "run_generation": execution.run_generation,
             })
-        if harness == "claude":
-            self._close_answered_calls(execution, payload.get("transcript_path"))
         # Past the supervisor's age an unclosed operation or child is a leak,
         # not work: nothing renews it, so it must not suppress every later Stop.
         since = self.now() - SUPERVISOR_MAX_AGE
+        if harness == "claude":
+            self._close_answered_calls(execution, payload.get("transcript_path"), since)
         if (self.store.has_active_tool_operations(
                     execution.handle, execution.run_generation, since)
                 or self.store.active_child_executions(
@@ -572,13 +573,13 @@ def adapt_claude_codex(harness: str, event_name: str, payload: dict) -> AdapterR
         executable = Path(__file__).resolve().parents[2] / "bin" / "kanban-work"
 
         transcript = payload.get("transcript_path") if harness == "claude" else None
-        if not transcript_path_ok(transcript):
-            transcript = None
 
         def start_supervisor(handle: str, native_call_id: str):
             argv = [sys.executable, str(executable), "supervise", handle, native_call_id]
-            if transcript:
-                argv.append(transcript)
+            # Measured before the hook returns, so the call's result lies after it.
+            offset = transcript_size(transcript)
+            if offset is not None:
+                argv += [transcript, str(offset)]
             try:
                 subprocess.Popen(
                     argv,

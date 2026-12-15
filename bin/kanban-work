@@ -114,10 +114,15 @@ def main():
                 data = LifecycleQueue(store).drain(budget)
             finally:
                 store.close()
-        elif len(sys.argv) in {4, 5} and sys.argv[1] == "supervise":
+        elif len(sys.argv) in {4, 6} and sys.argv[1] == "supervise":
+            watch = ()
+            if len(sys.argv) == 6:
+                if not sys.argv[5].isdigit():
+                    raise BridgeError(422, "supervise offset must be a byte count")
+                watch = (sys.argv[4], int(sys.argv[5]))
             store = Store()
             try:
-                data = LifecycleQueue(store).supervise(*sys.argv[2:5])
+                data = LifecycleQueue(store).supervise(sys.argv[2], sys.argv[3], *watch)
             finally:
                 store.close()
         else:
@@ -126,7 +131,7 @@ def main():
                 "usage: kanban-work selftest; kanban-work --json instructions; "
                 "kanban-work hook --harness HARNESS --event EVENT; "
                 "kanban-work hook HARNESS EVENT; kanban-work drain [BUDGET_MS]; "
-                "kanban-work supervise HANDLE NATIVE_CALL_ID [TRANSCRIPT]",
+                "kanban-work supervise HANDLE NATIVE_CALL_ID [TRANSCRIPT OFFSET]",
             )
         emit(True, data=data)
         return 0

@@ -1,4 +1,4 @@
-"""Find a tool call's result in a Claude Code transcript.
+"""Find tool call results in a Claude Code transcript.
 
 A call that another PreToolUse hook denies gets a result entry but never a
 PostToolUse, so the transcript is the only sign that the call has ended.
@@ -11,8 +11,6 @@ import os
 import stat
 
 CHUNK = 1 << 20
-# A supervisor starts within moments of its call; its result cannot be older.
-SUPERVISOR_LOOKBACK = 1 << 20
 
 
 def transcript_path_ok(value) -> bool:
@@ -20,44 +18,73 @@ def transcript_path_ok(value) -> bool:
             and len(value) <= 4096 and "\0" not in value)
 
 
+def transcript_size(path) -> int | None:
+    if not transcript_path_ok(path):
+        return None
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+
+def _results(line: bytes, wanted: set[str]) -> set[str]:
+    try:
+        record = json.loads(line)
+        content = record["message"]["content"]
+    except (ValueError, TypeError, KeyError):
+        return set()
+    if not isinstance(content, list):
+        return set()
+    return {block["tool_use_id"] for block in content
+            if isinstance(block, dict) and block.get("type") == "tool_result"
+            and block.get("tool_use_id") in wanted}
+
+
 class ResultWatch:
-    """Scan a transcript for one call's result, reading each byte once."""
+    """Read a transcript's complete lines once each, collecting answered calls.
 
-    def __init__(self, path, native_call_id: str, lookback: int | None = None):
+    A transcript that was replaced (redaction renames a new file into place)
+    or truncated is read again from its start.
+    """
+
+    def __init__(self, path, offset: int = 0):
         self.path = path if transcript_path_ok(path) else None
-        self.offset = 0
-        if self.path is not None and lookback is not None:
-            try:
-                self.offset = max(os.stat(self.path).st_size - lookback, 0)
-            except OSError:
-                pass
-        # Claude writes "tool_use_id" only on the call's tool_result block.
-        self.needle = b'"tool_use_id":' + json.dumps(native_call_id).encode()
+        self.offset = max(offset, 0)
+        self.identity = None
 
-    def seen(self) -> bool:
-        if self.path is None:
-            return False
+    def answered(self, call_ids) -> set[str]:
+        wanted = {c for c in call_ids if isinstance(c, str)}
+        if self.path is None or not wanted:
+            return set()
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
-            return False
+            return set()
+        found: set[str] = set()
         try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return False
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return set()
+            identity = (info.st_dev, info.st_ino)
+            if self.identity is not None and identity != self.identity:
+                self.offset = 0
+            if info.st_size < self.offset:
+                self.offset = 0
+            self.identity = identity
             os.lseek(fd, self.offset, os.SEEK_SET)
-            tail = b""
+            # Quoted ids keep a prefix of one id from matching another.
+            needles = [json.dumps(c).encode() for c in wanted]
+            pending = b""
             while chunk := os.read(fd, CHUNK):
-                window = tail + chunk
-                if self.needle in window:
-                    return True
-                self.offset += len(chunk)
-                tail = window[-(len(self.needle) - 1):]
-            # Resume a little early so a needle split across reads is found.
-            self.offset = max(self.offset - len(tail), 0)
-            return False
+                lines = (pending + chunk).split(b"\n")
+                pending = lines.pop()
+                for line in lines:
+                    self.offset += len(line) + 1
+                    if any(n in line for n in needles):
+                        found |= _results(line, wanted)
+                if found >= wanted:
+                    break
+            return found
         finally:
             os.close(fd)
-
-
-def result_seen(path, native_call_id: str) -> bool:
-    return ResultWatch(path, native_call_id).seen()

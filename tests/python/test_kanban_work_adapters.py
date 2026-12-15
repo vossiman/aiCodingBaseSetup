@@ -20,6 +20,7 @@ from lib.kanban_work.events import EventIngestor
 from lib.kanban_work.queue import LifecycleQueue
 from lib.kanban_work.schema import BridgeError
 from lib.kanban_work.store import Store
+from lib.kanban_work.transcript import ResultWatch
 
 
 NOW = datetime(2026, 9, 12, 12, tzinfo=UTC)
@@ -539,13 +540,27 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(self.store.has_active_tool_operations(
             execution.handle, execution.run_generation))
 
-    def denied_call_transcript(self, call):
-        transcript = self.root / "session.jsonl"
-        transcript.write_text(json.dumps({"type": "user", "message": {"content": [{
+    @staticmethod
+    def tool_result_line(call):
+        return json.dumps({"type": "user", "message": {"content": [{
             "type": "tool_result", "tool_use_id": call, "is_error": True,
             "content": "PreToolUse:Bash hook error: Blocked",
-        }]}}, separators=(",", ":")) + "\n")
+        }]}}) + "\n"
+
+    def denied_call_transcript(self, call):
+        transcript = self.root / "session.jsonl"
+        transcript.write_text(self.tool_result_line(call))
         return str(transcript)
+
+    def test_watch_rereads_a_transcript_that_redaction_replaced(self):
+        path = self.root / "session.jsonl"
+        path.write_text("x" * 4096 + "\n")
+        watch = ResultWatch(str(path))
+        self.assertEqual(watch.answered(["denied-1"]), set())
+        replaced = self.root / "redacted.jsonl"
+        replaced.write_text(self.tool_result_line("denied-1"))
+        os.replace(replaced, path)
+        self.assertEqual(watch.answered(["denied-1"]), {"denied-1"})
 
     def test_a_call_another_hook_denied_does_not_defer_the_turn_stop(self):
         started = self.start("claude")
