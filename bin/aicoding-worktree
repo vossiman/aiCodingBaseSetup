@@ -1,10 +1,96 @@
 #!/usr/bin/env bash
-# Create isolated branch work without switching a shared checkout.
+# Create isolated branch work without switching a shared checkout, and remove
+# your own finished worktree again.
 set -euo pipefail
-if [[ $# -lt 1 || $# -gt 2 || "$1" == --help ]]; then
+
+usage() {
   echo 'Usage: aicoding-worktree <branch> [base-ref]'
+  echo '       aicoding-worktree --done [worktree-path]'
   echo 'Creates <repo-root>/.claude/worktrees/<branch>; never switches the shared checkout.'
-  [[ "${1:-}" == --help ]] && exit 0
+  echo '--done removes a merged, clean worktree (default: the current one) and its local'
+  echo 'branch, after copying its out/ files into the primary checkout'"'"'s out/.'
+}
+
+die() { echo "aicoding-worktree: $*" >&2; exit 1; }
+
+# A live agent session other than this one whose recorded cwd is inside $1.
+other_session_in() {
+  local target=$1 f pid sid cwd top
+  local self=${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-}}
+  for f in "$HOME"/.claude/sessions/*.json; do
+    [[ -f "$f" ]] || continue
+    pid=$(jq -r '.pid // empty' "$f" 2>/dev/null) || continue
+    sid=$(jq -r '.sessionId // empty' "$f" 2>/dev/null) || continue
+    cwd=$(jq -r '.cwd // empty' "$f" 2>/dev/null) || continue
+    [[ -n "$pid" && -n "$cwd" && "$sid" != "$self" && -d "/proc/$pid" ]] || continue
+    top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || continue
+    if [[ "$top" == "$target" ]]; then
+      printf '%s (%s)\n' "$(jq -r '.name // .sessionId' "$f")" "$cwd"
+      return 0
+    fi
+  done
+  return 1
+}
+
+done_mode() {
+  local wt common configured primary branch head heads base merged=no rel src dst conflicts=() who
+  wt=$(git -C "${1:-.}" rev-parse --show-toplevel)
+  common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)
+  [[ "$(git -C "$wt" rev-parse --absolute-git-dir)" != "$common" ]] \
+    || die "$wt is the primary checkout, not a linked worktree."
+  # A submodule keeps its git dir under the superproject's .git/modules.
+  if configured=$(git config -f "$common/config" core.worktree); then
+    primary=$(realpath -m -- "$common/$configured")
+  else
+    primary=$(dirname "$common")
+  fi
+  branch=$(git -C "$wt" branch --show-current)
+  head=$(git -C "$wt" rev-parse HEAD)
+
+  [[ -z "$(git -C "$wt" status --porcelain)" ]] \
+    || die "refusing: $wt has uncommitted or untracked files. Commit, deliver or discard them first."
+
+  if who=$(other_session_in "$wt"); then
+    die "refusing: another live session works in $wt: $who"
+  fi
+
+  git -C "$primary" fetch -q origin 2>/dev/null || echo 'warning: fetch from origin failed; checking against the last fetched state' >&2
+  base=$(git -C "$primary" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+  if git -C "$primary" merge-base --is-ancestor "$head" "$base" 2>/dev/null; then
+    merged=yes
+  elif [[ -n "$branch" ]] && command -v gh >/dev/null 2>&1; then
+    heads=$(cd "$wt" && gh pr list --head "$branch" --state merged --json headRefOid --jq '.[].headRefOid' 2>/dev/null) || heads=
+    if grep -qxF "$head" <<<"$heads"; then merged=yes; fi
+  fi
+  [[ $merged == yes ]] || die "refusing: $head is neither in $base nor the head of a merged PR. Merge it first."
+
+  if [[ -d "$wt/out" ]]; then
+    while IFS= read -r -d '' src; do
+      rel=${src#"$wt/out/"}
+      dst="$primary/out/$rel"
+      if [[ -e "$dst" ]] && ! cmp -s "$src" "$dst"; then conflicts+=("out/$rel"); fi
+    done < <(find "$wt/out" -type f -print0)
+    ((${#conflicts[@]} == 0)) \
+      || die "refusing: these out/ files differ from the primary checkout's, rename one and rerun: ${conflicts[*]}"
+    mkdir -p "$primary/out"
+    cp -a "$wt/out/." "$primary/out/"
+    echo "copied $wt/out/ into $primary/out/" >&2
+  fi
+
+  git -C "$primary" worktree remove "$wt"
+  [[ -z "$branch" ]] || git -C "$primary" branch -D "$branch" >&2
+  echo "removed worktree $wt${branch:+ and branch $branch}; continue in:" >&2
+  printf '%s\n' "$primary"
+}
+
+if [[ "${1:-}" == --done ]]; then
+  (($# <= 2)) || { usage >&2; exit 2; }
+  done_mode "${2:-}"
+  exit 0
+fi
+if [[ $# -lt 1 || $# -gt 2 || "$1" == --help ]]; then
+  if [[ "${1:-}" == --help ]]; then usage; exit 0; fi
+  usage >&2
   exit 2
 fi
 branch=$1

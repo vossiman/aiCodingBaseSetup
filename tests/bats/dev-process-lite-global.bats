@@ -34,7 +34,7 @@ section() {
   [[ "$c" == *'A repo with `docs/DEV_PROCESS.md` follows that document and its own skills.'* ]]
   [[ "$c" == *'`dev-process-lite`'* ]]
   [[ "$c" == *'`assess-run`'* ]]
-  [ "$(grep -c . <<<"$c")" -le 37 ]
+  [ "$(grep -c . <<<"$c")" -le 40 ]
   [[ "$c" == *'The `wrapup` skill is the owner'"'"'s end-of-session check of these rules, not a'* ]]
 }
 

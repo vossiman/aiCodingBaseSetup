@@ -292,7 +292,10 @@ size:
    that holds up in the code is fixed, or declined only with the owner's
    yes. When `tier.sh` prints `merge: ask`, or the repo's own instructions
    on the target branch say to ask, hand it over with one question instead.
-   Never end on a list of offers.
+   Never end on a list of offers. Once it is merged and any release the repo
+   requires has passed, run `aicoding-worktree --done` in your own worktree:
+   it moves `out/` files to the primary checkout, then removes the worktree
+   and its local branch.
 
 Antigravity is never its own reviewer: for rule 4 a single review uses Codex
 with its Sol family, and a council uses Codex Astra plus Claude Opus. Their
@@ -340,6 +343,8 @@ worktree at `<repo-root>/.claude/worktrees/<branch>` with `aicoding-worktree`
 or `git worktree add`; if already in a linked worktree, continue there.
 Never switch branches in a shared project or submodule checkout. Check for
 other worktrees before broad changes, and surface overlapping work.
+When your work is merged, `aicoding-worktree --done` removes your own
+worktree and local branch; never remove another session's.
 Subagent and swarm tools coordinate this session only. They do not message
 independent sessions. Use `review-by-harness` for
 a fresh independent reviewer; do not mistake that for cross-session messaging.

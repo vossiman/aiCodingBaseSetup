@@ -18,8 +18,8 @@ uses `origin/main` if present, otherwise HEAD, and prints the new path.
 Use that directory for subsequent edits, tests, commits and PR operations.
 Never switch the shared checkout's branch. Keep worktrees under
 `<repo-root>/.claude/worktrees/`, including Codex worktrees; ignore that path
-locally through `.git/info/exclude` if needed. Do not remove or reset an
-existing worktree to make room. Work inside the relevant submodule repository
+locally through `.git/info/exclude` if needed. Do not remove or reset another
+session's worktree to make room. Work inside the relevant submodule repository
 when changing its code; never commit an unmerged submodule pointer.
 
 Before a broad refactor, inspect `git worktree list --porcelain` and related
@@ -39,4 +39,12 @@ checks. Open the PR from this worktree. Follow the repository's merge policy.
 When sibling branches overlap, readiness decides merge order, not start order:
 a reviewed, green PR announces its touched files and merges, and the other
 branch rebases once (global Parallel-session coordination rule).
-Only remove a worktree after its work is delivered and its tree is clean.
+When the PR has merged and any release the repository requires has passed,
+remove your own worktree: run `aicoding-worktree --done` in it, or pass its
+path from the primary checkout. It refuses a dirty tree, an unmerged head
+(a squash merge counts when `gh` reports the PR merged) and a worktree that
+another live session works in. It copies the worktree's `out/` files into
+the primary checkout's `out/` first, refusing if a file there differs, then
+removes the worktree and its local branch and prints the primary checkout's
+path to continue in. Removing your own finished worktree is part of done;
+`wrapup` only checks it.

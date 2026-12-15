@@ -85,7 +85,10 @@ size:
    that holds up in the code is fixed, or declined only with the owner's
    yes. When `tier.sh` prints `merge: ask`, or the repo's own instructions
    on the target branch say to ask, hand it over with one question instead.
-   Never end on a list of offers.
+   Never end on a list of offers. Once it is merged and any release the repo
+   requires has passed, run `aicoding-worktree --done` in your own worktree:
+   it moves `out/` files to the primary checkout, then removes the worktree
+   and its local branch.
 
 The `dev-process-lite` skill adds the overseer log, the routes table and the
 worker rules when a session delegates implementation to workers or runs
