@@ -38,6 +38,18 @@ teardown() { rm -rf "$HOME"; }
   run bash "$HOOK" codex PreToolUse <<<"$allowed"
   [ "$status" -eq 0 ]
   [ "$(cat "$HOME/stdin.log")" = "$allowed" ]
+
+  # The merge gate denies too; it must be asked as the Codex pre phase.
+  rm -f "$HOME/argv.log"
+  mkdir "$HOME/hooks"
+  cp "$HOOK" "$BLUEPRINT_ROOT/configs/claude/hooks/bw-deny-files.sh" "$HOME/hooks/"
+  cat > "$HOME/hooks/dev-process-gate.sh" <<'GATE'
+[ "$*" = "codex pre" ] || exit 0
+printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}\n'
+GATE
+  run bash "$HOME/hooks/kanban-work-hook.sh" codex PreToolUse <<<"$allowed"
+  [ "$status" -eq 0 ]
+  [ ! -e "$HOME/argv.log" ]
 }
 
 @test "Claude config routes lifecycle events through the shared wrapper" {
