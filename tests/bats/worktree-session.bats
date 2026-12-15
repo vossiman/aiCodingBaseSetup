@@ -75,7 +75,7 @@ work_in() {
   [ "$(cat out/r/x.txt)" = report ]
 }
 
-@test "done: refuses a dirty, hidden-edit, unmerged, ignored-file, out/-conflicting or nested worktree and removes nothing" {
+@test "done: refuses a dirty, hidden-edit, unmerged, mid-rebase, ignored-file, out/-conflicting or nested worktree and removes nothing" {
   with_origin
   work_in feat/b
   wt="$REPO/.claude/worktrees/feat/b"
@@ -87,6 +87,10 @@ work_in() {
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'is not in origin/main'* ]]
   git push -q origin feat/b:main
+  mkdir "$(git -C "$wt" rev-parse --absolute-git-dir)/rebase-merge"
+  run "$HELPER" --done "$wt"
+  [ "$status" -eq 1 ]; [[ "$output" == *'git operation is in progress'* ]]
+  rmdir "$(git -C "$wt" rev-parse --absolute-git-dir)/rebase-merge"
   echo wip > "$wt/new.txt"
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'untracked files outside out/'* ]]

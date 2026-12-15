@@ -305,7 +305,7 @@ size:
    Never end on a list of offers. Once it is merged and any release the repo
    requires has passed, run `aicoding-worktree --done` in your own worktree:
    it moves `out/` files to the primary checkout, then removes the worktree
-   and its local branch.
+   and its local branch (squash merge: manual steps in `worktree-session`).
 
 The `dev-process-lite` skill adds the overseer log, the routes table and the
 worker rules when a session delegates implementation to workers or runs

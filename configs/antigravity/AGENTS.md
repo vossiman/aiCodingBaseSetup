@@ -295,7 +295,7 @@ size:
    Never end on a list of offers. Once it is merged and any release the repo
    requires has passed, run `aicoding-worktree --done` in your own worktree:
    it moves `out/` files to the primary checkout, then removes the worktree
-   and its local branch.
+   and its local branch (squash merge: manual steps in `worktree-session`).
 
 Antigravity is never its own reviewer: for rule 4 a single review uses Codex
 with its Sol family, and a council uses Codex Astra plus Claude Opus. Their

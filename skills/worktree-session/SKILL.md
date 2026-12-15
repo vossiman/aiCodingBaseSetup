@@ -45,7 +45,8 @@ path from the primary checkout. Stop your own background tasks in it first.
 It refuses tracked changes (also ones hidden by index flags), untracked files
 outside `out/`, ignored files that are not copies of the primary checkout's
 (explicitly ignored directories count as build output and go), a head not in
-origin's default branch, and any git checkout nested inside it (clean up a
+origin's default branch, a git operation in progress (rebase, merge,
+cherry-pick, bisect), a mount point inside it, and any git checkout nested inside it (clean up a
 review worktree with review-by-harness `cleanup.sh` first). It does not look
 for other sessions: run it only on your own worktree. After a squash merge it
 refuses too; check the PR yourself, copy `out/` and any ignored file you keep
