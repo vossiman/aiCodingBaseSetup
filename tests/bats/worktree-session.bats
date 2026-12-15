@@ -91,10 +91,10 @@ work_in() {
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'untracked files outside out/'* ]]
   rm "$wt/new.txt"
-  printf '.env\n' >> .git/info/exclude; echo token > "$wt/.env"
+  printf '.env\n' >> .git/info/exclude; mkdir "$wt/scratch"; echo token > "$wt/scratch/.env"
   run "$HELPER" --done "$wt"
-  [ "$status" -eq 1 ]; [[ "$output" == *'ignored files'*'.env'* ]]
-  rm "$wt/.env"
+  [ "$status" -eq 1 ]; [[ "$output" == *'ignored files'*'scratch/.env'* ]]
+  rm -r "$wt/scratch"
   mkdir -p out "$wt/out"; echo mine > out/x.txt; echo theirs > "$wt/out/x.txt"
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'out/x.txt'* ]]
@@ -105,7 +105,7 @@ work_in() {
   [ "$status" -eq 1 ]; [[ "$output" == *'another worktree lives inside'* ]]
   git worktree remove "$wt/.claude/worktrees/review"
   mkfifo "$TEST_DIR/hold"
-  (cd "$wt" && touch "$TEST_DIR/ready" && CLAUDE_CODE_SESSION_ID=peer exec cat "$TEST_DIR/hold" >/dev/null) &
+  (cd "$wt" && touch "$TEST_DIR/ready" && CODEX_THREAD_ID=peer exec cat "$TEST_DIR/hold" >/dev/null) &
   for _ in $(seq 50); do [ -e "$TEST_DIR/ready" ] && break; sleep 0.1; done
   sleep 0.1
   run "$HELPER" --done "$wt"
