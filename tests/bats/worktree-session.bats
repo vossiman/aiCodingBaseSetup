@@ -80,10 +80,15 @@ work_in() {
   [ "$(cat out/r/x.txt)" = report ]
 }
 
-@test "done: refuses a dirty, unmerged, ignored-file, out/-conflicting, nested or occupied worktree and removes nothing" {
+@test "done: refuses a dirty, hidden-edit, unmerged, ignored-file, out/-conflicting, nested or occupied worktree and removes nothing" {
   with_origin
   work_in feat/b
   wt="$REPO/.claude/worktrees/feat/b"
+  echo a > "$wt/t"; git -C "$wt" add t; git -C "$wt" -c user.name=t -c user.email=t@t commit -qm t
+  git -C "$wt" update-index --assume-unchanged t; echo edited > "$wt/t"
+  run "$HELPER" --done "$wt"
+  [ "$status" -eq 1 ]; [[ "$output" == *'t (index flag hides edits)'* ]]
+  git -C "$wt" update-index --no-assume-unchanged t; git -C "$wt" checkout -q t
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'neither in origin/main nor the head of a merged PR'* ]]
   export GH_MERGED=$(git -C "$wt" rev-parse HEAD)

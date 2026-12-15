@@ -45,9 +45,10 @@ path from the primary checkout. It refuses tracked changes, untracked files
 outside `out/`, ignored files that are not copies of the primary checkout's
 (ignored directories count as build output and go), an unmerged head (a squash merge counts when `gh` reports the
 PR merged on origin's repository), worktrees nested inside it (clean up a
-review worktree with review-by-harness `cleanup.sh` first), and any process
-outside its own shell chain whose working directory is inside the worktree,
-whichever harness started it (in its own PID namespace only). It copies the worktree's `out/` files into the
+review worktree with review-by-harness `cleanup.sh` first), and a process of
+another session, of any harness, whose working directory it can see inside the
+worktree. Processes carrying your own session ID do not block it, so finish
+your own background writers first. It copies the worktree's `out/` files into the
 primary checkout's `out/` first, refusing if a file there differs, then
 removes the worktree and its local branch and prints the primary checkout's
 path to continue in. Removing your own finished worktree is part of done, so

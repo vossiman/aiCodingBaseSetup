@@ -46,7 +46,8 @@ other_process_in() {
     ours=no p=$pid
     # Its own chain, siblings from the same command line (a pipe into tail), and
     # anything carrying this session's ID, such as the harness's detached hooks.
-    env=$(tr '\0' '\n' < "$d/environ" 2>/dev/null) || env=
+    # Only the two IDs ever reach a variable: the rest of the environment may hold secrets.
+    env=$(grep -z -E '^(CLAUDE_CODE_SESSION_ID|CODEX_THREAD_ID)=' "$d/environ" 2>/dev/null | tr '\0' '\n') || env=
     env="CLAUDE_CODE_SESSION_ID=$(sed -n 's/^CLAUDE_CODE_SESSION_ID=//p' <<<"$env") CODEX_THREAD_ID=$(sed -n 's/^CODEX_THREAD_ID=//p' <<<"$env")"
     if grep -qxF "$pid" <<<"$mine"; then ours=yes
     elif [[ "$env" == "$self" ]]; then
@@ -69,6 +70,7 @@ other_process_in() {
 github_repo() {
   local url
   url=$(git -C "$1" config --get remote.origin.url 2>/dev/null) || return 0
+  url=${url%/}
   url=${url%.git}
   case "$url" in
     https://github.com/*/*) printf 'github.com/%s\n' "${url#https://github.com/}" ;;
@@ -97,6 +99,10 @@ check_removable() {
     esac
   done < <(git -C "$wt" status --porcelain -z --untracked-files=all
             git -C "$wt" status --porcelain -z --untracked-files=normal --ignored=matching | grep -z '^!! ' || true)
+  # assume-unchanged (lower-case tag) and skip-worktree (S) hide edits from git status.
+  while IFS= read -r -d '' entry; do
+    [[ "${entry:0:1}" =~ [a-zS] ]] && dirty+=("${entry:2} (index flag hides edits)")
+  done < <(git -C "$wt" ls-files -v -z)
   ((${#dirty[@]} == 0)) \
     || die "refusing: $wt has changes or untracked files outside out/: ${dirty[*]}. Commit, deliver or discard them first."
   ((${#kept[@]} == 0)) \
@@ -118,7 +124,7 @@ check_removable() {
 
 done_mode() {
   local wt common configured primary branch head heads base repo pr_branch merged=no
-  local src rel dst d conflicts=() copied=()
+  local src rel dst d stage default conflicts=() pending=()
   wt=$(git -C "${1:-.}" rev-parse --show-toplevel)
   common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)
   [[ "$(git -C "$wt" rev-parse --absolute-git-dir)" != "$common" ]] \
@@ -140,7 +146,10 @@ done_mode() {
   branch=$(git -C "$wt" branch --show-current)
   head=$(git -C "$wt" rev-parse HEAD)
 
-  base=$(git -C "$primary" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null || echo refs/remotes/origin/main)
+  base=$(git -C "$primary" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) || {
+    base=refs/remotes/origin/main
+    git -C "$primary" rev-parse -q --verify refs/remotes/origin/main >/dev/null || base=refs/remotes/origin/master
+  }
   if git -C "$primary" rev-parse -q --verify "$base^{commit}" >/dev/null \
     && git -C "$primary" merge-base --is-ancestor "$head" "$base"; then
     merged=yes
@@ -150,17 +159,19 @@ done_mode() {
     # It stays configured after a prune removed the tracking ref.
     pr_branch=$(git -C "$wt" for-each-ref --format='%(upstream:remoteref)' "refs/heads/$branch")
     pr_branch=${pr_branch#refs/heads/}
-    pr_branch=${pr_branch:-$branch}
-    heads=$(gh pr list --repo "$repo" --head "$pr_branch" --state merged --json headRefOid --jq '.[].headRefOid' 2>/dev/null) || heads=
-    if grep -qxF "$head" <<<"$heads"; then merged=yes; fi
+    for pr_branch in "$branch" ${pr_branch:+"$pr_branch"}; do
+      heads=$(gh pr list --repo "$repo" --head "$pr_branch" --state merged --json headRefOid --jq '.[].headRefOid' 2>/dev/null) || heads=
+      if grep -qxF "$head" <<<"$heads"; then merged=yes; break; fi
+    done
   fi
   [[ $merged == yes ]] || die "refusing: $head is neither in ${base#refs/remotes/} nor the head of a merged PR on origin. Merge it first."
 
   if [[ -d "$wt/out" ]]; then
     [[ ! -L "$primary/out" ]] || die "refusing: $primary/out is a symlink."
-    while IFS= read -r -d '' src; do
-      rel=${src#"$wt/out/"}
-      dst="$primary/out/$rel"
+    # Untracked and ignored files only; tracked ones are in the repo and go with the worktree.
+    while IFS= read -r -d '' rel; do
+      rel=${rel#out/}
+      src="$wt/out/$rel" dst="$primary/out/$rel"
       d=$(dirname "$dst")
       while [[ "$d" != "$primary/out" && "$d" != / ]]; do
         if [[ -L "$d" ]]; then conflicts+=("out/${d#"$primary/out/"} (a symlink in the primary checkout)"); fi
@@ -168,23 +179,32 @@ done_mode() {
       done
       if [[ ! -f "$src" || -L "$src" ]]; then
         conflicts+=("out/$rel (not a regular file)")
-      elif [[ -e "$dst" || -L "$dst" ]] && { [[ -L "$dst" ]] || ! cmp -s "$src" "$dst"; }; then
+      elif [[ -e "$dst" || -L "$dst" ]] && { [[ ! -f "$dst" || -L "$dst" ]] || ! cmp -s "$src" "$dst"; }; then
         conflicts+=("out/$rel")
+      else
+        pending+=("$rel")
       fi
-    done < <(find "$wt/out" ! -type d -print0)
+    done < <(git -C "$wt" --literal-pathspecs ls-files -z --others -- out/)
     ((${#conflicts[@]} == 0)) \
       || die "refusing: these out/ entries differ from the primary checkout's or are not plain files; rename or remove one and rerun: ${conflicts[*]}"
-    mkdir -p "$primary/out"
-    cp -a -n "$wt/out/." "$primary/out/"
-    copied=()
-    while IFS= read -r -d '' src; do
-      cmp -s "$src" "$primary/out/${src#"$wt/out/"}" || die "copy of $src did not land intact; nothing removed."
-      copied+=("$src")
-    done < <(find "$wt/out" -type f -print0)
-    # Remove only verified copies that git does not track; tracked ones go with the worktree.
-    for src in "${copied[@]}"; do
-      git -C "$wt" ls-files --error-unmatch -- "${src#"$wt/"}" >/dev/null 2>&1 || rm -f -- "$src"
+    # Move each file out of the worktree in one rename before verifying it, so a
+    # writer that replaces it meanwhile creates a new file the last check sees.
+    stage="$common/aicoding-worktree-done.$$"
+    for rel in "${pending[@]}"; do
+      mkdir -p "$(dirname "$stage/$rel")" "$(dirname "$primary/out/$rel")"
+      mv -- "$wt/out/$rel" "$stage/$rel"
+      if [[ -e "$primary/out/$rel" ]]; then
+        cmp -s "$stage/$rel" "$primary/out/$rel" \
+          || die "refusing: out/$rel changed during the copy; your file is kept at $stage/$rel."
+        rm -f -- "$stage/$rel"
+      else
+        cp -a -n -- "$stage/$rel" "$primary/out/$rel"
+        cmp -s "$stage/$rel" "$primary/out/$rel" \
+          || die "copy of out/$rel did not land intact; your file is kept at $stage/$rel."
+        rm -f -- "$stage/$rel"
+      fi
     done
+    rm -rf -- "$stage"
     find "$wt/out" -mindepth 1 -type d -empty -delete
     [[ -z "$(git -C "$wt" status --porcelain --untracked-files=all --ignored=matching -- out/)" ]] \
       || die "refusing: new files appeared in $wt/out during the copy; rerun."
@@ -195,12 +215,19 @@ done_mode() {
   check_removable "$wt" "$primary"
   [[ "$(git -C "$wt" rev-parse HEAD)" == "$head" ]] || die "refusing: $wt moved to another commit during the checks."
   git -C "$primary" worktree remove "$wt"
+  default=${base#refs/remotes/origin/}
   if [[ -n "$branch" ]] && grep -qxF "branch refs/heads/$branch" <<<"$(git -C "$primary" worktree list --porcelain)"; then
     echo "branch $branch is checked out in another worktree; left it in place." >&2
     branch=
+  elif [[ "$branch" == "$default" ]]; then
+    echo "branch $branch is the default branch; left it in place." >&2
+    branch=
   fi
-  [[ -z "$branch" ]] || git -C "$primary" update-ref -d "refs/heads/$branch" "$head" \
-    || die "worktree removed, but branch $branch moved off the verified $head; left it in place."
+  if [[ -n "$branch" ]]; then
+    git -C "$primary" update-ref -d "refs/heads/$branch" "$head" \
+      || die "worktree removed, but branch $branch moved off the verified $head; left it in place."
+    git -C "$primary" config --remove-section "branch.$branch" 2>/dev/null || true
+  fi
   echo "removed worktree $wt${branch:+ and branch $branch}; continue in:" >&2
   printf '%s\n' "$primary"
 }
