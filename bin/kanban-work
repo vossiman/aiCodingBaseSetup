@@ -114,10 +114,10 @@ def main():
                 data = LifecycleQueue(store).drain(budget)
             finally:
                 store.close()
-        elif len(sys.argv) == 4 and sys.argv[1] == "supervise":
+        elif len(sys.argv) in {4, 5} and sys.argv[1] == "supervise":
             store = Store()
             try:
-                data = LifecycleQueue(store).supervise(sys.argv[2], sys.argv[3])
+                data = LifecycleQueue(store).supervise(*sys.argv[2:5])
             finally:
                 store.close()
         else:
@@ -126,7 +126,7 @@ def main():
                 "usage: kanban-work selftest; kanban-work --json instructions; "
                 "kanban-work hook --harness HARNESS --event EVENT; "
                 "kanban-work hook HARNESS EVENT; kanban-work drain [BUDGET_MS]; "
-                "kanban-work supervise HANDLE NATIVE_CALL_ID",
+                "kanban-work supervise HANDLE NATIVE_CALL_ID [TRANSCRIPT]",
             )
         emit(True, data=data)
         return 0

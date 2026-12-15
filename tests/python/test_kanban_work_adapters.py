@@ -539,6 +539,36 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(self.store.has_active_tool_operations(
             execution.handle, execution.run_generation))
 
+    def denied_call_transcript(self, call):
+        transcript = self.root / "session.jsonl"
+        transcript.write_text(json.dumps({"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": call, "is_error": True,
+            "content": "PreToolUse:Bash hook error: Blocked",
+        }]}}, separators=(",", ":")) + "\n")
+        return str(transcript)
+
+    def test_a_call_another_hook_denied_does_not_defer_the_turn_stop(self):
+        started = self.start("claude")
+        self.prompt()
+        self.pre("claude", "Bash", {"command": "x"}, call="denied-1")
+        result = self.adapter.adapt("claude", "Stop", {
+            **self.prompt_payload(), "hook_event_name": "Stop",
+            "transcript_path": self.denied_call_transcript("denied-1"),
+        })
+        self.assertEqual(result.lifecycle["status"], "observed")
+        self.assertFalse(self.store.tool_operation(started["handle"], "denied-1")["active"])
+
+    def test_supervisor_of_a_denied_call_exits_without_sleeping(self):
+        started = self.start("claude")
+        self.prompt()
+        self.pre("claude", "Bash", {"command": "x"}, call="denied-1")
+        with mock.patch("lib.kanban_work.queue.time.sleep") as sleep:
+            result = self.queue.supervise(started["handle"], "denied-1",
+                                          self.denied_call_transcript("denied-1"))
+        sleep.assert_not_called()
+        self.assertEqual(result["iterations"], 0)
+        self.assertFalse(self.store.tool_operation(started["handle"], "denied-1")["active"])
+
     def test_codex_child_tools_correlate_with_child_turn_not_parent_turn(self):
         self.start("codex")
         self.prompt("codex", turn="parent-turn")

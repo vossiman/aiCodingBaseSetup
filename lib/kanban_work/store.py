@@ -765,6 +765,22 @@ class Store:
                 (_stamp(observed_at), handle, run_generation),
             )
 
+    def active_tool_call_ids(self, handle: str, run_generation: str) -> list[str]:
+        return [row[0] for row in self._connection.execute(
+            "SELECT native_call_id FROM tool_operations "
+            "WHERE handle=? AND run_generation=? AND active=1",
+            (handle, run_generation),
+        )]
+
+    def close_tool_operation(self, handle: str, run_generation: str, native_call_id: str,
+                             observed_at: datetime) -> bool:
+        with self._immediate() as db:
+            return db.execute(
+                "UPDATE tool_operations SET active=0,latest_native_event_at=? "
+                "WHERE handle=? AND run_generation=? AND native_call_id=? AND active=1",
+                (_stamp(observed_at), handle, run_generation, native_call_id),
+            ).rowcount == 1
+
     def tool_operation(self, handle: str, native_call_id: str) -> dict | None:
         row = self._connection.execute(
             "SELECT run_generation,active,started_at,latest_native_event_at,last_activity_at "
