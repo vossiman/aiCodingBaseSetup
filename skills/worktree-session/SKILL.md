@@ -41,16 +41,16 @@ a reviewed, green PR announces its touched files and merges, and the other
 branch rebases once (global Parallel-session coordination rule).
 When the PR has merged and any release the repository requires has passed,
 remove your own worktree: run `aicoding-worktree --done` in it, or pass its
-path from the primary checkout. It refuses tracked changes, untracked files
+path from the primary checkout. Stop your own background tasks in it first.
+It refuses tracked changes (also ones hidden by index flags), untracked files
 outside `out/`, ignored files that are not copies of the primary checkout's
-(ignored directories count as build output and go), an unmerged head (a squash merge counts when `gh` reports the
-PR merged on origin's repository), worktrees nested inside it (clean up a
-review worktree with review-by-harness `cleanup.sh` first), and a process of
-another session, of any harness, whose working directory it can see inside the
-worktree. Processes carrying your own session ID do not block it, so finish
-your own background writers first. It copies the worktree's `out/` files into the
-primary checkout's `out/` first, refusing if a file there differs, then
-removes the worktree and its local branch and prints the primary checkout's
-path to continue in. Removing your own finished worktree is part of done, so
-do not leave it for `wrapup`; an owner-invoked `wrapup` removes one that was
-missed.
+(explicitly ignored directories count as build output and go), a head not in
+origin's default branch, and any git checkout nested inside it (clean up a
+review worktree with review-by-harness `cleanup.sh` first). It does not look
+for other sessions: run it only on your own worktree. After a squash merge it
+refuses too; check the PR yourself and use `git worktree remove`. It moves the
+worktree's untracked `out/` files into the primary checkout's `out/` first,
+refusing if a file there differs, then removes the worktree and its local
+branch and prints the primary checkout's path to continue in. Removing your
+own finished worktree is part of done, so do not leave it for `wrapup`; an
+owner-invoked `wrapup` removes one that was missed.

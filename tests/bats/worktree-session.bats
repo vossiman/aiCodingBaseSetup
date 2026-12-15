@@ -46,18 +46,13 @@ teardown() { cd /; rm -rf "$TEST_DIR"; }
   [ "$status" -ne 0 ]
 }
 
-# --done helpers: a bare origin that answers as github.com/o/r, and a gh stub
-# that reports $GH_MERGED as a merged PR head only when asked about o/r.
+# --done helper: a bare origin whose main the tests advance by pushing.
 with_origin() {
   git init -q --bare "$TEST_DIR/origin.git"
-  git config url."$TEST_DIR/origin.git".insteadOf https://github.com/o/r
-  git remote add origin https://github.com/o/r
+  git remote add origin "$TEST_DIR/origin.git"
   git push -q origin main
   git remote set-head origin main
-  mkdir -p "$TEST_DIR/bin"
-  printf '#!/bin/sh\ncase "$*" in *"--repo github.com/o/r "*) [ -n "$GH_MERGED" ] && echo "$GH_MERGED";; esac\nexit 0\n' > "$TEST_DIR/bin/gh"
-  chmod +x "$TEST_DIR/bin/gh"
-  export PATH="$TEST_DIR/bin:$PATH" GH_MERGED= AICODINGSETUP_SKIP_NETWORK= CODEX_THREAD_ID= CLAUDE_CODE_SESSION_ID=me
+  export AICODINGSETUP_SKIP_NETWORK=
 }
 work_in() {
   "$HELPER" "$1" origin/main >/dev/null 2>&1
@@ -80,7 +75,7 @@ work_in() {
   [ "$(cat out/r/x.txt)" = report ]
 }
 
-@test "done: refuses a dirty, hidden-edit, unmerged, ignored-file, out/-conflicting, nested or occupied worktree and removes nothing" {
+@test "done: refuses a dirty, hidden-edit, unmerged, ignored-file, out/-conflicting or nested worktree and removes nothing" {
   with_origin
   work_in feat/b
   wt="$REPO/.claude/worktrees/feat/b"
@@ -90,8 +85,8 @@ work_in() {
   [ "$status" -eq 1 ]; [[ "$output" == *'t (index flag hides edits)'* ]]
   git -C "$wt" update-index --no-assume-unchanged t; git -C "$wt" checkout -q t
   run "$HELPER" --done "$wt"
-  [ "$status" -eq 1 ]; [[ "$output" == *'neither in origin/main nor the head of a merged PR'* ]]
-  export GH_MERGED=$(git -C "$wt" rev-parse HEAD)
+  [ "$status" -eq 1 ]; [[ "$output" == *'is not in origin/main'* ]]
+  git push -q origin feat/b:main
   echo wip > "$wt/new.txt"
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'untracked files outside out/'* ]]
@@ -109,22 +104,7 @@ work_in() {
   run "$HELPER" --done "$wt"
   [ "$status" -eq 1 ]; [[ "$output" == *'another worktree lives inside'* ]]
   git worktree remove "$wt/.claude/worktrees/review"
-  mkfifo "$TEST_DIR/hold"
-  (cd "$wt" && touch "$TEST_DIR/ready" && CODEX_THREAD_ID=peer exec cat "$TEST_DIR/hold" >/dev/null) &
-  for _ in $(seq 50); do [ -e "$TEST_DIR/ready" ] && break; sleep 0.1; done
-  sleep 0.1
   run "$HELPER" --done "$wt"
-  echo > "$TEST_DIR/hold"; wait
-  [ "$status" -eq 1 ]; [[ "$output" == *'another process works in'* ]]
-  [ -d "$wt" ]
-  # Squash-merged: not an ancestor of main, but gh reports it merged on origin's repo.
-  # A detached process of this same session (a harness hook) does not block it.
-  mkfifo "$TEST_DIR/own"; rm -f "$TEST_DIR/ready"
-  (cd "$wt" && touch "$TEST_DIR/ready" && exec setsid cat "$TEST_DIR/own" >/dev/null) &
-  for _ in $(seq 50); do [ -e "$TEST_DIR/ready" ] && break; sleep 0.1; done
-  sleep 0.1
-  run "$HELPER" --done "$wt"
-  echo > "$TEST_DIR/own"; wait
   [ "$status" -eq 0 ]
   [ ! -e "$wt" ]
 }

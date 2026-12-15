@@ -13,77 +13,10 @@ usage() {
 
 die() { echo "aicoding-worktree: $*" >&2; exit 1; }
 
-# Parent PID; the command name in /proc/PID/stat may hold spaces, so count from the last ")".
-ppid_of() {
-  local stat
-  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
-  stat=${stat##*)}
-  set -- $stat
-  printf '%s\n' "$2"
-}
-
-# Every process this helper descends from, so its own shell is not "another session".
-ancestors() {
-  local pid=$$
-  while [[ -n "$pid" && "$pid" != 0 ]]; do
-    printf '%s\n' "$pid"
-    pid=$(ppid_of "$pid") || break
-  done
-}
-
-# A live process of another session (or of none) whose cwd is inside $1, on any
-# harness. Only this PID namespace is visible.
-other_process_in() {
-  local target=$1 mine d pid cwd p ours env self
-  mine=$(ancestors)
-  # Both IDs must match, as in aicoding-stop: a Codex session started from a
-  # Claude session inherits the Claude ID.
-  self="CLAUDE_CODE_SESSION_ID=${CLAUDE_CODE_SESSION_ID:-} CODEX_THREAD_ID=${CODEX_THREAD_ID:-}"
-  for d in /proc/[0-9]*; do
-    pid=${d#/proc/}
-    cwd=$(readlink "$d/cwd" 2>/dev/null) || continue
-    [[ "$cwd" == "$target" || "$cwd" == "$target"/* ]] || continue
-    ours=no p=$pid
-    # Its own chain, siblings from the same command line (a pipe into tail), and
-    # anything carrying this session's ID, such as the harness's detached hooks.
-    # Only the two IDs ever reach a variable: the rest of the environment may hold secrets.
-    env=$(grep -z -E '^(CLAUDE_CODE_SESSION_ID|CODEX_THREAD_ID)=' "$d/environ" 2>/dev/null | tr '\0' '\n') || env=
-    env="CLAUDE_CODE_SESSION_ID=$(sed -n 's/^CLAUDE_CODE_SESSION_ID=//p' <<<"$env") CODEX_THREAD_ID=$(sed -n 's/^CODEX_THREAD_ID=//p' <<<"$env")"
-    if grep -qxF "$pid" <<<"$mine"; then ours=yes
-    elif [[ "$env" == "$self" ]]; then
-      [[ "$self" == 'CLAUDE_CODE_SESSION_ID= CODEX_THREAD_ID=' ]] || ours=yes
-      [[ "$(ppid_of "$pid")" != "$PPID" ]] || ours=yes
-    fi
-    while [[ $ours == no && -n "$p" && "$p" != 0 ]]; do
-      [[ "$p" == "$$" ]] && ours=yes
-      p=$(ppid_of "$p") || break
-    done
-    if [[ $ours == no ]]; then
-      printf 'pid %s (%s)\n' "$pid" "$(cat "$d/comm" 2>/dev/null)"
-      return 0
-    fi
-  done
-  return 1
-}
-
-# github.com/owner/name of a github.com origin URL, or nothing.
-github_repo() {
-  local url
-  url=$(git -C "$1" config --get remote.origin.url 2>/dev/null) || return 0
-  url=${url%/}
-  url=${url%.git}
-  case "$url" in
-    https://github.com/*/*) printf 'github.com/%s\n' "${url#https://github.com/}" ;;
-    git@github.com:*/*) printf 'github.com/%s\n' "${url#git@github.com:}" ;;
-    ssh://git@github.com/*/*) printf 'github.com/%s\n' "${url#ssh://git@github.com/}" ;;
-    ssh://git@ssh.github.com:443/*/*) printf 'github.com/%s\n' "${url#ssh://git@ssh.github.com:443/}" ;;
-  esac
-}
-
 # Refuses unless $wt is clean apart from out/ and disposable ignored directories,
-# and no worktree or other process lives inside it.
+# and no other checkout lives inside it.
 check_removable() {
-  local wt=$1 primary=$2 entry path who
+  local wt=$1 primary=$2 entry path
   local -a dirty=() kept=()
   while IFS= read -r -d '' entry; do
     path=${entry:3}
@@ -116,14 +49,10 @@ check_removable() {
   entry=$(find "$wt" -mindepth 2 -name .git -print -quit 2>/dev/null)
   [[ -z "$entry" ]] \
     || die "refusing: a git checkout lives inside $wt: ${entry%/.git}. Clean it up first."
-
-  if who=$(other_process_in "$wt"); then
-    die "refusing: another process works in $wt: $who. Stop it if this session started it (a background task or server), else leave the worktree to its owner."
-  fi
 }
 
 done_mode() {
-  local wt common configured primary branch head heads base repo pr_branch merged=no
+  local wt common configured primary branch head base merged=no
   local src rel dst d stage default conflicts=() pending=()
   wt=$(git -C "${1:-.}" rev-parse --show-toplevel)
   common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)
@@ -153,18 +82,8 @@ done_mode() {
   if git -C "$primary" rev-parse -q --verify "$base^{commit}" >/dev/null \
     && git -C "$primary" merge-base --is-ancestor "$head" "$base"; then
     merged=yes
-  elif [[ -n "$branch" && "${AICODINGSETUP_SKIP_NETWORK:-}" != 1 ]] && command -v gh >/dev/null 2>&1 \
-    && repo=$(github_repo "$primary") && [[ -n "$repo" ]]; then
-    # The PR's head branch is the upstream's name, which may differ from the local one.
-    # It stays configured after a prune removed the tracking ref.
-    pr_branch=$(git -C "$wt" for-each-ref --format='%(upstream:remoteref)' "refs/heads/$branch")
-    pr_branch=${pr_branch#refs/heads/}
-    for pr_branch in "$branch" ${pr_branch:+"$pr_branch"}; do
-      heads=$(gh pr list --repo "$repo" --head "$pr_branch" --state merged --json headRefOid --jq '.[].headRefOid' 2>/dev/null) || heads=
-      if grep -qxF "$head" <<<"$heads"; then merged=yes; break; fi
-    done
   fi
-  [[ $merged == yes ]] || die "refusing: $head is neither in ${base#refs/remotes/} nor the head of a merged PR on origin. Merge it first."
+  [[ $merged == yes ]] || die "refusing: $head is not in ${base#refs/remotes/}. Merge it first. After a squash merge, check the PR yourself and remove the worktree with git worktree remove."
 
   if [[ -d "$wt/out" ]]; then
     [[ ! -L "$primary/out" ]] || die "refusing: $primary/out is a symlink."
