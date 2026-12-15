@@ -108,6 +108,10 @@ Both agents create implementation worktrees under
 rule. Existing paths/branches are never reset. Already-linked worktrees are
 reused for their current branch. The shared skill adds overlap checks and
 handoff guidance.
+`aicoding-worktree --done` removes a session's own merged, clean worktree and
+its local branch, after moving its untracked `out/` files to the primary
+checkout. It does not look for other sessions working in the worktree, and it
+accepts only heads already in origin's default branch, not squash merges.
 
 Claude ListAgents/SendMessage is independent-session messaging. Codex's
 subagent tools are coordination inside a task tree. Neither is a native

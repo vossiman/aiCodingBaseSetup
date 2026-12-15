@@ -125,7 +125,9 @@ The owner's explicit invocation authorizes these, for work that is mine:
   waives no review. Unless the tier is `none` or the owner waived the review,
   the review rounds must be over as the `review-by-harness` skill counts them,
   with only fixes for its findings after the last reviewed head
-- delete this session's merged worktrees and local branches
+- remove this session's merged worktrees and local branches with
+  `aicoding-worktree --done` (after a squash merge, the manual steps in the
+  `worktree-session` skill)
 - stop processes this session started
 - the kanban and wiki writes above
 

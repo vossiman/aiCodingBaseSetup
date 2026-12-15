@@ -18,8 +18,8 @@ uses `origin/main` if present, otherwise HEAD, and prints the new path.
 Use that directory for subsequent edits, tests, commits and PR operations.
 Never switch the shared checkout's branch. Keep worktrees under
 `<repo-root>/.claude/worktrees/`, including Codex worktrees; ignore that path
-locally through `.git/info/exclude` if needed. Do not remove or reset an
-existing worktree to make room. Work inside the relevant submodule repository
+locally through `.git/info/exclude` if needed. Do not remove or reset another
+session's worktree to make room. Work inside the relevant submodule repository
 when changing its code; never commit an unmerged submodule pointer.
 
 Before a broad refactor, inspect `git worktree list --porcelain` and related
@@ -39,4 +39,21 @@ checks. Open the PR from this worktree. Follow the repository's merge policy.
 When sibling branches overlap, readiness decides merge order, not start order:
 a reviewed, green PR announces its touched files and merges, and the other
 branch rebases once (global Parallel-session coordination rule).
-Only remove a worktree after its work is delivered and its tree is clean.
+When the PR has merged and any release the repository requires has passed,
+remove your own worktree: run `aicoding-worktree --done` in it, or pass its
+path from the primary checkout. Stop your own background tasks in it first.
+It refuses tracked changes (also ones hidden by index flags), untracked files
+outside `out/`, ignored files that are not copies of the primary checkout's
+(explicitly ignored directories count as build output and go), a head not in
+origin's default branch, a git operation in progress (rebase, merge,
+cherry-pick, bisect), a mount point inside it, and any git checkout nested inside it (clean up a
+review worktree with review-by-harness `cleanup.sh` first). It does not look
+for other sessions: run it only on your own worktree. After a squash merge it
+refuses too; check the PR yourself, copy `out/` and any ignored file you keep
+into the primary checkout, then use `git worktree remove`, which deletes
+ignored files without asking. It moves the
+worktree's untracked `out/` files into the primary checkout's `out/` first,
+refusing if a file there differs, then removes the worktree and its local
+branch and prints the primary checkout's path to continue in. Removing your
+own finished worktree is part of done, so do not leave it for `wrapup`; an
+owner-invoked `wrapup` removes one that was missed.

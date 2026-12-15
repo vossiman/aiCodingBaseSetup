@@ -70,7 +70,8 @@ Managed by the aiCodingBaseSetup blueprint (`configs/claude/CLAUDE.md`);
   write path above: durable lessons still get written to the wiki under its own
   `AGENTS.md` conventions.
 - Integrate via PR: never commit or force-push to a protected `main`. Merge
-  as the Dev process section says; delete merged branches.
+  as the Dev process section says; delete merged branches, and remove your
+  own finished worktree with `aicoding-worktree --done` (rule 5).
 - **Deliver files through `out/` at the repo root, always** (inside the
   container that is `/workspaces/<workspace-name>/out`). Anything the
   user should receive (a report, an export, a build artifact such as a
@@ -203,7 +204,10 @@ size:
    that holds up in the code is fixed, or declined only with the owner's
    yes. When `tier.sh` prints `merge: ask`, or the repo's own instructions
    on the target branch say to ask, hand it over with one question instead.
-   Never end on a list of offers.
+   Never end on a list of offers. Once it is merged and any release the repo
+   requires has passed, run `aicoding-worktree --done` in your own worktree:
+   it moves `out/` files to the primary checkout, then removes the worktree
+   and its local branch (squash merge: manual steps in `worktree-session`).
 
 The `dev-process-lite` skill adds the overseer log, the routes table and the
 worker rules when a session delegates implementation to workers or runs
