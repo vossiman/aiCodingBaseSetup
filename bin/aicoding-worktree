@@ -83,7 +83,8 @@ check_removable() {
         esac ;;
       *) dirty+=("$path") ;;
     esac
-  done < <(git -C "$wt" status --porcelain -z --untracked-files=all --ignored)
+  done < <(git -C "$wt" status --porcelain -z --untracked-files=all
+            git -C "$wt" status --porcelain -z --untracked-files=normal --ignored=traditional | grep -z '^!! ' || true)
   ((${#dirty[@]} == 0)) \
     || die "refusing: $wt has changes or untracked files outside out/: ${dirty[*]}. Commit, deliver or discard them first."
   ((${#kept[@]} == 0)) \

@@ -64,11 +64,12 @@ work_in() {
   git -C ".claude/worktrees/$1" -c user.name=t -c user.email=t@t commit --allow-empty -qm "$1"
 }
 
-@test "done: a merged worktree goes, with its branch, and its untracked out/ files land in the primary out/" {
+@test "done: a merged worktree goes, with its branch, and its untracked out/ files land in the primary out/, ignored build output goes" {
   with_origin
   work_in feat/a
   git push -q origin feat/a:main
   mkdir -p .claude/worktrees/feat/a/out/r; echo report > .claude/worktrees/feat/a/out/r/x.txt
+  printf 'build/\n' >> .git/info/exclude; mkdir -p .claude/worktrees/feat/a/build/c; echo o > .claude/worktrees/feat/a/build/c/x.o
   cd .claude/worktrees/feat/a
   run "$HELPER" --done
   [ "$status" -eq 0 ]
