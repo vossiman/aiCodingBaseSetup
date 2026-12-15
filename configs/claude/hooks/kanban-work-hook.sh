@@ -21,10 +21,12 @@ if [ "$1" = antigravity ]; then
 fi
 if [ "$1" = codex ] && [ "$2" = PreToolUse ]; then
   # Codex runs this beside the deny hook and sends no PostToolUse for a call
-  # that hook denied, so such a call would stay open and defer every Stop.
+  # that hook denied, so such a call would stay open and defer Stop for up to
+  # two hours. The check is capped well inside this hook's 10 s timeout; a
+  # slow or failed check records the call as before.
   payload=$(cat; printf x); payload=${payload%x}
   deny="$(dirname "$0")/bw-deny-files.sh"
-  if [ -f "$deny" ] && printf '%s' "$payload" | bash "$deny" 2>/dev/null \
+  if [ -f "$deny" ] && printf '%s' "$payload" | timeout 3 bash "$deny" 2>/dev/null \
       | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1; then
     exit 0
   fi
