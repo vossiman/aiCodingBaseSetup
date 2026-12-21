@@ -128,7 +128,9 @@ Council rules:
    one. It gets its own `Reviewed:` line. There is one fallback: with both
    seats used up it takes one of them. The Cursor entry has none by
    default, because Grok is its own model; a repo can name a third vendor
-   for it in `.dev-process/routes.json`. A seat that cannot run for any
+   for it in `.dev-process/routes.json`. That vendor, like each seat's, must
+   differ from the vendor of the model the Cursor session runs: `routes.sh`
+   compares harnesses and cannot check this. A seat that cannot run for any
    other reason, or that has no fallback left, gets no substitute: go on
    with the other one and write a line
    `Council incomplete: <the seat, and why>` into the PR body.

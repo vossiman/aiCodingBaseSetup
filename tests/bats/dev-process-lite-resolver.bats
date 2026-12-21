@@ -239,6 +239,13 @@ project_repo() {
   run --separate-stderr bash "$R" cursor implementer
   [ "$status" -eq 2 ]
   [[ "$stderr" == "blocked: "*"grok-9-low"* ]]
+  # Two installed ids in one pin passed the lookup and the Grok check.
+  project_repo "$TMPDIR/repo2" '{"version":1,"routes":{"claude":{"council-fallback":{"harness":"cursor","model":"grok-4.7-xhigh\nclaude-opus-5-5-high","effort":"xhigh"}}}}'
+  cd "$TMPDIR/repo2"
+  run --separate-stderr bash "$R" claude council-fallback --review-args
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"pins a model that is not one model id" ]]
 }
 
 @test "resolver: antigravity neon family resolves to the base id without effort" {
