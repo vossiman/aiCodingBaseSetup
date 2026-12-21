@@ -252,7 +252,7 @@ project_repo() {
   [ "$(jq -r .effort <<<"$output")" = "high" ]
 }
 
-@test "resolver: antigravity picks the highest version by version order" {
+@test "resolver: antigravity picks the highest version, and an id without a version over it" {
   { cat "$FIX/antigravity-models.txt"
     printf 'gemini-3.9-neon-high\tGemini 3.9 Neon (High)\n'
     printf 'gemini-10-neon-high\tGemini 10 Neon (High)\n'
@@ -262,6 +262,10 @@ project_repo() {
   run --separate-stderr env DEV_PROCESS_LITE_ANTIGRAVITY_MODELS="$TMPDIR/agy-models.txt" bash "$R" claude reviewer
   [ "$status" -eq 0 ]
   [ "$(jq -r .model <<<"$output")" = "gemini-10-neon" ]
+  printf 'gemini-neon-high\tGemini Neon (High)\n' >> "$TMPDIR/agy-models.txt"
+  run --separate-stderr env DEV_PROCESS_LITE_ANTIGRAVITY_MODELS="$TMPDIR/agy-models.txt" bash "$R" claude reviewer
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .model <<<"$output")" = "gemini-neon" ]
 }
 
 @test "resolver: antigravity effort max and an unknown family block" {
@@ -400,6 +404,29 @@ project_repo() {
   [ "$status" -eq 2 ]
   [ -z "$output" ]
   [[ "$stderr" == *"an antigravity council seat runs a gemini model" ]]
+}
+
+# Guards a council that looks like two vendors and is one: a fallback that is
+# the entry's own model, a seat's vendor, or an unknown vendor through Cursor.
+@test "resolver: the council fallback is Grok through Cursor, a third vendor" {
+  run --separate-stderr bash "$R" claude council-fallback --review-args
+  [ "$status" -eq 0 ]
+  [ "$output" = "--harness cursor --model grok-4.7-xhigh --review-only" ]
+  run --separate-stderr bash "$R" cursor council-fallback
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == "blocked: no 'council-fallback' route in the 'cursor' table"* ]]
+  project_repo "$TMPDIR/repo" '{"version":1,"routes":{"claude":{"council-fallback":{"harness":"cursor","model":"claude-opus-5-5-high","effort":"high"}},"codex":{"council-fallback":{"harness":"antigravity","family":"neon","effort":"high"}},"cursor":{"council-fallback":{"harness":"cursor","family":"grok","effort":"xhigh"}}}}'
+  cd "$TMPDIR/repo"
+  run --separate-stderr bash "$R" claude council-fallback --review-args
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == *"a cursor council fallback runs a grok model" ]]
+  run --separate-stderr bash "$R" codex council-fallback
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"codex.council-fallback and codex.council-2 name the same harness 'antigravity'; a council is two vendors" ]]
+  run --separate-stderr bash "$R" cursor council-fallback
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"names the entry harness; a council seat is another vendor" ]]
 }
 
 @test "resolver: a misspelled top-level key blocks instead of selecting the defaults" {

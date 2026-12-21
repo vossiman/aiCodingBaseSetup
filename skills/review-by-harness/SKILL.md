@@ -118,8 +118,17 @@ Council rules:
    read another commit is run again.
 2. Verify each finding as its report arrives. Edit nothing while a seat is
    still reading.
-3. No substitutes. When a seat cannot run, go on with the other one and
-   write a line `Council incomplete: <the seat, and why>` into the PR body.
+3. One substitute, for one reason (owner decision, 2026-12-21): a seat that
+   cannot run because its subscription's usage limit is reached is replaced
+   by the `council-fallback` route, today Grok at `xhigh` through Cursor.
+   Take its arguments from
+   `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> council-fallback --review-args`;
+   it reads the same head and gets its own `Reviewed:` line. There is one
+   fallback: with both seats used up it takes one of them. The Cursor entry
+   has none, because Grok is its own model. A seat that cannot run for any
+   other reason, or that has no fallback left, gets no substitute: go on
+   with the other one and write a line
+   `Council incomplete: <the seat, and why>` into the PR body.
 4. A council is one round. Later rounds follow "How many rounds" and use
    one seat.
 
@@ -139,7 +148,7 @@ The table is for people. The merge hook reads one line per reviewer, with
 the last commit that reviewer read, and nothing after the commit:
 
 ```
-Reviewed: codex gpt-6.2-astra @ f1f6fff
+Reviewed: codex gpt-6.3-astra @ f1f6fff
 Reviewed: antigravity gemini-4-neon @ 23e44e3
 ```
 
@@ -175,22 +184,25 @@ the caller or machine default. Pass `--harness` and `--model` explicitly,
 plus `--effort` for Claude, Codex and Antigravity. Respect any explicit user selection,
 including a different harness.
 
-### Model identifiers (verified 2026-11-22 against the installed CLIs)
+### Model identifiers (verified 2026-12-21 against the installed CLIs)
 
 | harness | `--model` | `--effort` | note |
 |---|---|---|---|
-| claude | `opus` (alias, today `claude-opus-5-5`) | `high` | **default** |
-| claude | `sonnet` (alias, today `claude-sonnet-5-5`) | `high` | cheaper second reader |
+| claude | `opus` (alias; `claude-opus-5-6` from Claude Code 2.1.354) | `high` | **default** |
+| claude | `sonnet` (alias; `claude-sonnet-5-6` from Claude Code 2.1.354) | `high` | cheaper second reader |
 | claude | `fable` (alias, today `claude-fable-5-2`) | `high` | user override only |
 | codex | `gpt-6.2-sol` | `high` | **default** (Sol family) |
 | codex | `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna` | `high` | alternatives |
-| codex | `gpt-6.2-astra` | `high` | council seat; else user override only |
+| codex | `gpt-6.3-astra` | `high` | council seat; else user override only |
 | cursor | `grok-4.7-high-fast` | (none) | **default**; effort is in the name |
-| cursor | `grok-4.7-high`, `gpt-5.6-sol-high`, `claude-opus-5-5-high` | (none) | alternatives |
+| cursor | `grok-4.7-xhigh` | (none) | council fallback |
+| cursor | `grok-4.7-high`, `gpt-6.2-sol-high`, `claude-opus-5-6-high` | (none) | alternatives |
 | antigravity | `gemini-4-neon` | `high` | **default** (Neon family, review only); council seat |
-| antigravity | `gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-argon` | `high` | alternatives, review only |
+| antigravity | `gemini-helium`, `gemini-4-hydrogen`, `gemini-4-carbon` | `high` | alternatives, review only |
 
-The antigravity rows were verified on 2026-11-30 against agy 1.5.20.
+The antigravity rows were verified against agy 1.6.1. Google dropped the
+version number with Helium (`gemini-helium`), which replaces Hydrogen as the
+light model; Neon still leads.
 
 Effort levels: Claude and Codex accept `low`, `medium`, `high`, `xhigh`,
 `max` (Codex also `ultra` on Sol, Terra and Astra). Cursor takes no

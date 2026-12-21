@@ -8,11 +8,11 @@ setup() {
   F="$BLUEPRINT_ROOT/skills/dev-process-lite/routes.default.json"
 }
 
-@test "routes: version 1, three entries, seven roles, valid fields" {
+@test "routes: version 1, three entries, seven roles and the council fallback, valid fields" {
   run jq -e '
     .version == 1
     and (.routes | keys) == ["claude", "codex", "cursor"]
-    and all(.routes[]; keys == ["assessor", "complex-implementer", "council-1", "council-2", "implementer", "overseer", "reviewer"])
+    and all(.routes[]; keys - ["council-fallback"] == ["assessor", "complex-implementer", "council-1", "council-2", "implementer", "overseer", "reviewer"])
     and all(.routes[] | to_entries[];
           (.key | startswith("council-")) or (.value.harness | IN("claude", "codex", "cursor")))
     and all(.routes[][];
@@ -31,6 +31,9 @@ setup() {
       and .value["council-2"].harness != .key)
     and .routes.claude["council-1"] == {"harness": "codex", "family": "astra", "effort": "high"}
     and .routes.claude["council-2"] == {"harness": "antigravity", "family": "neon", "effort": "high"}
+    and all(.routes.claude, .routes.codex;
+      (.["council-fallback"] | del(.note)) == {"harness": "cursor", "family": "grok", "effort": "xhigh"})
+    and (.routes.cursor | has("council-fallback") | not)
   ' "$F"
   [ "$status" -eq 0 ]
 }

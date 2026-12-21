@@ -146,6 +146,30 @@ checkpoint, measured against how `configs/` actually uses each tool.
 Settings adopted outside an audit window. Listed here so a future audit
 recognises them as deliberate rather than drift.
 
+### Model refresh and council fallback (2026-12-21, claude 2.1.353, codex-cli 0.179.0, agy 1.6.1, cursor-agent 2026.12.15)
+
+Checked against the installed CLIs and the vendors' model pages after
+Claude Opus 5.6, Claude Sonnet 5.6 and GPT-6.3 Astra shipped.
+
+- **Claude:** routes name the `opus` and `sonnet` aliases, so nothing is
+  pinned. They resolve to 5.6 from Claude Code 2.1.354; 2.1.353 still gives
+  5.5. Fable stays 5.2, Haiku 5.5.
+- **Codex:** family `astra` resolves to `gpt-6.3-astra` with no change
+  (`codex debug models`). There is no 6.3 Sol, so the seeded default stays
+  `gpt-6.2-sol`. `gpt-5.6-sol` retires on 2026-12-23.
+- **Antigravity:** Neon still leads and keeps the id `gemini-4-neon`. Google
+  dropped version numbers with Gemini Helium (`gemini-helium`, 2026-12-18,
+  the light model that replaces Hydrogen). `routes.sh` now resolves a family
+  whose id has no version. agy 1.6.1 no longer lists Argon.
+- **Grok:** 4.7 is still xAI's newest model; `xhigh` is its top effort in
+  `cursor-agent --list-models`.
+- **Council fallback (owner decision):** a council seat whose subscription
+  is used up is replaced by the new `council-fallback` route, Grok at
+  `xhigh` through Cursor. It exists in the Claude and Codex tables only: in
+  a Cursor session Grok is the entry's own model. `routes.sh` lets Cursor
+  hold this one seat and only with a Grok model, because Cursor serves
+  several vendors.
+
 ### OpenCode v2 from GitHub releases instead of npm v1 (2026-11-22, opencode 2.3.2)
 
 Owner decision. The updater used to install npm `opencode-ai`, which only

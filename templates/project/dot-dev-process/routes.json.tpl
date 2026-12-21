@@ -21,7 +21,8 @@
       "reviewer": { "harness": "codex", "family": "sol", "effort": "high" },
       "assessor": { "harness": "claude", "family": "opus", "effort": "high" },
       "council-1": { "harness": "codex", "family": "astra", "effort": "high" },
-      "council-2": { "harness": "antigravity", "family": "neon", "effort": "high" }
+      "council-2": { "harness": "antigravity", "family": "neon", "effort": "high" },
+      "council-fallback": { "harness": "cursor", "family": "grok", "effort": "xhigh", "note": "Owner decision 2026-12-21: takes the seat of a council reviewer whose subscription is used up. Not in the cursor table, where Grok is the entry." }
     },
     "codex": {
       "overseer": { "harness": "codex", "family": "sol", "effort": "high" },
@@ -30,7 +31,8 @@
       "reviewer": { "harness": "claude", "family": "opus", "effort": "high" },
       "assessor": { "harness": "codex", "family": "sol", "effort": "high" },
       "council-1": { "harness": "claude", "family": "opus", "effort": "high" },
-      "council-2": { "harness": "antigravity", "family": "neon", "effort": "high" }
+      "council-2": { "harness": "antigravity", "family": "neon", "effort": "high" },
+      "council-fallback": { "harness": "cursor", "family": "grok", "effort": "xhigh", "note": "Owner decision 2026-12-21: takes the seat of a council reviewer whose subscription is used up. Not in the cursor table, where Grok is the entry." }
     },
     "cursor": {
       "overseer": { "harness": "cursor", "family": "grok", "effort": "xhigh" },

@@ -81,24 +81,29 @@ effort=$(jq -r '.effort // ""' <<<"$route")
 fast=$(jq -r '.fast // false' <<<"$route")
 [ -n "$model" ] && family=""
 
-# A council is two vendors, neither of them the entry harness.
+# A council is two vendors, neither of them the entry harness. The fallback
+# takes the seat of one whose subscription is used up, so it is a third.
 case "$role" in
-  council-1) other_role=council-2 ;;
-  council-2) other_role=council-1 ;;
-  *) other_role="" ;;
+  council-1) other_roles="council-2" ;;
+  council-2) other_roles="council-1" ;;
+  council-fallback) other_roles="council-1 council-2" ;;
+  *) other_roles="" ;;
 esac
-if [ -n "$other_role" ]; then
+if [ -n "$other_roles" ]; then
   # One vendor per harness, so two harnesses are two vendors. Cursor serves
-  # several vendors' models and cannot hold a seat.
-  case "$harness" in
-    codex|claude|antigravity) ;;
+  # several vendors' models: it holds only the fallback, with a Grok model.
+  case "$role:$harness" in
+    *:codex|*:claude|*:antigravity|council-fallback:cursor) ;;
+    council-fallback:*) block "$entry.$role names harness '$harness'; the council fallback runs on cursor, codex, claude or antigravity" ;;
     *) block "$entry.$role names harness '$harness'; a council seat runs on codex, claude or antigravity" ;;
   esac
   [ "$harness" != "$entry" ] || block "$entry.$role names the entry harness; a council seat is another vendor"
-  other=$(jq -c --arg r "$other_role" '.[$r] // empty' <<<"$table")
-  [ -n "$other" ] || other=$(jq -c --arg e "$entry" --arg r "$other_role" '.routes[$e][$r] // empty' "$default_file")
-  [ "$(jq -r '.harness // ""' <<<"$other")" != "$harness" ] \
-    || block "$entry.council-1 and $entry.council-2 name the same harness '$harness'; a council is two vendors"
+  for other_role in $other_roles; do
+    other=$(jq -c --arg r "$other_role" '.[$r] // empty' <<<"$table")
+    [ -n "$other" ] || other=$(jq -c --arg e "$entry" --arg r "$other_role" '.routes[$e][$r] // empty' "$default_file")
+    [ "$(jq -r '.harness // ""' <<<"$other")" != "$harness" ] \
+      || block "$entry.$role and $entry.$other_role name the same harness '$harness'; a council is two vendors"
+  done
 fi
 
 case "$effort" in
@@ -198,8 +203,9 @@ antigravity_models() {
   fi
 }
 
-# Newest gemini-<version>-<family>-<effort> id, returned without the effort,
-# because agy takes the effort as its own flag.
+# Newest gemini-[<version>-]<family>-<effort> id, returned without the effort,
+# because agy takes the effort as its own flag. An id without a version wins:
+# Google dropped the numbers in December 2026 (gemini-helium).
 resolve_antigravity() {
   local list
   list=$(antigravity_models | awk -F'\t' 'NF >= 2 { print $1 }')
@@ -210,7 +216,8 @@ resolve_antigravity() {
     resolved_model=$model; how=pinned
     return
   fi
-  resolved_model=$(grep -E "^gemini-[0-9]+(\.[0-9]+)*-${family}-${effort}\$" <<<"$list" \
+  resolved_model=$(grep -xF -- "gemini-${family}-${effort}" <<<"$list" | head -n 1 || true)
+  [ -n "$resolved_model" ] || resolved_model=$(grep -E "^gemini-[0-9]+(\.[0-9]+)*-${family}-${effort}\$" <<<"$list" \
     | sed -E "s/^gemini-([0-9.]+)-.*\$/\1\t&/" | sort -t$'\t' -k1,1V | tail -n 1 | cut -f2 || true)
   [ -n "$resolved_model" ] \
     || block "no antigravity model of family '$family' at effort '$effort' (consulted: agy models)"
@@ -226,8 +233,11 @@ case "$harness" in
   *) block "harness '$harness' in $entry.$role is not one of claude, codex, cursor, antigravity" ;;
 esac
 
-if [ -n "$other_role" ] && [ "$harness" = antigravity ] && [[ "$resolved_model" != gemini-* ]]; then
+if [ -n "$other_roles" ] && [ "$harness" = antigravity ] && [[ "$resolved_model" != gemini-* ]]; then
   block "$entry.$role resolves to '$resolved_model'; an antigravity council seat runs a gemini model"
+fi
+if [ "$role" = council-fallback ] && [ "$harness" = cursor ] && [[ ! "$resolved_model" =~ ^(cursor-)?grok- ]]; then
+  block "$entry.$role resolves to '$resolved_model'; a cursor council fallback runs a grok model"
 fi
 
 if [ "$format" = --review-args ]; then
