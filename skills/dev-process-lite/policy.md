@@ -106,10 +106,10 @@ model, and blocks (exit 2) rather than substitute. Write the resolved id
 into the Plan section.
 
 Roles: `overseer`, `implementer`, `complex-implementer`, `reviewer`,
-`assessor`, the council seats `council-1` and `council-2`, and for Claude and
-Codex `council-fallback`, the seat of one whose subscription is used up.
-Entries: `claude`, `codex`, `cursor`; not OpenCode. A route may also name
-harness `antigravity` (leading family `neon`): review only, and not an entry.
+`assessor`, the council seats `council-1` and `council-2`, and
+`council-fallback`, the seat of one whose subscription is used up (Cursor has
+none by default). Entries: `claude`, `codex`, `cursor`; not OpenCode. A route
+may name harness `antigravity` (leading family `neon`): review only, no entry.
 
 **Choosing the implementer role.** A task is `implementer` work when all
 of these hold, else `complex-implementer`:

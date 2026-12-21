@@ -122,10 +122,13 @@ Council rules:
    cannot run because its subscription's usage limit is reached is replaced
    by the `council-fallback` route, today Grok at `xhigh` through Cursor.
    Take its arguments from
-   `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> council-fallback --review-args`;
-   it reads the same head and gets its own `Reviewed:` line. There is one
-   fallback: with both seats used up it takes one of them. The Cursor entry
-   has none, because Grok is its own model. A seat that cannot run for any
+   `bash ~/.claude/skills/dev-process-lite/routes.sh <entry> council-fallback --review-args`.
+   Start it before any edit or push, so that it reads the head the other
+   seat read; if the head has moved, run the other seat again on the new
+   one. It gets its own `Reviewed:` line. There is one fallback: with both
+   seats used up it takes one of them. The Cursor entry has none by
+   default, because Grok is its own model; a repo can name a third vendor
+   for it in `.dev-process/routes.json`. A seat that cannot run for any
    other reason, or that has no fallback left, gets no substitute: go on
    with the other one and write a line
    `Council incomplete: <the seat, and why>` into the PR body.
