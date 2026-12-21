@@ -233,8 +233,9 @@ best-effort layer, so do not treat a block as proof nothing else works.
 ## Shared development workflows
 
 - Local estate skills are shared through `~/.agents/skills`. For an independent
-  PR review, use `review-by-harness` with an explicit `--harness`, `--model`
-  and `--effort`. Choose Codex at `high` effort unless the user chose
+  PR review, use `review-by-harness` with an explicit `--harness` and
+  `--model`, and `--effort` where the harness takes one (Cursor does not).
+  Choose Codex at `high` effort unless the user chose
   otherwise, and resolve the id with
   `bash ~/.claude/skills/dev-process-lite/routes.sh claude reviewer --review-args`,
   which prints the arguments ready to pass.
@@ -304,7 +305,7 @@ arguments come from
 (Codex Astra) and the same with `codex council-1` (Claude Opus). If either
 line names `--harness antigravity`, stop and ask the owner. A seat whose
 subscription is used up is replaced by `claude council-fallback` (Grok
-through Cursor).
+through Cursor): pass the arguments `--review-args` prints as they are.
 Antigravity cannot start a `dev-process-lite` run: start runs that delegate
 implementation to workers or run unattended from Claude, Codex or Cursor.
 The `wrapup` skill is the owner's end-of-session check of these rules, not a

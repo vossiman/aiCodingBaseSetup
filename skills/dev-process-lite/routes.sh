@@ -112,6 +112,11 @@ case "$effort" in
 esac
 if [ -z "$model" ]; then
   [[ "$family" =~ ^[a-z][a-z0-9-]*$ ]] || block "$entry.$role names neither a model nor a valid family"
+else
+  # One word, as run.sh takes it: a pin with a line break matches the model
+  # lists line by line and would print arguments on several lines.
+  model_id_re='^[A-Za-z0-9][][A-Za-z0-9._:/=,-]*$'
+  [[ "$model" =~ $model_id_re ]] || block "$entry.$role pins a model that is not one model id"
 fi
 
 # --- Resolve -----------------------------------------------------------------
