@@ -302,7 +302,9 @@ with its Sol family, and a council uses Codex Astra plus Claude Opus. Their
 arguments come from
 `bash ~/.claude/skills/dev-process-lite/routes.sh claude council-1 --review-args`
 (Codex Astra) and the same with `codex council-1` (Claude Opus). If either
-line names `--harness antigravity`, stop and ask the owner.
+line names `--harness antigravity`, stop and ask the owner. A seat whose
+subscription is used up is replaced by `claude council-fallback` (Grok
+through Cursor).
 Antigravity cannot start a `dev-process-lite` run: start runs that delegate
 implementation to workers or run unattended from Claude, Codex or Cursor.
 The `wrapup` skill is the owner's end-of-session check of these rules, not a

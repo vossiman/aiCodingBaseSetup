@@ -250,7 +250,9 @@ keeps chasing, so do not treat a block as proof nothing else works.
   `gpt-6.2-sol`). Fable and Astra require an explicit user override. The one
   standing exception is Astra as a council seat. When `tier.sh` prints
   `council`, run the `council-1` and `council-2` routes (from Codex: Claude
-  Opus and Antigravity Neon) side by side on the same head. Outside a council,
+  Opus and Antigravity Neon) side by side on the same head. A seat whose
+  subscription is used up is replaced by the `council-fallback` route (today
+  Grok through Cursor). Outside a council,
   Antigravity is a review-only reader with
   `--harness antigravity --model gemini-4-neon --effort high --review-only`
   (the Neon family leads there); choose it when the user asks for it. Verify

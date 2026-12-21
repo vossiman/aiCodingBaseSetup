@@ -330,7 +330,9 @@ alias). Fable and Astra require an explicit user override; task complexity or
 machine defaults do not authorize an upgrade. The one standing exception is
 Astra as a council seat: when `tier.sh` prints `council`, run the `council-1`
 and `council-2` routes (today Codex Astra and Antigravity Neon) side by side
-on the same head. Outside a council, Antigravity is a review-only reader with
+on the same head. A seat whose subscription is used up is replaced by the
+`council-fallback` route (today Grok through Cursor). Outside a council,
+Antigravity is a review-only reader with
 `--harness antigravity --model gemini-4-neon --effort high --review-only`
 (the Neon family leads there); choose it when the user asks for it.
 
