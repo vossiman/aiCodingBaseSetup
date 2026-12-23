@@ -30,7 +30,9 @@ later ones, and never a loop or a schedule unless the owner asked for that.
   Never commit, upload or publish a picture unless the owner asks.
 - **Exit status 2** is a setup problem; the message says which. For the password,
   run `secrets-check AIYES_CAMERA_PASSWORD` and tell the owner. Do not look for
-  the password yourself. "Not the owner's camera" means another device answered
-  at that address and got no password: tell the owner, do not work around it.
+  the password yourself. "Not the owner's camera" means the device did not match
+  the pinned key and got no password: this is another network, or the camera
+  got a new SD card. Tell the owner, do not work around it.
+- **"Switched off in its settings"** is the owner's choice. Do not change it.
 
 The camera is reachable from the home network only.

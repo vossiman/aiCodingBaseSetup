@@ -19,7 +19,9 @@ class AiyesTest(unittest.TestCase):
         self.home = Path(folder.name)
         self.bin = self.home / 'bin'
         self.bin.mkdir()
-        self.tool('ssh', 'echo "$@" >> "$HOME/calls"\n'
+        (self.bin / 'python3').symlink_to(os.path.realpath('/usr/bin/python3'))
+        self.tool('ssh', 'echo "$@" >> "$HOME/calls"; export -p >> "$HOME/calls"\n'
+                         '[ -e "$HOME/open" ] || "$SSH_ASKPASS" > "$HOME/typed"\n'
                          'for a; do case $a in UserKnownHostsFile=*) /bin/cat "${a#*=}" > "$HOME/known";; esac; done\n'
                          'for f in "$HOME"/answer-*; do /bin/cat "$f"; /bin/rm "$f"; exit 0; done')
         self.listener = socket.create_server(('127.0.0.1', 0))
@@ -30,9 +32,9 @@ class AiyesTest(unittest.TestCase):
         path.write_text(f'#!/bin/sh\n{body}\n')
         path.chmod(0o755)
 
-    def answers(self, *bodies):
+    def answers(self, *bodies, marker=b'aiyes-ready\n'):
         for number, body in enumerate(bodies):
-            (self.home / f'answer-{number}').write_bytes(b'aiyes-ready\n' + body)
+            (self.home / f'answer-{number}').write_bytes(marker + body)
 
     def calls(self):
         path = self.home / 'calls'
@@ -72,9 +74,21 @@ class AiyesTest(unittest.TestCase):
             self.assertIn(option, calls)
         known = (self.home / 'known').read_text()
         self.assertTrue(re.fullmatch(r'aiyes-camera ecdsa-sha2-nistp256 [A-Za-z0-9+/=]{140}\n', known), known)
+        self.assertEqual((self.home / 'typed').read_text(), 'test-password\n')
         self.assertNotIn('test-password', calls + result.stdout + result.stderr)
 
         self.tool('ssh', 'echo "Host key verification failed." >&2; exit 255')
+        result = self.run_helper('look')
+        self.assertEqual((result.returncode, result.stdout), (2, ''))
+
+    def test_no_picture_when_the_owner_switched_the_camera_off_or_it_needs_no_password(self):
+        self.answers(JPEG, marker=b'aiyes-switched-off\n')
+        result = self.run_helper('look')
+        self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertIn('SWITCH_ON=no', self.calls())
+
+        self.answers(JPEG)
+        (self.home / 'open').touch()
         result = self.run_helper('look')
         self.assertEqual((result.returncode, result.stdout), (2, ''))
 
