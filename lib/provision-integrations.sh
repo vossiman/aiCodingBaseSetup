@@ -223,7 +223,7 @@ install_reddit_read_symlink() {
 }
 
 # Takes a picture with the owner's desk camera. Reads AIYES_CAMERA_PASSWORD from
-# the secrets file itself; python3 standard library, plus ffmpeg when present.
+# the secrets file itself; python3 standard library and ssh, plus ffmpeg when present.
 install_aiyes_symlink() {
   header "desk camera"
   local src="$SCRIPT_DIR/bin/aiyes"

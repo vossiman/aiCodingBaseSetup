@@ -3,20 +3,18 @@
 
   aiyes look [--out FILE] [--wait SECONDS]   save one new picture, print its path
   aiyes move left|right|up|down [--time S]   turn the camera (S: 0.1 to 3, default 0.5)
-  aiyes status                               is the camera on?
+  aiyes status                               can this machine use the camera?
 
 Exit status: 0 done, 1 failed, 2 not set up, wrong password or not the owner's
 camera, 3 camera unreachable.
 
+Everything goes through SSH with the camera's host key pinned, so a device that
+is not the camera gets neither the password nor a command.
 AIYES_CAMERA_PASSWORD comes from ~/.aicodingsetup/.secrets.env and is never
 printed. AIYES_CAMERA_HOST in the same file overrides the camera's address.
-The password is sent only after the device has proved, with its SSH host key,
-that it is the owner's camera: another network can have a device at that address.
 """
 import argparse
-import base64
 from datetime import datetime
-import http.client
 import os
 from pathlib import Path
 import re
@@ -26,28 +24,23 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 
 HOST = '10.0.0.121'
-HTTP_PORT = 8080
-USER = 'aiyes'
 CACHE = Path.home() / '.cache' / 'aiyes'
 KEEP_SECONDS = 24 * 3600
 # Public key, made by the camera on its first start and kept on its SD card. A new card needs a new line here.
 HOST_KEY = ('ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOG7bU0uEGoEYXkjKaZ98WVf84CjQWjqpxyaQwLe'
             'PuVwS3zos5tTxSpBMZVZegMLsvfQWCphxfoo+Q7Zq4iPBD0=')
+READY = b'aiyes-ready\n'
+CAMERA_ENV = ('export PATH=$PATH:/tmp/sd/yi-hack-v5/bin:/home/yi-hack-v5/bin '
+              'LD_LIBRARY_PATH=/lib:/usr/lib:/home/lib:/home/app/locallib:/home/hisiko/hisilib:'
+              '/tmp/sd/yi-hack-v5/lib:/home/yi-hack-v5/lib; echo aiyes-ready; ')
 
 
 class Failure(Exception):
     def __init__(self, message, status=1):
         super().__init__(message)
         self.status = status
-
-
-class NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def stored_settings():
@@ -75,101 +68,106 @@ class Camera:
         else:
             settings = stored_settings()
             self.host = settings.get('AIYES_CAMERA_HOST') or HOST
-            self.port = HTTP_PORT
+            self.port = 22
             self.password = settings.get('AIYES_CAMERA_PASSWORD', '')
-            # Both values end up inside an ffmpeg script, so nothing that could break out of it.
-            if not re.fullmatch(r'[A-Za-z0-9.-]+', self.host):
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]*', self.host):
                 raise Failure('AIYES_CAMERA_HOST is not a plain host name or address', 2)
-            if not re.fullmatch(r'[A-Za-z0-9]+', self.password):
-                raise Failure('AIYES_CAMERA_PASSWORD is missing or not letters and digits only; '
-                              'check with: secrets-check AIYES_CAMERA_PASSWORD', 2)
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirects)
-
-    def is_on(self):
-        try:
-            socket.create_connection((self.host, self.port), timeout=3).close()
-            return True
-        except OSError:
-            return False
-
-    def require_on(self, wait=0):
-        deadline = time.monotonic() + wait
-        while not self.is_on():
-            if time.monotonic() >= deadline:
-                raise Failure(f'No answer from the camera at {self.host}. It is off or still starting (about a '
-                              'minute), or this machine is not on the home network.', 3)
-            time.sleep(2)
-        self.require_identity()
-
-    def require_identity(self):
+            if not self.password:
+                raise Failure('AIYES_CAMERA_PASSWORD is not set; check with: secrets-check AIYES_CAMERA_PASSWORD', 2)
         if not shutil.which('ssh'):
-            raise Failure('ssh is needed to check that this is the right camera, and is not installed.', 2)
+            raise Failure('ssh is not installed on this machine.', 2)
+
+    def require_reachable(self, wait=0):
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                socket.create_connection((self.host, self.port), timeout=3).close()
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise Failure(f'No answer from the camera at {self.host}. It is off or still starting (about a '
+                                  'minute), or this machine is not on the home network.', 3) from None
+            time.sleep(2)
+
+    def run(self, command, consume, timeout):
+        """Run a shell command on the camera and hand its output stream to consume()."""
+        # ssh starts this file again to ask for the password, and only after it has checked the host key.
+        env = dict(os.environ, SSH_ASKPASS=str(Path(__file__).resolve()), SSH_ASKPASS_REQUIRE='force',
+                   AIYES_ASKPASS=self.password)
+        env.setdefault('DISPLAY', ':0')
         with tempfile.TemporaryDirectory() as folder:
             known = Path(folder) / 'known_hosts'
             known.write_text(f'aiyes-camera {HOST_KEY}\n')
-            command = ['ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=none',
-                       '-o', 'ConnectTimeout=6', '-o', 'StrictHostKeyChecking=yes', '-o', f'UserKnownHostsFile={known}',
-                       '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'HostKeyAlias=aiyes-camera',
-                       f'root@{self.host}', 'true']
+            arguments = ['ssh', '-F', '/dev/null', '-T']
+            for option in ('StrictHostKeyChecking=yes', f'UserKnownHostsFile={known}', 'GlobalKnownHostsFile=/dev/null',
+                           'HostKeyAlias=aiyes-camera', 'PreferredAuthentications=password', 'PubkeyAuthentication=no',
+                           'NumberOfPasswordPrompts=1', 'ConnectTimeout=6', 'ServerAliveInterval=5'):
+                arguments += ['-o', option]
+            arguments += [f'root@{self.host}', CAMERA_ENV + command]
             # The camera drops an SSH connection that follows another one too closely.
             for pause in (1, 2, 4, 0):
-                try:
-                    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
-                except subprocess.TimeoutExpired:
-                    continue
-                # Login is refused only after ssh has verified the host key.
-                if result.returncode == 0 or b'Permission denied' in result.stderr:
-                    return
-                if b'Host key verification failed' in result.stderr:
-                    raise Failure(f'The device at {self.host} is not the owner\'s camera, so the password was not '
-                                  'sent. Either this is another network, or the camera got a new SD card.', 2)
+                with open(Path(folder) / 'errors', 'w+b') as errors:
+                    process = subprocess.Popen(arguments, bufsize=0, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                               stderr=errors, env=env, start_new_session=True)
+                    try:
+                        if read_line(process.stdout) == READY:
+                            return consume(process, timeout)
+                    except subprocess.TimeoutExpired:
+                        return None
+                    finally:
+                        process.stdout.close()
+                        process.terminate()
+                        process.wait()
+                    errors.seek(0)
+                    message = errors.read()
+                if b'Host key verification failed' in message:
+                    raise Failure(f'The device at {self.host} is not the owner\'s camera, so it got no password. '
+                                  'Either this is another network, or the camera got a new SD card.', 2)
+                if b'Permission denied (' in message:
+                    raise Failure('The camera refused the password.', 2)
                 time.sleep(pause)
-        raise Failure('Could not check that this is the right camera, so the password was not sent. Try again.')
-
-    def get(self, path, timeout, login=True):
-        request = urllib.request.Request(f'http://{self.host}:{self.port}/{path}')
-        if login:
-            token = base64.b64encode(f'{USER}:{self.password}'.encode()).decode()
-            request.add_header('Authorization', 'Basic ' + token)
-        try:
-            with self.opener.open(request, timeout=timeout) as response:
-                return response.read(20_000_000)
-        except urllib.error.HTTPError as error:
-            if error.code == 401:
-                raise Failure('The camera refused the password.', 2) from None
-            raise Failure(f'The camera answered HTTP {error.code}.') from None
-        except (OSError, http.client.HTTPException) as error:
-            raise Failure(f'The camera stopped answering ({type(error).__name__}).') from None
-
-    def from_stream(self):
-        if not shutil.which('ffmpeg'):
-            return None
-        # The address with the password goes in on stdin, because arguments show up in the process list.
-        script = (f"ffconcat version 1.0\nfile 'rtsp://{USER}:{self.password}@{self.host}/ch0_0.h264'\n"
-                  'option rtsp_transport tcp\n')
-        # FFREPORT would make ffmpeg log the address, password included.
-        env = {key: value for key, value in os.environ.items() if key != 'FFREPORT'}
-        with tempfile.TemporaryDirectory() as folder:
-            target = Path(folder) / 'frame.jpg'
-            try:
-                subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'quiet', '-f', 'concat', '-safe', '0',
-                                '-protocol_whitelist', 'pipe,rtsp,rtp,tcp,udp', '-i', 'pipe:0',
-                                '-frames:v', '1', '-q:v', '2', str(target)],
-                               input=script.encode(), env=env, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return complete_jpeg(target.read_bytes())
-            except (OSError, subprocess.TimeoutExpired):
-                return None
+        raise Failure('Could not open a secure connection to the camera. Try again in a minute.')
 
     def picture(self):
-        data = self.from_stream()
-        # The snapshot page is slow (about 15 s) and sometimes answers 200 with an empty body.
+        data = None
+        if shutil.which('ffmpeg'):
+            data = self.run('exec h264grabber -m yi_dome_1080p -r high 2>/dev/null', first_frame, 15)
+        # The camera's own JPEG tool is slow (about 15 s) and sometimes returns nothing.
         for _ in range(3):
             if data:
                 return data
-            data = complete_jpeg(self.get('cgi-bin/snapshot.sh?res=high', timeout=30))
+            data = self.run('exec imggrabber -m yi_dome_1080p -r high 2>/dev/null', whole_jpeg, 30)
         if data:
             return data
         raise Failure('The camera is on but sent no usable picture in three tries. Try again in a minute.')
+
+
+def read_line(stream):
+    line = b''
+    while len(line) < 200 and not line.endswith(b'\n'):
+        byte = stream.read(1)
+        if not byte:
+            break
+        line += byte
+    return line
+
+
+def first_frame(process, timeout):
+    # FFREPORT would make ffmpeg write a log file.
+    env = {key: value for key, value in os.environ.items() if key != 'FFREPORT'}
+    result = subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'quiet', '-f', 'h264', '-i', 'pipe:0', '-frames:v', '1',
+                             '-q:v', '2', '-f', 'mjpeg', 'pipe:1'],
+                            stdin=process.stdout, stdout=subprocess.PIPE, env=env, timeout=timeout)
+    return complete_jpeg(result.stdout)
+
+
+def whole_jpeg(process, timeout):
+    return complete_jpeg(process.communicate(timeout=timeout)[0])
+
+
+def succeeded(process, timeout):
+    process.communicate(timeout=timeout)
+    return process.returncode == 0
 
 
 def complete_jpeg(data):
@@ -185,18 +183,16 @@ def prune_old_pictures():
             pass
 
 
-def default_target():
-    folder = CACHE
-    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return folder / f'look-{datetime.now():%Y%m%d-%H%M%S-%f}.jpg'
-
-
 def look(camera, args):
     prune_old_pictures()
-    camera.require_on(args.wait)
+    camera.require_reachable(args.wait)
     data = camera.picture()
-    target = Path(args.out).expanduser().absolute() if args.out else default_target()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if args.out:
+        target = Path(args.out).expanduser().absolute()
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target = CACHE / f'look-{datetime.now():%Y%m%d-%H%M%S-%f}.jpg'
     # mkstemp makes a private file, and replacing never writes through a link or into a readable old file.
     handle, part = tempfile.mkstemp(dir=target.parent, prefix='.aiyes-')
     try:
@@ -210,22 +206,18 @@ def look(camera, args):
 
 
 def move(camera, args):
-    camera.require_on()
-    camera.get(f'cgi-bin/ptz.sh?dir={args.direction}&time={args.time:.1f}', timeout=15)
-    print(f'Turned {args.direction} for {args.time:.1f} s.')
+    camera.require_reachable()
+    command = f'ipc_cmd -m {args.direction} && sleep {args.time:.1f}; ipc_cmd -m stop'
+    if not camera.run(command, succeeded, 15):
+        raise Failure('The camera did not take the turn command.')
+    print(f'Asked the camera to turn {args.direction} for {args.time:.1f} s. Look again to see the result.')
 
 
 def status(camera, args):
-    camera.require_on()
-    camera.get('cgi-bin/status.json', timeout=15)
-    try:
-        camera.get('cgi-bin/status.json', timeout=15, login=False)
-    except Failure as error:
-        if error.status != 2:
-            raise
-    else:
-        raise Failure('The camera is on but answers WITHOUT a password. Tell the owner.', 2)
-    print('The camera is on and accepts the password.')
+    camera.require_reachable()
+    if not camera.run('true', succeeded, 15):
+        raise Failure('The camera did not answer a test command.')
+    print('The camera is on, is the right one, and accepts the password.')
 
 
 def seconds(low, high):
@@ -259,4 +251,7 @@ def main():
 
 
 if __name__ == '__main__':
+    if 'AIYES_ASKPASS' in os.environ:
+        print(os.environ['AIYES_ASKPASS'])
+        sys.exit(0)
     sys.exit(main())
