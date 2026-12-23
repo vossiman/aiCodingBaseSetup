@@ -196,11 +196,11 @@ _source_host_lib() {
   [ ! -L "$HOME/.local/bin/kanban-post" ]
 }
 
-@test "install-host.sh installs pq-check and reddit-read, which the instruction files tell agents to run" {
+@test "install-host.sh installs pq-check, reddit-read and aiyes, which the instruction files and skills tell agents to run" {
   export AICODINGSETUP_SKIP_NETWORK=1
   bash -c "cd '$HOST_BLUEPRINT' && bash install-host.sh"
   local durable="${AICODING_HOST_BLUEPRINT_DIR:-$HOME/.local/share/aicoding/blueprint}" h
-  for h in pq-check reddit-read; do
+  for h in pq-check reddit-read aiyes; do
     [ -L "$HOME/.local/bin/$h" ]
     [ -x "$HOME/.local/bin/$h" ]
     [ "$(readlink -f "$HOME/.local/bin/$h")" = "$durable/bin/$h" ]

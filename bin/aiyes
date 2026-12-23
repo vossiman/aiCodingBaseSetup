@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Take a fresh picture with the owner's desk camera, or turn the camera.
+
+  aiyes look [--out FILE] [--wait SECONDS]   save one new picture, print its path
+  aiyes move left|right|up|down [--time S]   turn the camera (S: 0.1 to 3, default 0.5)
+  aiyes status                               can this machine use the camera?
+
+Exit status: 0 done, 1 failed, 2 not set up, wrong password or not the owner's
+camera, 3 camera unreachable.
+
+Everything goes through SSH with the camera's host key pinned, so a device that
+is not the camera gets neither the password nor a command.
+AIYES_CAMERA_PASSWORD comes from ~/.aicodingsetup/.secrets.env and is never
+printed. AIYES_CAMERA_HOST in the same file overrides the camera's address.
+"""
+import argparse
+from datetime import datetime
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+HOST = '10.0.0.121'
+CACHE = Path.home() / '.cache' / 'aiyes'
+KEEP_SECONDS = 24 * 3600
+# Public key, made by the camera on its first start and kept on its SD card. A new card needs a new line here.
+HOST_KEY = ('ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOG7bU0uEGoEYXkjKaZ98WVf84CjQWjqpxyaQwLe'
+            'PuVwS3zos5tTxSpBMZVZegMLsvfQWCphxfoo+Q7Zq4iPBD0=')
+READY = b'aiyes-ready\n'
+SWITCHED_OFF = b'aiyes-switched-off\n'
+SWITCH_UNKNOWN = b'aiyes-switch-unknown\n'
+CAMERA_ENV = ('export PATH=$PATH:/tmp/sd/yi-hack-v5/bin:/home/yi-hack-v5/bin '
+              'LD_LIBRARY_PATH=/lib:/usr/lib:/home/lib:/home/app/locallib:/home/hisiko/hisilib:'
+              '/tmp/sd/yi-hack-v5/lib:/home/yi-hack-v5/lib; ')
+# The owner's software off switch. The camera's own snapshot page obeys it, the capture tools do not.
+IF_SWITCHED_ON = ('case $(grep ^SWITCH_ON= /tmp/sd/yi-hack-v5/etc/camera.conf) in SWITCH_ON=yes) ;; '
+                  'SWITCH_ON=no) echo aiyes-switched-off; exit;; *) echo aiyes-switch-unknown; exit;; esac; ')
+# Nothing runs on the camera until this side has seen that the password was asked for.
+ON_GO = 'echo aiyes-ready; read go; [ "$go" = go ] || exit 1; '
+
+
+class Failure(Exception):
+    def __init__(self, message, status=1):
+        super().__init__(message)
+        self.status = status
+
+
+def stored_settings():
+    path = Path(os.environ.get('AICODING_SECRETS_FILE') or Path.home() / '.aicodingsetup' / '.secrets.env')
+    found = {}
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        line = line.strip()
+        if line.startswith('export '):
+            line = line[7:].lstrip()
+        key, sep, value = line.partition('=')
+        if sep and key.strip() in ('AIYES_CAMERA_PASSWORD', 'AIYES_CAMERA_HOST'):
+            found[key.strip()] = value.strip().strip('"').strip("'")
+    return found
+
+
+class Camera:
+    def __init__(self):
+        test_port = os.environ.get('AIYES_TEST_PORT')
+        if test_port:
+            self.host, self.port, self.password = '127.0.0.1', int(test_port), 'test-password'
+        else:
+            settings = stored_settings()
+            self.host = settings.get('AIYES_CAMERA_HOST') or HOST
+            self.port = 22
+            self.password = settings.get('AIYES_CAMERA_PASSWORD', '')
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]*', self.host):
+                raise Failure('AIYES_CAMERA_HOST is not a plain host name or address', 2)
+            if not self.password:
+                raise Failure('AIYES_CAMERA_PASSWORD is not set; check with: secrets-check AIYES_CAMERA_PASSWORD', 2)
+        if not shutil.which('ssh'):
+            raise Failure('ssh is not installed on this machine.', 2)
+
+    def require_reachable(self, wait=0):
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                socket.create_connection((self.host, self.port), timeout=3).close()
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise Failure(f'No answer from the camera at {self.host}. It is off or still starting (about a '
+                                  'minute), or this machine is not on the home network.', 3) from None
+            time.sleep(2)
+
+    def run(self, command, consume, timeout, capture=False):
+        """Run a shell command on the camera and hand its output stream to consume()."""
+        with tempfile.TemporaryDirectory() as folder:
+            # ssh starts this file again to ask for the password, and only after it has checked the host key.
+            # The password waits in a private pipe, so it is in no argument, environment or file.
+            pipe = Path(folder) / 'password'
+            os.mkfifo(pipe, 0o600)
+            env = dict(os.environ, SSH_ASKPASS=str(Path(__file__).resolve()), SSH_ASKPASS_REQUIRE='force',
+                       AIYES_ASKPASS=str(pipe))
+            env.setdefault('DISPLAY', ':0')
+            known = Path(folder) / 'known_hosts'
+            known.write_text(f'aiyes-camera {HOST_KEY}\n')
+            arguments = ['ssh', '-F', '/dev/null', '-T', '-p', str(self.port)]
+            for option in ('StrictHostKeyChecking=yes', f'UserKnownHostsFile={known}', 'GlobalKnownHostsFile=/dev/null',
+                           'HostKeyAlias=aiyes-camera', 'PreferredAuthentications=password', 'PubkeyAuthentication=no',
+                           'NumberOfPasswordPrompts=1', 'ConnectTimeout=6', 'ServerAliveInterval=5'):
+                arguments += ['-o', option]
+            arguments += [f'root@{self.host}', CAMERA_ENV + (IF_SWITCHED_ON if capture else '') + ON_GO + command]
+            # The camera drops an SSH connection that follows another one too closely.
+            for pause in (1, 2, 4, 0):
+                offer = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+                os.write(offer, self.password.encode() + b'\n')
+                with open(Path(folder) / 'errors', 'w+b') as errors:
+                    process = subprocess.Popen(arguments, bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                               stderr=errors, env=env, start_new_session=True)
+                    try:
+                        answer = read_line(process.stdout, 20)
+                        if answer in (READY, SWITCHED_OFF, SWITCH_UNKNOWN) and select.select([offer], [], [], 0)[0]:
+                            raise Failure('The camera let this machine in WITHOUT a password. Tell the owner.', 2)
+                        if answer == SWITCHED_OFF:
+                            raise Failure('The owner has switched the camera off in its settings. No picture was taken.')
+                        if answer == SWITCH_UNKNOWN:
+                            raise Failure('Could not read whether the owner switched the camera off. No picture was taken.')
+                        if answer == READY:
+                            process.stdin.write(b'go\n')
+                            return consume(process, timeout)
+                    except subprocess.TimeoutExpired:
+                        return None
+                    finally:
+                        process.stdin.close()
+                        process.stdout.close()
+                        process.terminate()
+                        process.wait()
+                        os.close(offer)
+                    errors.seek(0)
+                    message = errors.read()
+                if b'Host key verification failed' in message:
+                    raise Failure(f'The device at {self.host} is not the owner\'s camera, so it got no password. '
+                                  'Either this is another network, or the camera got a new SD card.', 2)
+                if b'Permission denied (' in message:
+                    raise Failure('The camera refused the password.', 2)
+                time.sleep(pause)
+        raise Failure('Could not open a secure connection to the camera. Try again in a minute.')
+
+    def picture(self):
+        data = None
+        if shutil.which('ffmpeg'):
+            data = self.run('exec h264grabber -m yi_dome_1080p -r high 2>/dev/null', first_frame, 15,
+                            capture=True)
+        # The camera's own JPEG tool is slow (about 15 s) and sometimes returns nothing.
+        for _ in range(3):
+            if data:
+                return data
+            data = self.run('exec imggrabber -m yi_dome_1080p -r high 2>/dev/null', whole_jpeg, 30,
+                            capture=True)
+        if data:
+            return data
+        raise Failure('The camera is on but sent no usable picture in three tries. Try again in a minute.')
+
+
+def read_line(stream, timeout):
+    deadline = time.monotonic() + timeout
+    line = b''
+    while len(line) < 200 and not line.endswith(b'\n'):
+        if not select.select([stream], [], [], max(0, deadline - time.monotonic()))[0]:
+            break
+        byte = stream.read(1)
+        if not byte:
+            break
+        line += byte
+    return line
+
+
+def first_frame(process, timeout):
+    # FFREPORT would make ffmpeg write a log file.
+    env = {key: value for key, value in os.environ.items() if key != 'FFREPORT'}
+    result = subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'quiet', '-f', 'h264', '-i', 'pipe:0', '-frames:v', '1',
+                             '-q:v', '2', '-f', 'mjpeg', 'pipe:1'],
+                            stdin=process.stdout, stdout=subprocess.PIPE, env=env, timeout=timeout)
+    return complete_jpeg(result.stdout)
+
+
+def whole_jpeg(process, timeout):
+    return complete_jpeg(process.communicate(timeout=timeout)[0])
+
+
+def succeeded(process, timeout):
+    process.communicate(timeout=timeout)
+    return process.returncode == 0
+
+
+def complete_jpeg(data):
+    return data if data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9') else None
+
+
+def prune_old_pictures():
+    for old in CACHE.glob('look-*.jpg'):
+        try:
+            if time.time() - old.stat().st_mtime > KEEP_SECONDS:
+                old.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def look(camera, args):
+    if args.out and CACHE.resolve() in Path(args.out).expanduser().absolute().resolve().parents:
+        raise Failure(f'--out must be outside {CACHE}: pictures there are deleted after a day.')
+    camera.require_reachable(args.wait)
+    data = camera.picture()
+    if args.out:
+        target = Path(args.out).expanduser().absolute()
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target = CACHE / f'look-{datetime.now():%Y%m%d-%H%M%S-%f}.jpg'
+    # mkstemp makes a private file, and replacing never writes through a link or into a readable old file.
+    handle, part = tempfile.mkstemp(dir=target.parent, prefix='.aiyes-')
+    try:
+        with open(handle, 'wb') as stream:
+            stream.write(data)
+        os.replace(part, target)
+    except OSError as error:
+        os.unlink(part)
+        raise Failure(f'Could not save the picture to {target} ({type(error).__name__}).') from None
+    print(target)
+
+
+def move(camera, args):
+    camera.require_reachable()
+    command = f'ipc_cmd -m {args.direction} && sleep {args.time:.1f}; result=$?; ipc_cmd -m stop && exit $result; exit 1'
+    if not camera.run(command, succeeded, 15):
+        raise Failure('The camera did not take the turn command.')
+    print(f'Asked the camera to turn {args.direction} for {args.time:.1f} s. Look again to see the result.')
+
+
+def status(camera, args):
+    camera.require_reachable()
+    if not camera.run('true', succeeded, 15):
+        raise Failure('The camera did not answer a test command.')
+    print('The camera is on, is the right one, and accepts the password.')
+
+
+def answer_password_prompt(path):
+    # Only the private pipe of a running aiyes, so this cannot be used to print some other file.
+    with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK)) as offered:
+        info = os.fstat(offered.fileno())
+        if not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid():
+            return 1
+        print(offered.readline().rstrip('\n'))
+    return 0
+
+
+def seconds(low, high):
+    def parse(text):
+        value = float(text)
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f'must be between {low} and {high}')
+        return value
+    return parse
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    sub = commands.add_parser('look')
+    sub.add_argument('--out')
+    sub.add_argument('--wait', type=seconds(0, 180), default=0)
+    sub.set_defaults(run=look)
+    sub = commands.add_parser('move')
+    sub.add_argument('direction', choices=['left', 'right', 'up', 'down'])
+    sub.add_argument('--time', type=seconds(0.1, 3), default=0.5)
+    sub.set_defaults(run=move)
+    commands.add_parser('status').set_defaults(run=status)
+    args = parser.parse_args()
+    if args.command == 'look':
+        prune_old_pictures()
+    try:
+        args.run(Camera(), args)
+    except Failure as error:
+        print(f'aiyes: {error}', file=sys.stderr)
+        return error.status
+    return 0
+
+
+if __name__ == '__main__':
+    if 'AIYES_ASKPASS' in os.environ:
+        sys.exit(answer_password_prompt(os.environ['AIYES_ASKPASS']))
+    sys.exit(main())
