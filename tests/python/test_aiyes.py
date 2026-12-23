@@ -22,6 +22,7 @@ class AiyesTest(unittest.TestCase):
         (self.bin / 'python3').symlink_to(os.path.realpath('/usr/bin/python3'))
         self.tool('ssh', 'echo "$@" >> "$HOME/calls"; export -p >> "$HOME/calls"\n'
                          '[ -e "$HOME/open" ] || "$SSH_ASKPASS" > "$HOME/typed"\n'
+                         '[ -e "$HOME/drop" ] && { /bin/rm "$HOME/drop"; exec <&-; echo aiyes-ready; exit 0; }\n'
                          'for a; do case $a in UserKnownHostsFile=*) /bin/cat "${a#*=}" > "$HOME/known";; esac; done\n'
                          'for f in "$HOME"/answer-*; do { read -r first; echo "$first"; read -r go <&3\n'
                          '[ "$go" = go ] && { echo > "$HOME/started"; /bin/cat; }; } 3<&0 < "$f"; /bin/rm "$f"; exit 0; done')
@@ -49,6 +50,7 @@ class AiyesTest(unittest.TestCase):
 
     def test_empty_and_cut_off_answers_are_retried_and_never_saved(self):
         self.answers(b'', JPEG[:-3], JPEG)
+        (self.home / 'drop').touch()  # the first connection ends right after the login
         result = self.run_helper('look')
         self.assertEqual(result.returncode, 0, result.stderr)
         saved = Path(result.stdout.strip())
@@ -115,6 +117,13 @@ class AiyesTest(unittest.TestCase):
         self.answers(JPEG)
         self.assertEqual(self.run_helper('look', '--out', str(target)).returncode, 0)
         self.assertEqual((target.read_bytes(), target.stat().st_mode & 0o777), (JPEG, 0o600))
+
+    def test_out_in_or_at_the_picture_folder_is_refused_before_the_camera_is_used(self):
+        cache = self.home / '.cache' / 'aiyes'
+        for out in (cache, cache / 'keep.jpg'):
+            result = self.run_helper('look', '--out', str(out))
+            self.assertEqual((result.returncode, result.stdout), (1, ''), out)
+        self.assertEqual((cache.exists(), self.calls()), (False, ''))
 
 
 if __name__ == '__main__':
