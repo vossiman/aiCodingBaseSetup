@@ -192,6 +192,7 @@ main() {
   install_kanban_work_symlink
   install_pq_check_symlink
   install_reddit_read_symlink
+  install_aiyes_symlink
   install_redact_transcript_symlink
   install_redact_sessions_symlinks
   install_aicoding_root_install_symlink

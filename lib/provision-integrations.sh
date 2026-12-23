@@ -222,6 +222,17 @@ install_reddit_read_symlink() {
   ok "reddit-read installed at ~/.local/bin/reddit-read -> $src"
 }
 
+# Takes a picture with the owner's desk camera. Reads AIYES_CAMERA_PASSWORD from
+# the secrets file itself; python3 standard library, plus ffmpeg when present.
+install_aiyes_symlink() {
+  header "desk camera"
+  local src="$SCRIPT_DIR/bin/aiyes"
+  [[ -f "$src" ]] || { warn "bin/aiyes not found; skipping"; return; }
+  mkdir -p "$HOME/.local/bin"; chmod +x "$src"
+  ln -sf "$src" "$HOME/.local/bin/aiyes"
+  ok "aiyes installed at ~/.local/bin/aiyes -> $src"
+}
+
 install_aicoding_root_install_symlink() {
   header "aicoding root runner installer"
   local src="$SCRIPT_DIR/bin/aicoding-root-install"
