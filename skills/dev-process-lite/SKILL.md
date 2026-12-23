@@ -23,7 +23,16 @@ The scripts and the policy sit beside this file, in
    does not ignore it.
 5. Give every worker its own branch and worktree (the `worktree-session`
    skill), its role and route, the files it owns, the acceptance criteria
-   and what to hand back. Choose `implementer` or `complex-implementer` by
+   and what to hand back. Every brief also carries this rule, in these
+   words: "Run every browser headless. Open no visible window: no
+   `--headed`, no `xdg-open`, and not the Playwright MCP, which opens one.
+   Look at a page with a Playwright script that starts the browser with
+   `headless: true`, or where Chrome is installed with
+   `google-chrome --headless=new --user-data-dir="$(mktemp -d)" --screenshot=out/page.png <url>`
+   (`--dump-dom <url>` for the markup)." A window on the owner's
+   desktop takes his keyboard focus while he works there, and "the browser
+   tools you have" in a brief was enough for that (spacegameTheThird,
+   2026-12-23). Choose `implementer` or `complex-implementer` by
    policy section 4 and record the choice under Decisions.
 6. Run one review per PR (one PR per run, or one per part that is council
    tier on its own, policy section 4) with

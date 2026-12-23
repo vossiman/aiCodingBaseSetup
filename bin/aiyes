@@ -136,6 +136,9 @@ class Camera:
                             return consume(process, timeout)
                     except subprocess.TimeoutExpired:
                         return None
+                    except BrokenPipeError:
+                        # The connection ended between the camera's answer and ours: one more failed try.
+                        pass
                     finally:
                         process.stdin.close()
                         process.stdout.close()
@@ -213,12 +216,16 @@ def prune_old_pictures():
 
 
 def look(camera, args):
-    if args.out and CACHE.resolve() in Path(args.out).expanduser().absolute().resolve().parents:
-        raise Failure(f'--out must be outside {CACHE}: pictures there are deleted after a day.')
-    camera.require_reachable(args.wait)
-    data = camera.picture()
+    target = None
     if args.out:
         target = Path(args.out).expanduser().absolute()
+        # Saving replaces a link of that name without following it, so only the folder is resolved.
+        landing = target.parent.resolve() / target.name
+        if CACHE.resolve() in (landing, *landing.parents):
+            raise Failure(f'--out must be a file outside {CACHE}: pictures there are deleted after a day.')
+    camera.require_reachable(args.wait)
+    data = camera.picture()
+    if target:
         target.parent.mkdir(parents=True, exist_ok=True)
     else:
         CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
