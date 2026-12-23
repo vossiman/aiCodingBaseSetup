@@ -23,7 +23,8 @@ class AiyesTest(unittest.TestCase):
         self.tool('ssh', 'echo "$@" >> "$HOME/calls"; export -p >> "$HOME/calls"\n'
                          '[ -e "$HOME/open" ] || "$SSH_ASKPASS" > "$HOME/typed"\n'
                          'for a; do case $a in UserKnownHostsFile=*) /bin/cat "${a#*=}" > "$HOME/known";; esac; done\n'
-                         'for f in "$HOME"/answer-*; do /bin/cat "$f"; /bin/rm "$f"; exit 0; done')
+                         'for f in "$HOME"/answer-*; do { read -r first; echo "$first"; read -r go <&3\n'
+                         '[ "$go" = go ] && { echo > "$HOME/started"; /bin/cat; }; } 3<&0 < "$f"; /bin/rm "$f"; exit 0; done')
         self.listener = socket.create_server(('127.0.0.1', 0))
         self.addCleanup(self.listener.close)
 
@@ -86,11 +87,21 @@ class AiyesTest(unittest.TestCase):
         result = self.run_helper('look')
         self.assertEqual((result.returncode, result.stdout), (1, ''))
         self.assertIn('SWITCH_ON=no', self.calls())
+        self.answers(JPEG, marker=b'aiyes-switch-unknown\n')
+        self.assertEqual(self.run_helper('look').returncode, 1)
 
         self.answers(JPEG)
         (self.home / 'open').touch()
         result = self.run_helper('look')
         self.assertEqual((result.returncode, result.stdout), (2, ''))
+        self.assertFalse((self.home / 'started').exists())
+
+    def test_password_prompt_prints_no_other_file(self):
+        secret = self.home / 'other'
+        secret.write_text('other-secret\n')
+        env = {'HOME': str(self.home), 'PATH': str(self.bin), 'AIYES_ASKPASS': str(secret)}
+        result = subprocess.run(['python3', str(HELPER), 'status'], env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotIn('other-secret', result.stdout + result.stderr)
 
     def test_move_refuses_values_the_camera_would_run_in_its_shell(self):
         for bad in (['left;reboot'], ['left', '--time', '1;reboot'], ['left', '--time', 'nan']):

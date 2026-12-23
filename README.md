@@ -150,7 +150,7 @@ reciprocal harness review, validation, and the remaining differences.
 Accepted tool limitations are recorded in
 [Known upstream issues](docs/known-upstream-issues.md).
 
-- **aiyes**: Shared skill (`/aiyes` in Claude, `$aiyes` in Codex). Looks at a physical object through the desk camera when the owner asks.
+- **aiyes**: Shared skill (`/aiyes` in Claude, `$aiyes` in Codex, see [agent parity](docs/agent-parity.md) if `~/.agents/skills` is your own directory). Looks at a physical object through the desk camera when the owner asks.
 - **housekeep** — Shared skill (`/housekeep` in Claude, `$housekeep` in Codex). Sweeps `docs/*/active/` for docs with `status: done` frontmatter and moves them into the sibling `archive/`. Also prunes `[x]` items older than 14 days from `TODO.md`.
 - **wrapup** - Shared skill (`/wrapup` in Claude, `$wrapup` in Codex). End-of-session check: compares the work with the request, reconciles kanban tickets, gathers git facts with `check.sh` (for an open PR also what the merge gate would answer), runs a missing review at tier single, fixes what is safe, and answers whether closing loses anything: `SAFE TO CLOSE`, with any unfinished work listed as carrying over, or `DO NOT CLOSE: <N> blockers`.
 
