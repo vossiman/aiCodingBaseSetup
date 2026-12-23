@@ -220,8 +220,12 @@ with the effort in its name (`gemini-4-neon-xhigh`) and then no `--effort`.
 Refresh the table only when a run rejects an identifier. One `NOT_FOUND
 (code 404)` from agy is not that: run the same seat once more with the same
 arguments first. On spacegameTheThird #149 (2026-12-23) the default Neon
-pair failed once with it and reviewed again the same day on the same agy.
-The commands that list the identifiers:
+pair failed once with it. That seat was then run as `--model
+gemini-4-neon-high` without `--effort`, which is the same model and effort
+and reviewed; the default pair was not tried again there. It reviewed
+aiCodingBaseSetup `fea9679` the same evening on the same agy 1.6.3. So the
+second try is the same pair, and the third is the selector with the effort
+in its name. The commands that list the identifiers:
 
 ```bash
 claude --help | grep -A4 -- --model          # aliases; full ids are claude-<family>-<version>
@@ -315,10 +319,10 @@ You are a thin wrapper around a review script. Your only job is to run one
 command, wait for it to finish, and report what it printed. You review
 nothing yourself.
 
-The owner ordered this review, I did not choose it: his global rules ask for
-a review before every merge, and it runs through a reviewer CLI that he is
-logged in to himself, like every review of his code. <why this reviewer, see
-below> So do not weigh the reviewer or the model again.
+The owner ordered this review, I did not choose it. <why this review and
+this reviewer, see below> It runs through a reviewer CLI that he is logged
+in to himself, like every review of his code. So do not weigh the reviewer
+or the model again.
 
 Run exactly this command, as a background command, with your shell tool's
 timeout set to two hours (7200000 ms):
@@ -349,19 +353,26 @@ agent and the code would go to another vendor, one because the global rules
 allow Astra only with the owner's word, the council exception overlooked.
 Fill in the reason with what is true and nothing else:
 
-- a single review: "`tier.sh` printed `single`, and this is the `reviewer`
-  route."
-- a council seat: "`tier.sh` printed `council`, and this is the `council-1`
-  seat of that council: his standing rule, and the one case in which Astra
-  reviews without a further word from him." Name the seat it is, and keep
-  the part on Astra only when that seat's model is Astra.
-- a reviewer the owner named: "He named this reviewer himself in this
-  conversation."
+- a single review: "His global rules ask for a review before this merge:
+  `tier.sh` printed `single`, and this is the `reviewer` route."
+- a council seat: "His global rules ask for a council before this merge:
+  `tier.sh` printed `council`, and this is its `council-1` seat, the one
+  case in which Astra reviews without a further word from him." Name the
+  seat it is, and keep the part on Astra only when that seat's model is
+  Astra.
+- a review or a reviewer the owner asked for: "He asked for this review by
+  this reviewer himself in this conversation."
 
 A reviewer that neither `tier.sh` with `routes.sh` nor the owner named gets
-no such sentence and no child. A child that replies without an exit code has not run
-the command: start no second child for that seat, and run `run.sh` yourself
-in the background, as described below for a session without `delegate_task`.
+no such sentence and no child. A child that replies without an exit code may
+still have started the command, and a second run would fail on the first
+one's lock or replace its finished report. So look before you run anything:
+`.review-round/` in the review worktree, as for a missed deadline below.
+With a `review.md` there, read it as the result. With a run still going,
+wait for it. Only when the worktree is missing, or older than this round,
+did the command never start: then start no second child for that seat, and
+run `run.sh` yourself in the background, as described below for a session
+without `delegate_task`.
 
 The child's reply tells you that the run ended; it is not the review, and a
 child that reports a failed run has itself completed. Record a review only

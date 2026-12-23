@@ -26,9 +26,10 @@ The scripts and the policy sit beside this file, in
    and what to hand back. Every brief also carries this rule, in these
    words: "Run every browser headless. Open no visible window: no
    `--headed`, no `xdg-open`, and not the Playwright MCP, which opens one.
-   Look at a page with
-   `google-chrome --headless=new --user-data-dir="$(mktemp -d)"` or a
-   script that starts the browser headless." A window on the owner's
+   Look at a page with a Playwright script that starts the browser with
+   `headless: true`, or where Chrome is installed with
+   `google-chrome --headless=new --user-data-dir="$(mktemp -d)" --screenshot=out/page.png <url>`
+   (`--dump-dom <url>` for the markup)." A window on the owner's
    desktop takes his keyboard focus while he works there, and "the browser
    tools you have" in a brief was enough for that (spacegameTheThird,
    2026-12-23). Choose `implementer` or `complex-implementer` by
