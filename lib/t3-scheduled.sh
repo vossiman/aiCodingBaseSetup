@@ -12,8 +12,20 @@ t3_scheduled_lock() {
   esac
 }
 
+# Days the selected version has waited for a quiet hour. The marker names the
+# version the count began on, so a switch by any path starts a new one.
+t3_idle_wait_days() {
+  local f="$T3_STATE/idle-wait.json" now since
+  now=$(date +%s)
+  [ "$(t3_json_get "$f" .base)" = "$1" ] \
+    || t3_write_file "$f" "$(jq -cn --arg b "$1" --argjson s "$now" '{base: $b, since: $s}')"
+  since=$(t3_json_get "$f" .since)
+  [[ "$since" =~ ^[0-9]+$ ]] || since=$now
+  echo $(( (now - since) / 86400 ))
+}
+
 t3_cmd_scheduled() {
-  local cur latest
+  local cur latest days
   t3_env
   [ -f "$T3_STATE/enabled" ] || { echo "result current t3_not_enabled - -"; return 0; }
   t3_scheduled_lock || { echo "result blocked t3_lock_busy - control-lock-held"; return 1; }
@@ -31,7 +43,15 @@ t3_cmd_scheduled() {
     echo "result current t3_candidate_pending $cur candidate=$latest"
     return 0
   fi
-  if ! t3_idle_full; then echo "result blocked t3_idle_wait $cur $T3_BUSY"; return 1; fi
+  if ! t3_idle_full; then
+    days=$(t3_idle_wait_days "$cur")
+    if [ "$days" -ge "$T3_IDLE_WAIT_DAYS" ]; then
+      echo "result blocked t3_idle_wait_long $cur waited=${days}d $T3_BUSY"
+    else
+      echo "result blocked t3_idle_wait $cur $T3_BUSY"
+    fi
+    return 1
+  fi
   if t3_switch "$latest" latest scheduled; then echo "result updated t3_switched $latest -"; return 0; fi
   echo "result failed t3_switch_failed $latest $(t3_json_get "$T3_STATE/last-result.json" .detail)"
   return 1

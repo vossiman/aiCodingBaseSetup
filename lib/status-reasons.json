@@ -421,6 +421,11 @@
       "meaning": "A newer T3 Code is installed; the restart waits until the server has been quiet for an hour.",
       "fix": "Nothing to do. Run `t3-update` to switch now."
     },
+    "t3_idle_wait_long": {
+      "kind": "action",
+      "meaning": "A newer T3 Code has waited three days or more for a quiet hour. The detail names what was busy at the last pass.",
+      "fix": "Check the detail, then run `t3-update` to switch now. It asks first only when it finds a running turn or a busy process."
+    },
     "t3_install_failed": {
       "kind": "action",
       "meaning": "Installing the newer T3 Code from npm failed.",

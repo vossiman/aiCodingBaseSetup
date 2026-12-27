@@ -18,6 +18,10 @@ t3_test_setup() {
   export T3_TEST_LATEST=0.0.50
   mkdir -p "$T3_ENVS_ROOT" "$T3_MIGRATE_PARENT"
   t3_bin_as cloudflared sleep
+  # The fake server gets its own copy of the interpreter: the idle check takes
+  # a child that shares the server's executable for one of its workers, and
+  # the sleepers are python scripts too.
+  cp "$(command -v python3)" "$TMP/bin/t3"
 
   cat > "$TMP/stubs/findmnt" <<'STUB'
 #!/usr/bin/env bash
@@ -56,7 +60,7 @@ case "$1" in
     mkdir -p "$u"
     # argv[0] stays this script's path and "serve" stays in the command line,
     # as for the real binary, so /proc-based detection sees a t3 server.
-    exec -a "$0" python3 -B "$T3_FAKE_SERVER" serve "$u" "@VERSION@" ;;
+    exec -a "$0" "$T3_TEST_BIN/t3" -B "$T3_FAKE_SERVER" serve "$u" "@VERSION@" ;;
   connect)
     case "$2" in
       login|link|publish)
@@ -76,21 +80,45 @@ FAKE
 
   cat > "$TMP/fake-server.py" <<'PY'
 import datetime, json, os, signal, socket, subprocess, sys, time
-u, ver = sys.argv[2], sys.argv[3]
-s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(8)
+mode, u, ver = sys.argv[1], sys.argv[2], sys.argv[3]
 bindir = os.environ["T3_TEST_BIN"]
+worker = os.environ.get("T3_TEST_WORKER", "")
 kids = []
-if os.environ.get("T3_TEST_NO_TUNNEL") != "1":
-    kids.append(subprocess.Popen([f"{bindir}/cloudflared", "3600"]))
-for spec in filter(None, os.environ.get("T3_TEST_CHILDREN", "").split("|")):
-    name, _, cmd = spec.partition("=")
-    argv = [f"{bindir}/{name}", "-c", cmd] if cmd else [f"{bindir}/{name}", "3600"]
-    kids.append(subprocess.Popen(argv))
-if os.environ.get("T3_TEST_PTY_SHELL") == "1":
-    import pty
-    pid, fd = pty.fork()
-    if pid == 0:
-        os.execv(f"{bindir}/bash", ["bash", "--norc", "--noprofile"])
+def start_kids():
+    if os.environ.get("T3_TEST_NO_TUNNEL") != "1":
+        kids.append(subprocess.Popen([f"{bindir}/cloudflared", "3600"]))
+    # name, name=command, or name=command@@extra@@arguments after the command
+    for spec in filter(None, os.environ.get("T3_TEST_CHILDREN", "").split("|")):
+        name, _, cmd = spec.partition("=")
+        cmd, *extra = cmd.split("@@")
+        argv = [f"{bindir}/{name}", "-c", cmd, *extra] if cmd else [f"{bindir}/{name}", "3600"]
+        kids.append(subprocess.Popen(argv))
+    if os.environ.get("T3_TEST_PTY_SHELL") == "1":
+        import pty
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execv(f"{bindir}/bash", ["bash", "--norc", "--noprofile"])
+def stop(*_):
+    for k in kids:
+        k.terminate()
+    sys.exit(0)
+# The real server reaps its children at once; the fake one leaves zombies
+# unless a test asks for this.
+if os.environ.get("T3_TEST_REAP") == "1":
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+if mode == "worker":
+    signal.signal(signal.SIGTERM, stop)
+    start_kids()
+    while True:
+        if worker != "spin":
+            time.sleep(3600)
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(8)
+# T3_TEST_WORKER=1 is the layout of t3 0.1.13+: a child that runs the server's
+# executable starts every helper. "spin" also keeps that child on the CPU.
+if worker:
+    kids.append(subprocess.Popen([os.readlink("/proc/self/exe"), "-B", __file__, "worker", u, ver]))
+else:
+    start_kids()
 if os.environ.get("T3_TEST_CHANGE_ENVID") == ver:
     open(f"{u}/environment-id", "w").write("env-changed\n")
 now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -107,10 +135,6 @@ def serve_accepts():
         except OSError:
             return
 threading.Thread(target=serve_accepts, daemon=True).start()
-def stop(*_):
-    for k in kids:
-        k.terminate()
-    sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
 while True:
     time.sleep(3600)

@@ -82,7 +82,7 @@ t3_switch_commit_tail() {
   local j
   j=$(t3_journal_file)
   t3_write_file "$T3_STATE/version.json" "$(jq -c .new "$j")" || return 1
-  rm -f "$T3_STATE/pending.json"
+  rm -f "$T3_STATE/pending.json" "$T3_STATE/idle-wait.json"
   rm -f "$j"
   t3_prune_backups
 }
@@ -208,7 +208,7 @@ t3_cmd_update() {
   t3_set_up || t3_die "not set up; run t3-setup or t3-adopt"
   if [ "$latest_only" = 1 ]; then
     t3_write_version latest "$(t3_selected_version)"
-    rm -f "$T3_STATE/pending.json"
+    rm -f "$T3_STATE/pending.json" "$T3_STATE/idle-wait.json"
     t3_say "following new releases again; the next updater pass picks them up"
     return 0
   fi
@@ -221,7 +221,7 @@ t3_cmd_update() {
   fi
   cur=$(t3_selected_version)
   if [ "$target" = "$cur" ]; then
-    t3_write_version "$mode" "$cur"; rm -f "$T3_STATE/pending.json"
+    t3_write_version "$mode" "$cur"; rm -f "$T3_STATE/pending.json" "$T3_STATE/idle-wait.json"
     t3_say "already on t3 $cur ($mode)"
     return 0
   fi
@@ -249,6 +249,6 @@ t3_cmd_auto() {
   case "${1:-}" in on|off) ;; *) t3_die "usage: t3-auto on|off" ;; esac
   t3_entry
   if [ "$1" = on ]; then t3_write_file "$T3_STATE/auto" on; else rm -f "$T3_STATE/auto"; fi
-  rm -f "$T3_STATE/pending.json"
+  rm -f "$T3_STATE/pending.json" "$T3_STATE/idle-wait.json"
   t3_say "automatic restarts are $1 for $T3_KEY"
 }
