@@ -424,7 +424,7 @@
     "t3_idle_wait_long": {
       "kind": "action",
       "meaning": "A newer T3 Code has waited three days or more for a quiet hour. The detail names what was busy at the last pass.",
-      "fix": "Run `t3-update` to switch now. It names work in progress and asks before it interrupts it."
+      "fix": "Check the detail, then run `t3-update` to switch now. It asks first only when it finds a running turn or a busy process."
     },
     "t3_install_failed": {
       "kind": "action",

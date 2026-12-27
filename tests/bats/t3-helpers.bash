@@ -87,9 +87,11 @@ kids = []
 def start_kids():
     if os.environ.get("T3_TEST_NO_TUNNEL") != "1":
         kids.append(subprocess.Popen([f"{bindir}/cloudflared", "3600"]))
+    # name, name=command, or name=command@@extra@@arguments after the command
     for spec in filter(None, os.environ.get("T3_TEST_CHILDREN", "").split("|")):
         name, _, cmd = spec.partition("=")
-        argv = [f"{bindir}/{name}", "-c", cmd] if cmd else [f"{bindir}/{name}", "3600"]
+        cmd, *extra = cmd.split("@@")
+        argv = [f"{bindir}/{name}", "-c", cmd, *extra] if cmd else [f"{bindir}/{name}", "3600"]
         kids.append(subprocess.Popen(argv))
     if os.environ.get("T3_TEST_PTY_SHELL") == "1":
         import pty
@@ -100,6 +102,10 @@ def stop(*_):
     for k in kids:
         k.terminate()
     sys.exit(0)
+# The real server reaps its children at once; the fake one leaves zombies
+# unless a test asks for this.
+if os.environ.get("T3_TEST_REAP") == "1":
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 if mode == "worker":
     signal.signal(signal.SIGTERM, stop)
     start_kids()

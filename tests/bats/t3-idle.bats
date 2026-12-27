@@ -128,13 +128,14 @@ old() { t3_iso '-2 hours'; }
   [[ "$output" == *process_make* ]]
 }
 
-@test "procs: what the server starts for itself is idle under it or its worker; under a provider it is work" {
+@test "procs: what the server starts for itself is idle under it or its worker; under a provider, or as a push, it is work" {
   # A native binary, as upstream ships it: a script's argv[0] is its interpreter.
   t3_bin_as t3-resource-monitor python3; t3_bin_as git bash; t3_bin_as claude bash
   t3_bin_as chrome-headless-shell sleep; t3_bin_as codex sleep; t3_bin_as make sleep
   t3_fake_setup
   mon="$TMP/bin/t3-resource-monitor -c 'import time; time.sleep(3600)'"
-  own="t3-resource-monitor=import time; time.sleep(3600)|git=$TMP/bin/make 3600; :|chrome-headless-shell|codex"
+  # The shape of the server's status fetch, with a helper below it.
+  own="t3-resource-monitor=import time; time.sleep(3600)|git=$TMP/bin/make 3600; :@@--git-dir@@/x@@fetch|chrome-headless-shell|codex"
   T3_TEST_CHILDREN=$own "$B/t3-start"
   run procs
   [ "$status" -eq 0 ]
@@ -143,11 +144,11 @@ old() { t3_iso '-2 hours'; }
   run procs
   [ "$status" -eq 0 ]
   "$B/t3-stop"
-  T3_TEST_WORKER=1 T3_TEST_CHILDREN="claude=$mon & $TMP/bin/git -c '$TMP/bin/make 3600; :' & $TMP/bin/chrome-headless-shell 3600 & wait" "$B/t3-start"
+  T3_TEST_WORKER=1 T3_TEST_CHILDREN="claude=$mon & $TMP/bin/git -c '$TMP/bin/make 3600; :' fetch & $TMP/bin/chrome-headless-shell 3600 & wait|git=$TMP/bin/make 3600; :@@push" "$B/t3-start"
   run bash -c '. "$BLUEPRINT_ROOT/lib/t3.sh"; t3_env 2>/dev/null; t3_workloads; printf "%s\n" "${T3_BUSY_LIST[@]}"'
   [[ "$output" == *process_t3-resource-mon* ]]
-  [[ "$output" == *process_git* ]]
   [[ "$output" == *process_chrome-headless* ]]
+  [ "$(grep -c process_git <<< "$output")" -eq 2 ]
 }
 
 @test "procs: a non-allowed process in scope blocks" {
@@ -244,6 +245,30 @@ HOOK
   [ "$(cat "$TMP/scan1")" = 1 ]
   [ "$status" -eq 1 ]
   [[ "$output" == *process_make* ]]
+}
+
+@test "window: a process that exits inside the window keeps the CPU it used" {
+  t3_bin_as claude bash
+  t3_fake_setup
+  T3_TEST_REAP=1 T3_TEST_CHILDREN='claude=while :; do :; done' "$B/t3-start"
+  srv=$(jq -r .pid "$T3_ENVS_ROOT/demo/userdata/server-runtime.json")
+  spin=$(pgrep -P "$srv" -x claude | head -1)
+  [ -n "$spin" ]
+  # Stops the spinner after the first periodic scan and returns once the fake
+  # server has reaped it, so the last scan cannot see it.
+  cat > "$TMP/hook.sh" <<HOOK
+#!/bin/bash
+[ "\$1" = scan ] || exit 0
+kill -KILL $spin 2>/dev/null
+for _ in \$(seq 600); do [ -d /proc/$spin ] || exit 0; sleep 0.1; done
+HOOK
+  chmod +x "$TMP/hook.sh"
+  export T3_IDLE_WINDOW_HOOK="$TMP/hook.sh" T3_IDLE_CPU_TICKS=20
+  run full
+  unset T3_IDLE_WINDOW_HOOK T3_IDLE_CPU_TICKS
+  [ ! -d "/proc/$spin" ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *cpu* ]]
 }
 
 @test "workloads: lists every finding, not just the first" {
