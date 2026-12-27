@@ -140,11 +140,20 @@ STUB
   [[ "$output" == *"host profile does not install absent tools"* ]]
 }
 
-@test "an absent Pi is reported as not installed, not as a missing receipt" {
+# Guards: a host without OpenCode reported "config: blocked" on every sync,
+# because its gate asked for an update receipt before asking for the tool.
+@test "an absent harness is reported as not installed, not as a missing receipt" {
   export AICODING_REQUIRE_UPDATE_RECEIPT=1
-  run aicoding_config_is_compatible "$HOME/.pi/agent/extensions/bw-deny-files.ts"
-  [ "$status" -ne 0 ]
-  [ "$output" = pi_not_installed ]
+  local pair
+  for pair in \
+      .pi/agent/extensions/bw-deny-files.ts=pi \
+      .codex/config.toml=codex \
+      .config/opencode/opencode.json=opencode \
+      .claude/settings.json=claude; do
+    run aicoding_config_is_compatible "$HOME/${pair%%=*}"
+    [ "$status" -ne 0 ]
+    [ "$output" = "${pair##*=}_not_installed" ]
+  done
 }
 
 @test "enrollment does not defer on a tool that is not installed" {
