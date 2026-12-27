@@ -497,6 +497,7 @@ _codex_model() { sed -n 's/^model = "\(.*\)"$/\1/p' "$1"; }
   [ -z "$output" ]
   run _managed_newer_release_owns_shared
   [ "$status" -ne 0 ]
+  [ -z "$output" ]
   mkdir -p "$HOME/.claude"
   echo "1 someone" > "$HOME/.claude/.aicoding-release"
   run _managed_newer_release_owns_shared
