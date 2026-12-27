@@ -703,7 +703,7 @@ _managed_is_shared() {
 _managed_newer_release_owns_shared() {
   local mine theirs their_sha
   [[ "${AICODING_BLUEPRINT_LOCAL:-0}" != 1 ]] || return 1
-  read -r theirs their_sha < "$(_managed_release_marker)" 2>/dev/null || return 1
+  { read -r theirs their_sha < "$(_managed_release_marker)"; } 2>/dev/null || return 1
   [[ "$theirs" =~ ^[0-9]+$ ]] || return 1
   if ! mine=$(_managed_release_ordinal); then
     [[ "$their_sha" != "$(_managed_release_sha)" ]]

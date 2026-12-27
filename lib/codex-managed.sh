@@ -71,7 +71,7 @@ aicoding_root_runner_trigger() {
 # First word of the runner's status file: ok or failed (empty if none yet).
 aicoding_root_runner_result() {
   local word=
-  read -r word _ < "$AICODING_ROOT_STATUS" 2>/dev/null || true
+  { read -r word _ < "$AICODING_ROOT_STATUS"; } 2>/dev/null || true
   printf '%s' "$word"
 }
 

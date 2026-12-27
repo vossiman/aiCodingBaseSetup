@@ -91,7 +91,7 @@ _aicoding_progress_run_impl() (
       wait "$sleeper" || exit 0
       sleeper=
       kill -0 "$owner" 2>/dev/null || exit 0
-      if read -r _ _ state _ <"/proc/$owner/stat" 2>/dev/null; then
+      if { read -r _ _ state _ <"/proc/$owner/stat"; } 2>/dev/null; then
         [ "$state" != Z ] || exit 0
       else
         exit 0
@@ -113,7 +113,7 @@ _aicoding_progress_run_impl() (
     [ -n "$ticker" ] || return 0
     for ((i = 0; i < 100; i++)); do
       kill "$ticker" 2>/dev/null || break
-      read -r _ _ state _ <"/proc/$ticker/stat" 2>/dev/null || break
+      { read -r _ _ state _ <"/proc/$ticker/stat"; } 2>/dev/null || break
       [ "$state" != Z ] || break
       sleep 0.02
     done

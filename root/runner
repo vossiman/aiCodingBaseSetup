@@ -53,7 +53,7 @@ main() {
   # so skip the GitHub API (anonymous for root: 60 requests an hour).
   local sha tip prev_result= prev_sha=
   tip=$(git_r rev-parse origin/main)
-  read -r prev_result prev_sha _ < "$STATUS" 2>/dev/null || true
+  { read -r prev_result prev_sha _ < "$STATUS"; } 2>/dev/null || true
   if [ "$prev_result" = ok ] && [ "$prev_sha" = "$tip" ]; then
     sha=$tip
   elif ! sha=$(cd "$REPO" && bash -c '. lib/ci-selector.sh && aicoding_select_ci_sha aicoding'); then
