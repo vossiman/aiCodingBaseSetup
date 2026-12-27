@@ -796,12 +796,16 @@ install_codex_plugins() {
   # answers within a second. Never `plugin list` here: that downloads the whole
   # remote catalogue first, about three minutes while Codex's 3-hour cache is cold.
   out=$(_provision_run codex plugin remove "$plugin" 2>&1) || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    ok "$plugin removed (retired)"
-  elif [[ "$out" != *'was not found in remote marketplace'* ]]; then
-    [ -z "$out" ] || warn "codex: ${out##*$'\n'}"
-    warn "Could not remove $plugin; retry with: codex plugin remove $plugin"
-    _provision_soft_failure; return $?
-  fi
+  case "$rc:$out" in
+    0:*) ok "$plugin removed (retired)" ;;
+    *'was not found in remote marketplace'*) ;;
+    # Signed out or on an API key. A remote plugin belongs to a ChatGPT account,
+    # so this home holds none. No stamp: it is asked again once it signs in.
+    *'chatgpt authentication required'*) return 0 ;;
+    *)
+      [ -z "$out" ] || warn "codex: ${out##*$'\n'}"
+      warn "Could not remove $plugin; retry with: codex plugin remove $plugin"
+      _provision_soft_failure; return $? ;;
+  esac
   : > "$stamp" 2>/dev/null || true
 }

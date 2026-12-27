@@ -31,14 +31,19 @@ Superpowers is retired (owner decision 2026-11-22). `install.sh` and
 `install_codex_plugins` runs `codex plugin remove
 superpowers@openai-curated-remote` and deletes the
 `~/.codex/skills/superpowers` link that earlier syncs created. A user-owned
-directory or unrelated symlink at that path is left alone. A Codex home whose
+directory or unrelated symlink at that path is left alone. A Codex home that
+carries the stamp `.aicoding-superpowers-retired` is not looked at again, even
+if the account later brings Superpowers back. Without the stamp, a home whose
 `plugins/cache/openai-curated-remote` exists and holds no `superpowers` folder
-is settled from that folder alone. Any other home is settled by the removal
-call itself, which asks the account's installed plugins and answers within a
-second: `was not found in remote marketplace` means there is nothing to remove.
-The step never calls `codex plugin list`, which downloads the whole remote
-catalogue before it prints (about three minutes while Codex's 3-hour cache is
-cold) and so ran into the provision timeout on every sync.
+is settled from that folder alone and gets no stamp. Any other home is settled
+by the removal call itself, which asks the account's installed plugins and
+answers within a second: a removal and `was not found in remote marketplace`
+both write the stamp. A home that is signed out or uses an API key holds no
+remote plugin (`chatgpt authentication required`); it gets no stamp and is
+asked again once it signs in. The step never calls `codex plugin list`, which
+downloads the whole remote catalogue before it prints (about three minutes
+while Codex's 3-hour cache is cold) and so ran into the provision timeout on
+every sync.
 Start a fresh session after installing plugins to pick up their skills.
 The existing skill bridge preserves a real user-owned `~/.agents/skills`
 directory; users who adopted that layout must link the desired estate skills

@@ -60,6 +60,19 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ -f "$HOME/.codex/.aicoding-superpowers-retired" ]
 }
 
+# Guards: a Codex that is signed out or on an API key cannot hold a remote
+# plugin and refuses the removal, which ended every scheduled sync red.
+@test "a home without a ChatGPT login is left green and unstamped" {
+  export AICODINGSETUP_SKIP_NETWORK=0 AICODING_SYNC_MODE=boot REMOVE_STATUS=1
+  export REMOVE_OUTPUT='Error: chatgpt authentication required for remote plugin catalog'
+  _provision_tool_ready() { return 0; }
+  rm -rf "$HOME/.codex/plugins"
+  run install_codex_plugins
+  [ "$status" -eq 0 ]
+  [[ "$output" != *'Could not remove'* ]]
+  [ ! -e "$HOME/.codex/.aicoding-superpowers-retired" ]
+}
+
 @test "a failed removal is fail-open and never claims success" {
   export AICODINGSETUP_SKIP_NETWORK=0 REMOVE_STATUS=1
   run install_codex_plugins
