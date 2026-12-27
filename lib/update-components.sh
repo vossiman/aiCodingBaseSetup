@@ -150,25 +150,26 @@ _aicoding_opencode_config_probe() (
 aicoding_config_is_compatible() {
   local dest=$1 command_name version
   case "$dest" in
+    # Every branch asks "installed?" first: an absent CLI can hold no update
+    # receipt, and "not installed" skips its config where a missing receipt
+    # would block the pass on every sync.
     "$HOME/.codex/config.toml")
+      _aicoding_command_is_linux codex || { echo codex_not_installed; return 1; }
       _aicoding_update_receipt_allows codex || { echo codex_update_not_verified; return 1; }
       _aicoding_exact_mcp_config_allows "$dest" \
         || { echo mcp_exact_version_staging_unavailable; return 1; }
-      _aicoding_command_is_linux codex || { echo codex_not_installed; return 1; }
       version=$(_aicoding_version_from_command codex) || true
       _aicoding_version_at_least "$version" 0.148.0 || { echo codex_requires_0.148; return 1; }
       ;;
     "$HOME/.config/opencode/opencode.json")
+      _aicoding_command_is_linux opencode || { echo opencode_not_installed; return 1; }
       _aicoding_update_receipt_allows opencode || { echo opencode_update_not_verified; return 1; }
       _aicoding_exact_mcp_config_allows "$dest" \
         || { echo mcp_exact_version_staging_unavailable; return 1; }
-      _aicoding_command_is_linux opencode || { echo opencode_not_installed; return 1; }
       _aicoding_opencode_config_probe || { echo opencode_config_probe_failed; return 1; }
       ;;
     "$HOME/.cursor/mcp.json"|"$HOME/.cursor/cli-config.json"|"$HOME/.cursor/hooks.json")
       # Discovery intentionally leaves absent and Windows-side CLIs alone.
-      # Explain that condition before asking for a receipt no adapter could
-      # have produced for this host.
       if _aicoding_command_is_linux agent; then command_name=agent
       elif _aicoding_command_is_linux cursor-agent; then command_name=cursor-agent
       else echo cursor_not_installed; return 1; fi
@@ -197,10 +198,10 @@ aicoding_config_is_compatible() {
         || { echo pi_config_probe_failed; return 1; }
       ;;
     "$HOME/.claude/settings.json")
+      _aicoding_command_is_linux claude || { echo claude_not_installed; return 1; }
       _aicoding_update_receipt_allows claude || { echo claude_update_not_verified; return 1; }
       _aicoding_exact_mcp_config_allows "$dest" \
         || { echo mcp_exact_version_staging_unavailable; return 1; }
-      _aicoding_command_is_linux claude || { echo claude_not_installed; return 1; }
       timeout "${AICODING_PROBE_TIMEOUT:-15}" claude --version </dev/null >/dev/null 2>&1 \
         || { echo claude_config_probe_failed; return 1; }
       ;;

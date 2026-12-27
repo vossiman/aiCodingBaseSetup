@@ -31,7 +31,11 @@ Superpowers is retired (owner decision 2026-11-22). `install.sh` and
 `install_codex_plugins` runs `codex plugin remove
 superpowers@openai-curated-remote` and deletes the
 `~/.codex/skills/superpowers` link that earlier syncs created. A user-owned
-directory or unrelated symlink at that path is left alone.
+directory or unrelated symlink at that path is left alone. A Codex home whose
+`plugins/cache/openai-curated-remote` exists and holds no `superpowers` folder
+is settled from that folder alone: `codex plugin list` also asks the remote
+marketplace, and on a host where that call hangs every sync would wait for the
+provision timeout and end red.
 Start a fresh session after installing plugins to pick up their skills.
 The existing skill bridge preserves a real user-owned `~/.agents/skills`
 directory; users who adopted that layout must link the desired estate skills

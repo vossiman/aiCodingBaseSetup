@@ -123,6 +123,20 @@ teardown() { rm -rf "$TEST_DIR"; }
   if grep -q 'plugin remove' "$LOG"; then false; fi
 }
 
+# Guards: where Codex's remote plugin list hangs, every sync waited out the
+# provision timeout and ended red although Superpowers was never installed.
+@test "a marketplace cache without Superpowers settles it without the plugin list" {
+  export AICODINGSETUP_SKIP_NETWORK=0 AICODING_SYNC_MODE=boot LIST_RESULT='not json'
+  _provision_tool_ready() { return 0; }
+  rm -rf "$HOME/.codex/plugins/cache/openai-curated-remote/superpowers"
+  mkdir -p "$HOME/.codex/plugins/cache/openai-curated-remote/pages/0.1.50"
+  run install_codex_plugins
+  [ "$status" -eq 0 ]
+  if grep -q 'plugin list' "$LOG" 2>/dev/null; then false; fi
+  # No stamp: a later sync from the account that brings the plugin back is still seen.
+  [ ! -e "$HOME/.codex/.aicoding-superpowers-retired" ]
+}
+
 @test "a successful removal writes the stamp" {
   export AICODINGSETUP_SKIP_NETWORK=0
   run install_codex_plugins

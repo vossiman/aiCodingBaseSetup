@@ -786,6 +786,13 @@ install_codex_plugins() {
     esac
   fi
   [[ -e "$stamp" ]] && return 0
+  # Codex keeps each installed plugin under plugins/cache/<marketplace>/<plugin>,
+  # so a marketplace cache without Superpowers has nothing to remove. No stamp:
+  # this look is free, and it still sees the plugin if a later sync from the
+  # account brings it back. `plugin list` also asks the remote marketplace and
+  # can hang until the provision timeout.
+  local cache="$codex_home/plugins/cache/openai-curated-remote"
+  [[ -d "$cache" && ! -e "$cache/superpowers" && ! -L "$cache/superpowers" ]] && return 0
   if ! installed=$(_provision_run codex plugin list --json 2>/dev/null) \
       || ! printf '%s' "$installed" | jq -e '.installed | type == "array" and all(.[]; (.pluginId | type) == "string")' >/dev/null 2>&1; then
     warn "Could not read the Codex plugin list; Superpowers removal not verified"
