@@ -119,8 +119,8 @@ async function checkAddress(target, address) {
 
   const hybrid = await handshake(target, address, { ecdhCurve: HYBRID, minVersion: 'TLSv1.3' });
   if (!hybrid.ok && !isTlsRefusal(hybrid.code)) return { unreachable: hybrid.code };
-  // OpenSSL reports a plain-text answer (HTTP on the port) as a version error.
-  if (!hybrid.ok && /WRONG_VERSION_NUMBER/.test(hybrid.code)) {
+  // OpenSSL reports a plain-text answer (HTTP on the port) as a version or packet length error, depending on its version.
+  if (!hybrid.ok && /WRONG_VERSION_NUMBER|PACKET_LENGTH_TOO_LONG/.test(hybrid.code)) {
     return { failures: ['not a TLS endpoint (the port answers in plain text)'], notes };
   }
   if (hybrid.ok) {
