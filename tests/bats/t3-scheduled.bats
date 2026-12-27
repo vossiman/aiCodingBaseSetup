@@ -40,7 +40,7 @@ pass() { "$B/t3-update" --scheduled 2>>"$TMP/pass.log"; }
   [ "$(t3_owner version)" = 0.0.50 ]
 }
 
-@test "scheduled: a running turn waits; nothing is restarted, the newest is installed" {
+@test "scheduled: a running turn waits; nothing is restarted, the newest is installed, days of waiting are flagged" {
   t3_fake_setup 0.0.42
   "$B/t3-start"
   pid=$(t3_owner pid)
@@ -50,6 +50,9 @@ pass() { "$B/t3-update" --scheduled 2>>"$TMP/pass.log"; }
   [[ "$output" == "result blocked t3_idle_wait 0.0.42 busy:"* ]]
   [ "$(t3_owner pid)" = "$pid" ]
   [ -x "$T3_RUNTIME_ROOT/0.0.50/node_modules/.bin/t3" ]
+  jq --argjson s "$(($(date +%s) - 4 * 86400))" '.since = $s' "$(S)/idle-wait.json" > "$TMP/w" && mv "$TMP/w" "$(S)/idle-wait.json"
+  run pass
+  [[ "$output" == "result blocked t3_idle_wait_long 0.0.42 waited=4d busy:"* ]]
 }
 
 @test "scheduled: auto off installs but never restarts" {

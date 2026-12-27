@@ -1226,6 +1226,7 @@ aicoding_update_t3() {
     current:t3_candidate_pending) aicoding_result_record t3 current "$version" t3_candidate_pending "$version" ;;
     updated:t3_switched) aicoding_result_record t3 updated "$version" t3_switched "$version" ;;
     blocked:t3_idle_wait) _aicoding_record_deferred t3 blocked "$version" t3_idle_wait "" "$detail" ;;
+    blocked:t3_idle_wait_long) _aicoding_record_deferred t3 blocked "$version" t3_idle_wait_long "" "$detail" ;;
     blocked:t3_auto_off) _aicoding_record_deferred t3 blocked "$version" t3_auto_off "" "$detail" ;;
     blocked:t3_npm_unavailable) _aicoding_record_deferred t3 blocked "$version" t3_npm_unavailable ;;
     blocked:t3_lock_busy) _aicoding_record_deferred t3 blocked "$version" t3_lock_busy ;;

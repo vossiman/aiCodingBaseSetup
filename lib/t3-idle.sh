@@ -30,31 +30,54 @@ t3_resource_monitor() {
   [ "${a[0]##*/}" = t3-resource-monitor ]
 }
 
-# Check 3. A provider is allowed when it and every ancestor up to the server
-# is provider-named (covers a node launcher with a native child).
+# Check 3. Newer servers (seen from 0.1.13) serve from worker children that
+# run the server's executable, and everything else hangs off a worker, so
+# "the server" is its pid plus that same-executable chain. What it starts for
+# itself never counts, with everything below: the tunnel, the resource
+# sampler, its git status polling and its preview browser. A provider is
+# allowed when it and every ancestor up to the server is provider-named
+# (covers a node launcher with a native child). Sets T3_CPU to the CPU of
+# everything that is not the server's own.
 t3_idle_procs() {
-  local super server p q name now
-  local -A par=() nm=() kids=()
-  T3_BUSY=""; T3_BUSY_LIST=()
+  local super server p q top name now changed
+  local -A par=() nm=() kids=() cpu=() own=()
+  T3_BUSY=""; T3_BUSY_LIST=(); T3_CPU=0
   super=$(t3_owner_field pid)
   server=$(t3_json_get "$T3CODE_HOME/userdata/server-runtime.json" .pid)
   t3_scope "$super" "$(t3_owner_field sid)" "$(t3_owner_field token)"
   for p in "${T3_SCOPE[@]}"; do
     t3_stat "$p" || continue
-    par[$p]=$T3S_PPID
+    par[$p]=$T3S_PPID; cpu[$p]=$T3S_CPU
     nm[$p]=$(t3_proc_name "$p")
     kids[$T3S_PPID]=$(( ${kids[$T3S_PPID]:-0} + 1 ))
   done
+  [ -n "$server" ] && own[$server]=1
+  changed=1
+  while [ "$changed" = 1 ]; do
+    changed=0
+    for p in "${!par[@]}"; do
+      [ -z "${own[$p]:-}" ] && [ -n "${own[${par[$p]}]:-}" ] \
+        && [ "/proc/$p/exe" -ef "/proc/$server/exe" ] && { own[$p]=1; changed=1; }
+    done
+  done
   now=$(date +%s)
   for p in "${!par[@]}"; do
+    [ -n "${own[$p]:-}" ] && continue
     name=${nm[$p]}
-    [ "$p" = "$server" ] && continue
     [ "$name" = cloudflared ] && continue
-    [ "$name" = t3-resource-mon ] && [ "${par[$p]}" = "$server" ] && t3_resource_monitor "$p" && continue
+    top=$p
+    while [ -n "${par[$top]:-}" ] && [ -z "${own[${par[$top]}]:-}" ]; do top=${par[$top]}; done
+    if [ -n "${par[$top]:-}" ]; then
+      case "${nm[$top]}" in
+        cloudflared|git|chrome*) continue ;;
+        t3-resource-mon) t3_resource_monitor "$top" && continue ;;
+      esac
+    fi
+    T3_CPU=$((T3_CPU + cpu[$p]))
     if [[ "$T3_PROVIDERS" == *" $name "* ]]; then
       q=${par[$p]}
-      while [ -n "$q" ] && [ "$q" != "$server" ] && [[ "$T3_PROVIDERS" == *" ${nm[$q]:-} "* ]]; do q=${par[$q]:-}; done
-      [ "$q" = "$server" ] && continue
+      while [ -n "$q" ] && [ -z "${own[$q]:-}" ] && [[ "$T3_PROVIDERS" == *" ${nm[$q]:-} "* ]]; do q=${par[$q]:-}; done
+      [ -n "$q" ] && [ -n "${own[$q]:-}" ] && continue
     fi
     if [[ "$T3_SHELLS" == *" $name "* ]] && [ "${kids[$p]:-0}" = 0 ] && t3_tty_quiet "$p" "$now"; then
       continue
@@ -65,19 +88,15 @@ t3_idle_procs() {
   [ ${#T3_BUSY_LIST[@]} -eq 0 ] || { T3_BUSY=${T3_BUSY_LIST[0]}; return 1; }
 }
 
-t3_cpu_total() {
-  local p
-  T3_CPU=0
-  for p in "${T3_SCOPE[@]}"; do t3_stat "$p" && T3_CPU=$((T3_CPU + T3S_CPU)); done
-}
-
 # Check 4: re-list the scope every second; any non-allowed process seen means
-# busy, and total CPU (children already reaped included) must stay under the
-# threshold across the window.
+# busy, and the CPU of everything but the server's own processes (children
+# they already reaped included) must stay under the threshold across the
+# window. The server's own CPU is left out because its git polling alone
+# passes the threshold whenever a client is connected.
 t3_idle_window() {
   local i rc start
   t3_idle_procs || return 1
-  t3_cpu_total; start=$T3_CPU
+  start=$T3_CPU
   # Test-only seam: "start" before the first sleep, "scan <status>" after each periodic scan.
   [ -z "${T3_IDLE_WINDOW_HOOK:-}" ] || "$T3_IDLE_WINDOW_HOOK" start || true
   for ((i = 0; i < T3_IDLE_WINDOW; i++)); do
@@ -86,7 +105,6 @@ t3_idle_window() {
     [ -z "${T3_IDLE_WINDOW_HOOK:-}" ] || "$T3_IDLE_WINDOW_HOOK" scan "$rc" || true
     [ "$rc" -eq 0 ] || return 1
   done
-  t3_cpu_total
   [ $((T3_CPU - start)) -lt "$T3_IDLE_CPU_TICKS" ] \
     || { T3_BUSY="busy:cpu $((T3_CPU - start)) ticks in ${T3_IDLE_WINDOW}s"; return 1; }
 }

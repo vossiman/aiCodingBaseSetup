@@ -128,18 +128,26 @@ old() { t3_iso '-2 hours'; }
   [[ "$output" == *process_make* ]]
 }
 
-@test "procs: the server's own resource monitor is allowed only as its direct child" {
+@test "procs: what the server starts for itself is idle under it or its worker; under a provider it is work" {
   # A native binary, as upstream ships it: a script's argv[0] is its interpreter.
-  t3_bin_as t3-resource-monitor python3; t3_bin_as claude bash
+  t3_bin_as t3-resource-monitor python3; t3_bin_as git bash; t3_bin_as claude bash
+  t3_bin_as chrome-headless-shell sleep; t3_bin_as codex sleep; t3_bin_as make sleep
   t3_fake_setup
-  T3_TEST_CHILDREN="t3-resource-monitor=import time; time.sleep(3600)" "$B/t3-start"
+  mon="$TMP/bin/t3-resource-monitor -c 'import time; time.sleep(3600)'"
+  own="t3-resource-monitor=import time; time.sleep(3600)|git=$TMP/bin/make 3600; :|chrome-headless-shell|codex"
+  T3_TEST_CHILDREN=$own "$B/t3-start"
   run procs
   [ "$status" -eq 0 ]
   "$B/t3-stop"
-  T3_TEST_CHILDREN="claude=$TMP/bin/t3-resource-monitor -c 'import time; time.sleep(3600)'; :" "$B/t3-start"
+  T3_TEST_WORKER=1 T3_TEST_CHILDREN=$own "$B/t3-start"
   run procs
-  [ "$status" -eq 1 ]
+  [ "$status" -eq 0 ]
+  "$B/t3-stop"
+  T3_TEST_WORKER=1 T3_TEST_CHILDREN="claude=$mon & $TMP/bin/git -c '$TMP/bin/make 3600; :' & $TMP/bin/chrome-headless-shell 3600 & wait" "$B/t3-start"
+  run bash -c '. "$BLUEPRINT_ROOT/lib/t3.sh"; t3_env 2>/dev/null; t3_workloads; printf "%s\n" "${T3_BUSY_LIST[@]}"'
   [[ "$output" == *process_t3-resource-mon* ]]
+  [[ "$output" == *process_git* ]]
+  [[ "$output" == *process_chrome-headless* ]]
 }
 
 @test "procs: a non-allowed process in scope blocks" {
@@ -182,7 +190,7 @@ old() { t3_iso '-2 hours'; }
   [ "$status" -eq 1 ]
 }
 
-@test "window: CPU use in scope blocks; a quiet scope passes the whole sequence" {
+@test "window: CPU use in scope blocks; a quiet scope and the server's own CPU pass the whole sequence" {
   t3_bin_as claude bash
   t3_fake_setup
   "$B/t3-start"
@@ -193,6 +201,10 @@ old() { t3_iso '-2 hours'; }
   run full
   [ "$status" -eq 1 ]
   [[ "$output" == *cpu* ]]
+  "$B/t3-stop"
+  T3_TEST_WORKER=spin "$B/t3-start"
+  run full
+  [ "$status" -eq 0 ]
 }
 
 @test "window: a process that lives across a sample inside the window blocks" {
