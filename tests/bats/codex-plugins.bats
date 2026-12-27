@@ -12,14 +12,16 @@ setup() {
 #!/bin/sh
 printf '%s\n' "$*" >> "$LOG"
 case "$*" in
-  'plugin list --json') printf '%s\n' "${LIST_RESULT}" ;;
-  'plugin remove '*) exit "${REMOVE_STATUS:-0}" ;;
+  'plugin remove '*)
+    [ -z "${REMOVE_OUTPUT:-}" ] || printf '%s\n' "$REMOVE_OUTPUT" >&2
+    exit "${REMOVE_STATUS:-0}" ;;
 esac
 STUB
   chmod +x "$TEST_DIR/bin/codex"
   export PATH="$TEST_DIR/bin:/usr/bin:/bin"
-  export LIST_RESULT='{"installed":[{"pluginId":"superpowers@openai-curated-remote","enabled":true}]}'
-  unset REMOVE_STATUS
+  unset REMOVE_STATUS REMOVE_OUTPUT
+  # Codex 0.180.0's answer for a plugin the account does not hold (exit 1).
+  NOT_FOUND='Error: plugin `superpowers` was not found in remote marketplace `openai-curated-remote`'
   . "$BLUEPRINT_ROOT/lib/provision.sh"
 }
 teardown() { rm -rf "$TEST_DIR"; }
@@ -43,12 +45,19 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ -d "$HOME/.codex/skills/mine" ]
 }
 
-@test "nothing installed means no remove call" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='{"installed":[]}'
+# Guards: a home whose account never held Superpowers ended every sync red,
+# because the question went to `plugin list`, which downloads the whole remote
+# catalogue (minutes) and ran into the provision timeout.
+@test "a plugin the account does not hold is settled by one removal call" {
+  export AICODINGSETUP_SKIP_NETWORK=0 AICODING_SYNC_MODE=boot REMOVE_STATUS=1 REMOVE_OUTPUT="$NOT_FOUND"
+  _provision_tool_ready() { return 0; }
+  rm -rf "$HOME/.codex/plugins"
   run install_codex_plugins
   [ "$status" -eq 0 ]
-  grep -qx 'plugin list --json' "$LOG"
-  if grep -q 'plugin remove' "$LOG"; then false; fi
+  [[ "$output" != *'Could not remove'* ]]
+  [[ "$output" != *'removed (retired)'* ]]
+  [ "$(cat "$LOG")" = 'plugin remove superpowers@openai-curated-remote' ]
+  [ -f "$HOME/.codex/.aicoding-superpowers-retired" ]
 }
 
 @test "a failed removal is fail-open and never claims success" {
@@ -68,7 +77,7 @@ teardown() { rm -rf "$TEST_DIR"; }
 }
 
 @test "a user-owned Superpowers directory is preserved" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='{"installed":[]}'
+  export AICODINGSETUP_SKIP_NETWORK=0
   mkdir -p "$HOME/.codex/skills/superpowers"
   echo keep > "$HOME/.codex/skills/superpowers/mine"
   run install_codex_plugins
@@ -77,7 +86,7 @@ teardown() { rm -rf "$TEST_DIR"; }
 }
 
 @test "a user-owned Superpowers link elsewhere is preserved" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='{"installed":[]}'
+  export AICODINGSETUP_SKIP_NETWORK=0
   mkdir -p "$HOME/my-skills" "$HOME/.codex/skills"
   ln -s "$HOME/my-skills" "$HOME/.codex/skills/superpowers"
   run install_codex_plugins
@@ -86,7 +95,7 @@ teardown() { rm -rf "$TEST_DIR"; }
 }
 
 @test "a link into another marketplace's Superpowers cache is preserved" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='{"installed":[]}'
+  export AICODINGSETUP_SKIP_NETWORK=0
   local other="$HOME/.codex/plugins/cache/my-local/superpowers/7.0.1/skills"
   mkdir -p "$other" "$HOME/.codex/skills"
   ln -s "$other" "$HOME/.codex/skills/superpowers"
@@ -95,45 +104,35 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ "$(readlink "$HOME/.codex/skills/superpowers")" = "$other" ]
 }
 
-@test "an unreadable plugin list is a failure, not a clean removal" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='not json'
-  run install_codex_plugins
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'Could not read the Codex plugin list'* ]]
-  if grep -q 'plugin remove' "$LOG"; then false; fi
-}
-
-@test "scheduled sync reports an unreadable plugin list as a failure" {
-  export AICODINGSETUP_SKIP_NETWORK=0 AICODING_SYNC_MODE=boot LIST_RESULT='not json'
+@test "scheduled sync reports a failed removal as a failure" {
+  export AICODINGSETUP_SKIP_NETWORK=0 AICODING_SYNC_MODE=boot REMOVE_STATUS=1
   _provision_tool_ready() { return 0; }
   run install_codex_plugins
   [ "$status" -ne 0 ]
 }
 
-@test "a stamped Codex home skips the plugin list and the removal" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='{"installed":[]}'
+@test "a stamped Codex home asks Codex about no plugin" {
+  export AICODINGSETUP_SKIP_NETWORK=0
   run install_codex_plugins
   [ "$status" -eq 0 ]
   [ -f "$HOME/.codex/.aicoding-superpowers-retired" ]
   : > "$LOG"
-  export LIST_RESULT='not json'
+  export REMOVE_STATUS=1
   run install_codex_plugins
   [ "$status" -eq 0 ]
-  if grep -qx 'plugin list --json' "$LOG"; then false; fi
-  if grep -q 'plugin remove' "$LOG"; then false; fi
+  if grep -q 'plugin' "$LOG"; then false; fi
 }
 
-# Guards: where Codex's remote plugin list hangs, every sync waited out the
-# provision timeout and ended red although Superpowers was never installed.
-@test "a marketplace cache without Superpowers settles it without the plugin list" {
-  export AICODINGSETUP_SKIP_NETWORK=0 AICODING_SYNC_MODE=boot LIST_RESULT='not json'
+# Guards: a home that visibly holds no Superpowers must cost no call to Codex
+# and no stamp, so the plugin is still seen if the account brings it back.
+@test "a marketplace cache without Superpowers settles it without asking Codex" {
+  export AICODINGSETUP_SKIP_NETWORK=0 AICODING_SYNC_MODE=boot REMOVE_STATUS=1
   _provision_tool_ready() { return 0; }
   rm -rf "$HOME/.codex/plugins/cache/openai-curated-remote/superpowers"
   mkdir -p "$HOME/.codex/plugins/cache/openai-curated-remote/pages/0.1.50"
   run install_codex_plugins
   [ "$status" -eq 0 ]
-  if grep -q 'plugin list' "$LOG" 2>/dev/null; then false; fi
-  # No stamp: a later sync from the account that brings the plugin back is still seen.
+  if grep -q 'plugin' "$LOG" 2>/dev/null; then false; fi
   [ ! -e "$HOME/.codex/.aicoding-superpowers-retired" ]
 }
 
@@ -150,20 +149,8 @@ teardown() { rm -rf "$TEST_DIR"; }
   [ ! -e "$HOME/.codex/.aicoding-superpowers-retired" ]
 }
 
-@test "an unreadable plugin list writes no stamp" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='not json'
-  run install_codex_plugins
-  [ ! -e "$HOME/.codex/.aicoding-superpowers-retired" ]
-}
-
-@test "entries without a pluginId write no stamp" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='{"installed":[{"id":"x"}]}'
-  run install_codex_plugins
-  [ ! -e "$HOME/.codex/.aicoding-superpowers-retired" ]
-}
-
 @test "the stamp lands in the physical home of a symlinked CODEX_HOME" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='{"installed":[]}'
+  export AICODINGSETUP_SKIP_NETWORK=0
   mkdir -p "$TEST_DIR/real"
   ln -s "$TEST_DIR/real" "$TEST_DIR/link"
   export CODEX_HOME="$TEST_DIR/link"
@@ -173,7 +160,7 @@ teardown() { rm -rf "$TEST_DIR"; }
 }
 
 @test "a stamped home still removes the managed skills link" {
-  export AICODINGSETUP_SKIP_NETWORK=0 LIST_RESULT='{"installed":[]}'
+  export AICODINGSETUP_SKIP_NETWORK=0
   run install_codex_plugins
   mkdir -p "$HOME/.codex/skills"
   ln -s "$PACKAGE/skills" "$HOME/.codex/skills/superpowers"

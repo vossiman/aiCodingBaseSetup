@@ -28,7 +28,7 @@ Invoke the cloudflare-browser skill and use it to fetch https://example.com as m
 ### 6. Retired: Superpowers
 Superpowers is retired; sync removes the managed copies. In a fresh session:
 - Claude Code: `claude plugin list` must not show `superpowers@claude-plugins-official`, and no `superpowers:*` skill is listed.
-- Codex: `codex plugin list --json` must not list `superpowers@openai-curated-remote`, and `~/.codex/skills/superpowers` must not be a link into `plugins/cache/openai-curated-remote/`.
+- Codex: `codex plugin list --json` (allow four minutes: it downloads the whole remote catalogue while its 3-hour cache is cold) must not list `superpowers@openai-curated-remote`, and `~/.codex/skills/superpowers` must not be a link into `plugins/cache/openai-curated-remote/`.
 - OpenCode: it loads `~/.claude/skills` entries without a prefix, so check for `using-superpowers` or `brainstorming` there.
 A copy the user installed themselves elsewhere is SKIP, not FAIL; name where it lives.
 

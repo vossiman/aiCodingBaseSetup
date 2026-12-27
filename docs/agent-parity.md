@@ -33,9 +33,12 @@ superpowers@openai-curated-remote` and deletes the
 `~/.codex/skills/superpowers` link that earlier syncs created. A user-owned
 directory or unrelated symlink at that path is left alone. A Codex home whose
 `plugins/cache/openai-curated-remote` exists and holds no `superpowers` folder
-is settled from that folder alone: `codex plugin list` also asks the remote
-marketplace, and on a host where that call hangs every sync would wait for the
-provision timeout and end red.
+is settled from that folder alone. Any other home is settled by the removal
+call itself, which asks the account's installed plugins and answers within a
+second: `was not found in remote marketplace` means there is nothing to remove.
+The step never calls `codex plugin list`, which downloads the whole remote
+catalogue before it prints (about three minutes while Codex's 3-hour cache is
+cold) and so ran into the provision timeout on every sync.
 Start a fresh session after installing plugins to pick up their skills.
 The existing skill bridge preserves a real user-owned `~/.agents/skills`
 directory; users who adopted that layout must link the desired estate skills

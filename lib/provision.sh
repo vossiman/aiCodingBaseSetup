@@ -769,7 +769,7 @@ install_codex_plugins() {
   fi
   header "Codex Plugins"
   # Superpowers is retired: remove the plugin and the skills link sync made for it.
-  local plugin="superpowers@openai-curated-remote" installed link old
+  local plugin="superpowers@openai-curated-remote" link old out rc=0
   local codex_home="${CODEX_HOME:-$HOME/.codex}" stamp
   stamp="$(readlink -f -- "$codex_home" 2>/dev/null || printf '%s' "$codex_home")/.aicoding-superpowers-retired"
   link="$codex_home/skills/superpowers"
@@ -789,23 +789,19 @@ install_codex_plugins() {
   # Codex keeps each installed plugin under plugins/cache/<marketplace>/<plugin>,
   # so a marketplace cache without Superpowers has nothing to remove. No stamp:
   # this look is free, and it still sees the plugin if a later sync from the
-  # account brings it back. `plugin list` also asks the remote marketplace and
-  # can hang until the provision timeout.
+  # account brings it back.
   local cache="$codex_home/plugins/cache/openai-curated-remote"
   [[ -d "$cache" && ! -e "$cache/superpowers" && ! -L "$cache/superpowers" ]] && return 0
-  if ! installed=$(_provision_run codex plugin list --json 2>/dev/null) \
-      || ! printf '%s' "$installed" | jq -e '.installed | type == "array" and all(.[]; (.pluginId | type) == "string")' >/dev/null 2>&1; then
-    warn "Could not read the Codex plugin list; Superpowers removal not verified"
-    _provision_soft_failure; return $?
-  fi
-  printf '%s' "$installed" | jq -e --arg id "$plugin" \
-    '.installed[] | select(.pluginId == $id)' >/dev/null 2>&1 || { : > "$stamp" 2>/dev/null || true; return 0; }
-  if AICODING_UI_LABEL=superpowers aicoding_progress_run "codex: removing $plugin" \
-      _aicoding_progress_quiet_stderr _provision_run codex plugin remove "$plugin" >/dev/null; then
+  # The removal is its own check: it asks the account's installed plugins and
+  # answers within a second. Never `plugin list` here: that downloads the whole
+  # remote catalogue first, about three minutes while Codex's 3-hour cache is cold.
+  out=$(_provision_run codex plugin remove "$plugin" 2>&1) || rc=$?
+  if [ "$rc" -eq 0 ]; then
     ok "$plugin removed (retired)"
-    : > "$stamp" 2>/dev/null || true
-  else
+  elif [[ "$out" != *'was not found in remote marketplace'* ]]; then
+    [ -z "$out" ] || warn "codex: ${out##*$'\n'}"
     warn "Could not remove $plugin; retry with: codex plugin remove $plugin"
     _provision_soft_failure; return $?
   fi
+  : > "$stamp" 2>/dev/null || true
 }
