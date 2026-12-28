@@ -200,6 +200,15 @@ install_leaniptv_diag_symlink() {
   ok "leaniptv-diag installed at ~/.local/bin/leaniptv-diag -> $src"
 }
 
+install_footy_games_symlink() {
+  header "footyBattles games reader"
+  local src="$SCRIPT_DIR/bin/footy-games"
+  [[ -f "$src" ]] || { warn "bin/footy-games not found; skipping"; return; }
+  mkdir -p "$HOME/.local/bin"; chmod +x "$src"
+  ln -sf "$src" "$HOME/.local/bin/footy-games"
+  ok "footy-games installed at ~/.local/bin/footy-games -> $src"
+}
+
 # Checks a TLS endpoint against the estate crypto baseline. Needs a node
 # built on OpenSSL 3.5 or newer; it says so itself on an older one.
 install_pq_check_symlink() {

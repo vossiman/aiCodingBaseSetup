@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Credential-safe mirror of the runs stored on the footyBattles game server.
+
+The owner authorizes this helper to hold FOOTYBATTLES_READ_TOKEN in-process,
+like bugsink-api and leaniptv-diag. Requests are pinned to the game server,
+redirects are refused and the token is never printed. Loopback tests require a
+fake token and never read the shared store.
+Route: footybattles docs/specs/active/match-records.md.
+
+  footy-games list        # id, bytes and time of every stored run, newest first
+  footy-games pull DIR    # mirror the runs into DIR/runs
+
+After a pull, read the games in the footybattles checkout with
+`FOOTY_DATA=DIR scripts/players [RUN_ID [ROUND]]`.
+"""
+import argparse
+import calendar
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse as urlparse
+import urllib.request
+
+HOST = 'https://footybattles.dataprospectors.at'
+KEY = 'FOOTYBATTLES_READ_TOKEN'
+LOOPBACK = {'127.0.0.1', 'localhost', '::1'}
+RUN_ID = re.compile(r'[0-9a-f]{32}')
+STAMP = re.compile(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z?')
+LIMIT = 20_000_000
+# The server allows one network 240 requests a minute. Stay well below it.
+PACE = 0.3
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError('redirect refused')
+
+
+class Refused(Exception):
+    """The server answered, and the answer is a state to report, not a fault."""
+
+
+def store_token():
+    # Only this helper handles the value; it is never printed or written.
+    try:
+        lines = (Path.home() / '.aicodingsetup' / '.secrets.env').read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        line = line.strip()
+        if line.startswith('export '):
+            line = line[7:].lstrip()
+        key, sep, value = line.partition('=')
+        value = value.strip().strip('"').strip("'")
+        if sep and key.strip() == KEY and value:
+            return value
+    return None
+
+
+def target():
+    """(base URL, token or None)."""
+    override = os.environ.get('FOOTY_GAMES_TEST_URL')
+    if override:
+        parts = urlparse.urlsplit(override)
+        if parts.scheme not in ('http', 'https') or parts.hostname not in LOOPBACK or parts.username or parts.password or parts.path or parts.query or parts.fragment:
+            raise ValueError('test URL must be a loopback origin')
+        return override.rstrip('/'), os.environ.get('FOOTY_GAMES_TEST_TOKEN') or None
+    return HOST, store_token()
+
+
+def get(opener, base, token, path):
+    request = urllib.request.Request(base + path, headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'})
+    for _ in range(6):
+        try:
+            with opener.open(request, timeout=30) as response:
+                body = response.read(LIMIT + 1)
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                wait = e.headers.get('Retry-After') or ''
+                time.sleep(min(60, int(wait)) if wait.isdigit() else 15)
+                continue
+            if e.code == 401:
+                raise Refused('token refused (401)')
+            if e.code == 404:
+                raise Refused('nothing there (404): no such run, or the server has no read token configured')
+            raise ValueError(f'HTTP {e.code}')
+        if len(body) > LIMIT:
+            raise ValueError('response too large')
+        return body
+    raise ValueError('the server stayed busy (429)')
+
+
+def listing(opener, base, token):
+    """Every stored run as (id, bytes, seconds since the epoch), newest first."""
+    runs = []
+    entries = json.loads(get(opener, base, token, '/export/runs'))
+    if not isinstance(entries, list):
+        raise ValueError('unexpected run list')
+    for entry in entries:
+        # A name from the server becomes a file name here, so nothing but a run id passes.
+        if not isinstance(entry, dict) or not isinstance(entry.get('id'), str) or not RUN_ID.fullmatch(entry['id']):
+            raise ValueError('unexpected run list')
+        size, stamp = entry.get('bytes'), STAMP.fullmatch(str(entry.get('modified')))
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0 or not stamp:
+            raise ValueError('unexpected run list')
+        seconds = calendar.timegm(time.strptime(stamp.group(1), '%Y-%m-%dT%H:%M:%S')) + float(stamp.group(2) or 0)
+        runs.append((entry['id'], size, seconds))
+    return sorted(runs, key=lambda run: -run[2])
+
+
+def pull(opener, base, token, folder):
+    runs = listing(opener, base, token)
+    target_dir = Path(folder) / 'runs'
+    target_dir.mkdir(parents=True, exist_ok=True)
+    new = changed = same = 0
+    for run, size, seconds in runs:
+        path = target_dir / f'{run}.json'
+        known = path.is_file()
+        if known and path.stat().st_size == size and abs(path.stat().st_mtime - seconds) < 1:
+            same += 1
+            continue
+        body = get(opener, base, token, f'/export/runs/{run}')
+        part = target_dir / f'.{run}.part'
+        part.write_bytes(body)
+        os.utime(part, (seconds, seconds))
+        os.replace(part, path)
+        changed += known
+        new += not known
+        time.sleep(PACE)
+    listed = {run for run, _, _ in runs}
+    gone = sum(1 for path in target_dir.glob('*.json') if RUN_ID.fullmatch(path.stem) and path.stem not in listed)
+    print(f'{len(runs)} runs on the server: {new} new, {changed} changed, {same} unchanged')
+    if gone:
+        print(f'{gone} runs here are no longer on the server; they stay in the mirror')
+    print(f'mirror: {target_dir.parent.resolve()}')
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description='Read the runs stored on the footyBattles game server.')
+    sub = p.add_subparsers(dest='command', required=True)
+    sub.add_parser('list', help='id, bytes and time of every stored run, newest first')
+    sub.add_parser('pull', help='mirror the runs into DIR/runs').add_argument('dir')
+    args = p.parse_args(argv)
+    token = None
+    try:
+        base, token = target()
+        if not token:
+            print(f'{KEY} is not set; check with secrets-check', file=sys.stderr)
+            return 1
+        opener = urllib.request.build_opener(NoRedirects)
+        if args.command == 'pull':
+            pull(opener, base, token, args.dir)
+        else:
+            for run, size, seconds in listing(opener, base, token):
+                print(f"{run}  {size:>8}  {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(seconds))}")
+    except Refused as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    except (ValueError, urllib.error.URLError, OSError) as e:
+        reason = str(getattr(e, 'reason', e))
+        if token:
+            reason = reason.replace(token, '<redacted>')
+        print(f'error: {reason}', file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
