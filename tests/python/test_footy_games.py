@@ -89,10 +89,16 @@ class FootyGamesTest(unittest.TestCase):
         self.assertIn('0 new, 0 changed, 2 unchanged', self.run_helper('pull', str(self.mirror)).stdout)
         self.assertEqual(self.downloads(), [])
 
+        # A leftover part file that is a link must not be written through.
+        outside = Path(self.folder.name) / 'outside'
+        outside.write_bytes(b'mine')
+        (self.mirror / 'runs' / f'.{FIRST}.part').symlink_to(outside)
         self.server.runs[FIRST] = (b'{"Game":1,"More":2}', '2026-12-28T23:59:00Z')
         self.assertIn('0 new, 1 changed, 1 unchanged', self.run_helper('pull', str(self.mirror)).stdout)
         self.assertEqual(self.downloads(), [f'/export/runs/{FIRST}'])
         self.assertEqual((self.mirror / 'runs' / f'{FIRST}.json').read_bytes(), b'{"Game":1,"More":2}')
+        self.assertEqual(outside.read_bytes(), b'mine')
+        self.assertEqual((self.mirror / 'runs' / f'{FIRST}.json').stat().st_mode & 0o077, 0)
 
     def test_a_listed_name_that_is_no_run_id_writes_nothing(self):
         # The listed id becomes a file name, so a server that lists "../x" must not get a file written outside.

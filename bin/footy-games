@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse as urlparse
@@ -124,10 +125,16 @@ def pull(opener, base, token, folder):
             same += 1
             continue
         body = get(opener, base, token, f'/export/runs/{run}')
-        part = target_dir / f'.{run}.part'
-        part.write_bytes(body)
-        os.utime(part, (seconds, seconds))
-        os.replace(part, path)
+        # A fresh private file: never one that is already there, which could be a link to somewhere else.
+        handle, part = tempfile.mkstemp(dir=target_dir, prefix=f'.{run}.', suffix='.part')
+        try:
+            with os.fdopen(handle, 'wb') as out:
+                out.write(body)
+            os.utime(part, (seconds, seconds))
+            os.replace(part, path)
+        except BaseException:
+            Path(part).unlink(missing_ok=True)
+            raise
         changed += known
         new += not known
         time.sleep(PACE)
