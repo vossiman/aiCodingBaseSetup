@@ -233,8 +233,13 @@ class CursorRoundEighteenTests(unittest.TestCase):
             tool_name="Read", tool_input={"path": "README.md"},
             transcript_path="/tmp/cursor-r18-latest",
         ))
+        # A missing sessionEnd must not pin a generation marker per call forever.
+        marker = self.adapter._tool_generation_event_id(
+            "conv-a", None, "keep", live["run_generation"]
+        )
         self.clock.advance(days=8)
         self.store.cleanup(self.clock())
+        self.assertIsNotNone(self.store.native_event("cursor", marker))
         retry = self.start(
             generation="g-live", transcript_path="/tmp/cursor-r18-latest"
         )
@@ -251,6 +256,9 @@ class CursorRoundEighteenTests(unittest.TestCase):
             (live["handle"],),
         ).fetchone()[0]
         self.assertGreater(activity, 0)
+        self.clock.advance(days=7)
+        self.store.cleanup(self.clock())
+        self.assertIsNone(self.store.native_event("cursor", marker))
 
     def test_child_finish_accepts_verified_parent_handle(self):
         parent = self.start(

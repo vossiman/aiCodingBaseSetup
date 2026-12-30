@@ -1230,9 +1230,9 @@ class CursorAdapter(ClaudeCodexAdapter):
         for match in matches:
             known = self._known_transcript(match)
             if known == transcript_path or (
-                    known is None and self._execution_on_transcript_chain(
-                        session_id, transcript_path, match
-                    )):
+                    known is None
+                    and not self._started_without_transcript(match)
+                    and self._execution_on_transcript_chain(session_id, transcript_path, match)):
                 hits.append(match)
         return hits
 
@@ -1352,14 +1352,31 @@ class CursorAdapter(ClaudeCodexAdapter):
         parent = self.store.current_execution("cursor", session_id, None)
         if parent is None or parent.state == "ended":
             return False
+        if exported is not None and exported.handle == parent.handle:
+            return True
         matches = self._generation_matches(
             session_id, self._prompt_identifier("cursor", payload)
         )
+        transcript = payload.get("transcript_path")
+        if self._unique_live_transcript(session_id, transcript, parent, matches):
+            return True
+        # The generation on a child tool belongs to its parent. An inherited
+        # handle can be stale even when the completion has no transcript.
         return (
-            exported is not None and exported.handle == parent.handle
-            or self._unique_live_transcript(
-                session_id, payload.get("transcript_path"), parent, matches
+            exported is not None and exported.ended
+            and self._child_parent_generation_matches(parent, matches)
+            and not self._transcript_excludes_live(
+                session_id, transcript,
+                self.store.executions_for_native("cursor", session_id, None),
             )
+        )
+
+    def _child_parent_generation_matches(self, parent: Execution,
+                                         matches: list[Execution], *,
+                                         unique_transcript: bool = False) -> bool:
+        return any(match.handle == parent.handle for match in matches) and (
+            unique_transcript or len(matches) == 1
+            or self.store.native_event("cursor", self._resume_marker(parent)) is not None
         )
 
     def _cursor_workspace(self, payload: dict) -> str:
@@ -1488,10 +1505,9 @@ class CursorAdapter(ClaudeCodexAdapter):
         )
         prior = self.store.native_event("cursor", event_id)
         if prior is not None:
-            recorded = None
-            if isinstance(prior.get("result"), dict):
-                recorded = prior["result"].get("generation_id")
-            if recorded == generation or not replace:
+            # A new use of the call ID renews its retention even if the
+            # generation is unchanged. Replays cannot retarget an active call.
+            if not replace:
                 return
             self.store.finish_native_event(
                 "cursor", event_id,
@@ -1500,7 +1516,7 @@ class CursorAdapter(ClaudeCodexAdapter):
             )
             return
         self.store.begin_native_event(
-            "cursor", event_id, "activity", execution.handle,
+            "cursor", event_id, "tool-generation", execution.handle,
             execution.run_generation, self.now(),
         )
         self.store.finish_native_event(
@@ -2073,7 +2089,15 @@ class CursorAdapter(ClaudeCodexAdapter):
             self._init_latest_prompt(latest, generation)
             self._ensure_registered(latest)
             return self._start_output("cursor", lifecycle)
-        start_id = self._existing_start_event_id(session_id, transcript)
+        # With no live parent the latest ended start already identifies the
+        # predecessor. Keep the full walk for recovery of an interrupted start.
+        predecessor_handle = (
+            latest.handle if latest is not None and latest.ended
+            and (current is None or current.ended) else None
+        )
+        start_id = self._existing_start_event_id(
+            session_id, transcript, predecessor_handle
+        )
         seen = set()
         while True:
             prior = self.store.native_event("cursor", start_id)
@@ -2446,9 +2470,10 @@ class CursorAdapter(ClaudeCodexAdapter):
                 revived = True
             else:
                 execution = current
-                if (self.store.native_event(
-                            "cursor", self._resume_marker(current)
-                    ) is None
+                if (self.store.native_event("cursor", self._resume_marker(current)) is None
+                        and self.store.native_event(
+                            "cursor", self._session_start_marker(current)
+                        ) is None
                         and self._interrupted_prompt_resume(
                             session_id, generation, current,
                             payload.get("transcript_path"))):
@@ -2787,11 +2812,8 @@ class CursorAdapter(ClaudeCodexAdapter):
                         matches = self._generation_matches(session_id, correlation_id)
                         # A restart or resume can inherit the previous handle.
                         # Require independent evidence for the live parent.
-                        resumed = self.store.native_event(
-                            "cursor", self._resume_marker(found[0])
-                        ) is not None
-                        if not (any(m.handle == found[0].handle for m in matches)
-                                and (resumed or len(matches) == 1 or len(hits) == 1)):
+                        if not self._child_parent_generation_matches(
+                                found[0], matches, unique_transcript=len(hits) == 1):
                             raise BridgeError(
                                 409, "cannot correlate subagentStart to an active parent generation"
                             )

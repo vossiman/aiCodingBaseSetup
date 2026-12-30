@@ -868,6 +868,10 @@ class Store:
     def cleanup(self, now: datetime | None = None):
         cutoff = _stamp(_utc(now) - ENDED_RETENTION)
         native_event_cutoff = _stamp(_utc(now) - NATIVE_EVENT_RETENTION)
+        # Allow one replay window after a start receipt expires, even if a
+        # crashed client never reports its end. Recently ended runs keep
+        # their remaining markers through the full ended-run window.
+        tool_cutoff = _stamp(_utc(now) - NATIVE_EVENT_RETENTION - ENDED_RETENTION)
         with self._immediate() as db:
             db.execute(
                 "DELETE FROM native_events WHERE state='done' AND completed_at<? "
@@ -877,6 +881,9 @@ class Store:
                 "AND handle IN ("
                 "SELECT handle FROM executions "
                 "WHERE ended_at IS NULL OR ended_at>=?)) "
+                "OR (event_name='tool-generation' AND EXISTS ("
+                "SELECT 1 FROM executions WHERE handle=native_events.handle "
+                "AND (ended_at>=? OR (ended_at IS NULL AND native_events.completed_at>=?)))) "
                 "OR (event_name IN ('start','resume') "
                 "AND COALESCE(handle, json_extract(result, '$.handle')) IN ("
                 "SELECT handle FROM executions "
@@ -892,7 +899,7 @@ class Store:
                 "AND parent.subagent_id IS NULL "
                 "AND (parent.ended_at IS NULL OR parent.ended_at>=?)))) "
                 "OR event_name='succession'))",
-                (native_event_cutoff, cutoff, cutoff, cutoff),
+                (native_event_cutoff, cutoff, cutoff, tool_cutoff, cutoff, cutoff),
             )
             # Executions of a client without an end event live on, their calls need not.
             db.execute(
