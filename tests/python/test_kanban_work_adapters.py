@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -1043,6 +1044,30 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertNotEqual(
             self.store.get_execution(new.lifecycle["handle"]).state, "ended"
         )
+        with self.assertRaisesRegex(BridgeError, "one Cursor generation"):
+            self.adapter.adapt("sessionEnd", self.payload(
+                "sessionEnd", generation="gen-a", session_id="conv-a",
+                reason="completed", duration_ms=1, is_background_agent=False,
+                final_status="completed",
+            ))
+        self.assertNotEqual(
+            self.store.get_execution(new.lifecycle["handle"]).state, "ended"
+        )
+        stale_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="stale-old",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-old",
+        ))
+        self.assertEqual(stale_tool.lifecycle["handle"], old["handle"])
+        self.assertEqual(stale_tool.lifecycle["status"], "dropped_ended_generation")
+        with self.assertRaisesRegex(BridgeError, "active parent generation"):
+            self.adapter.adapt("subagentStart", self.payload(
+                "subagentStart", generation="gen-a", subagent_id="stale-child",
+                subagent_type="generalPurpose", task="inspect",
+                parent_conversation_id="conv-a", tool_call_id="task-stale",
+                subagent_model="fixture", is_parallel_worker=False,
+                transcript_path="/tmp/cursor-old",
+            ))
 
     def test_delayed_old_generation_events_do_not_bind_to_the_live_restart(self):
         # Failure: a delayed tool or child start from an ended generation
@@ -1076,6 +1101,11 @@ class CursorAdapterTests(unittest.TestCase):
         )
         self.assertIsNone(unknown.lifecycle)
         self.assertIsNone(self.store.tool_operation(new["handle"], "unknown"))
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="gen-a", prompt="stale",
+                attachments=[], transcript_path="/tmp/cursor-old",
+            ))
         ended = self.adapter.adapt("sessionEnd", self.payload(
             "sessionEnd", generation="gen-a", session_id="conv-a",
             reason="completed", duration_ms=1, is_background_agent=False,
@@ -1142,7 +1172,7 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertNotEqual(minted["handle"], old["handle"])
 
     def test_pre_upgrade_live_session_still_correlates_unscoped_receipts(self):
-        started = self.start().lifecycle
+        started = self.start(generation="gen-live").lifecycle
         execution = self.store.get_execution(started["handle"])
         self.adapter._record(
             "cursor", "activity", execution,
@@ -1152,6 +1182,59 @@ class CursorAdapterTests(unittest.TestCase):
             "Read", {"path": "README.md"}, call="legacy", generation="gen-legacy"
         )
         self.assertEqual(tool.lifecycle["handle"], started["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-live", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+        ))
+
+        old = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        new = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-new"
+        ).lifecycle
+        self.prompt("gen-b")
+        db = sqlite3.connect(self.store.path)
+        for generation, execution in (
+            ("gen-a", old), ("gen-b", new),
+        ):
+            db.execute(
+                "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+                ("cursor", self.adapter._scoped_prompt_event_id(
+                    "conv-a", generation, execution["run_generation"]
+                )),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO native_events("
+                "harness,native_event_id,event_name,handle,run_generation,"
+                "state,result,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    "cursor",
+                    self.adapter._legacy_prompt_event_id("conv-a", generation),
+                    "activity", execution["handle"], execution["run_generation"],
+                    "done",
+                    json.dumps({
+                        "status": "observed", "handle": execution["handle"],
+                        "run_generation": execution["run_generation"],
+                    }),
+                    "2026-09-12T12:00:00+00:00", "2026-09-12T12:00:00+00:00",
+                ),
+            )
+        db.commit()
+        db.close()
+        delayed = self.pre(
+            "Read", {"path": "README.md"}, call="upgrade-late", generation="gen-a"
+        )
+        self.assertEqual(delayed.lifecycle["handle"], old["handle"])
+        self.assertEqual(delayed.lifecycle["status"], "dropped_ended_generation")
+        self.assertNotEqual(self.store.get_execution(new["handle"]).state, "ended")
 
     def test_late_old_session_end_cannot_retarget_new_generation(self):
         old = self.start().lifecycle

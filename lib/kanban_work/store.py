@@ -704,6 +704,16 @@ class Store:
             ).rowcount != 1:
                 raise BridgeError(404, "native event reservation is missing")
 
+    def handle_has_activity(self, harness: str, handle: str) -> bool:
+        _opaque(harness, "harness")
+        validate_local_handle(handle)
+        row = self._connection.execute(
+            "SELECT 1 FROM native_events WHERE harness=? AND handle=? "
+            "AND event_name='activity' AND state='done' LIMIT 1",
+            (harness, handle),
+        ).fetchone()
+        return row is not None
+
     def native_event(self, harness: str, native_event_id: str) -> dict | None:
         row = self._connection.execute(
             "SELECT event_name,handle,run_generation,state,result,created_at,completed_at "
