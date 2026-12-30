@@ -818,10 +818,16 @@ class CursorAdapterTests(unittest.TestCase):
             started["run_generation"],
         )
         self.assertIsNotNone(self.store.native_event(
-            "cursor", self.adapter._prompt_event_id("cursor", "conv-a", None, "gen-a")
+            "cursor",
+            self.adapter._scoped_prompt_event_id(
+                "conv-a", "gen-a", started["run_generation"]
+            ),
         ))
         self.assertIsNotNone(self.store.native_event(
-            "cursor", self.adapter._prompt_event_id("cursor", "conv-a", None, "gen-b")
+            "cursor",
+            self.adapter._scoped_prompt_event_id(
+                "conv-a", "gen-b", started["run_generation"]
+            ),
         ))
 
     def test_claim_tool_is_denied_only_while_an_earlier_stop_is_unsettled(self):
@@ -987,6 +993,71 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertEqual(result.lifecycle["handle"], new["handle"])
         self.assertEqual(self.store.get_execution(child["handle"]).state, "ended")
         self.assertEqual(self.store.get_execution(new["handle"]).state, "ended")
+
+    def test_restart_reusing_generation_id_binds_the_new_handle(self):
+        # Failure: a Cursor restart that keeps the same generation_id used to
+        # mint a new handle, then 409 on the old prompt receipt, so later
+        # tools and Kanban writes stayed on the ended handle.
+        old = self.start(transcript_path="/tmp/cursor-old").lifecycle
+        self.prompt("gen-a")
+        started = self.pre(
+            "Read", {"path": "README.md"}, call="before-restart", generation="gen-a"
+        )
+        self.assertEqual(started.lifecycle["handle"], old["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+        ))
+        new = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-new"
+        )
+        self.assertNotEqual(new.lifecycle["handle"], old["handle"])
+        self.assertEqual(
+            new.output["additional_context"],
+            f"Kanban workflow\n\nKanban work handle: {new.lifecycle['handle']}",
+        )
+        prompt = self.prompt("gen-a")
+        self.assertEqual(prompt.lifecycle["handle"], new.lifecycle["handle"])
+        self.assertEqual(
+            prompt.output["additional_context"],
+            f"Kanban work handle: {new.lifecycle['handle']}",
+        )
+        tool = self.pre(
+            "Read", {"path": "README.md"}, call="after-restart", generation="gen-a"
+        )
+        self.assertEqual(tool.lifecycle["handle"], new.lifecycle["handle"])
+        delayed = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="before-restart",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.assertEqual(delayed.lifecycle["handle"], old["handle"])
+
+    def test_live_handle_recovers_when_restart_left_tools_on_the_ended_receipt(self):
+        # Failure: a restart that minted the new handle and then failed to
+        # record its prompt receipt left later tools on the ended handle.
+        old = self.start(transcript_path="/tmp/cursor-old").lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+        ))
+        minted = self.ingress.ingest_event("cursor", "start", {
+            "native_event_id": "broken-restart",
+            "native_session_id": "conv-a",
+            "subagent_id": None,
+            "checkout": str(self.checkout),
+            "lifecycle_capable": True,
+        })
+        prompt = self.prompt("gen-a")
+        self.assertEqual(prompt.lifecycle["handle"], minted["handle"])
+        tool = self.pre(
+            "Read", {"path": "README.md"}, call="recover", generation="gen-a"
+        )
+        self.assertEqual(tool.lifecycle["handle"], minted["handle"])
+        self.assertNotEqual(minted["handle"], old["handle"])
 
     def test_late_old_session_end_cannot_retarget_new_generation(self):
         old = self.start().lifecycle
