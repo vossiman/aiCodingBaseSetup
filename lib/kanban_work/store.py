@@ -880,7 +880,8 @@ class Store:
                 "OR (event_name IN ('start','resume') "
                 "AND COALESCE(handle, json_extract(result, '$.handle')) IN ("
                 "SELECT handle FROM executions "
-                "WHERE ended_at IS NULL OR ended_at>=?))))",
+                "WHERE ended_at IS NULL OR ended_at>=?)) "
+                "OR event_name='succession'))",
                 (native_event_cutoff, cutoff, cutoff),
             )
             # Executions of a client without an end event live on, their calls need not.
