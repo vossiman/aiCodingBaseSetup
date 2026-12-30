@@ -65,10 +65,12 @@ class EventIngestor:
         capable = payload.get("lifecycle_capable")
         repo = self.derive_repo(checkout) if isinstance(checkout, str) else None
         label = f"{harness} {'subagent' if subagent_id else 'session'}"
-        self.store.start_execution(
+        execution = self.store.start_execution(
             harness, native_session_id, subagent_id, generation, handle, checkout, capable,
             repo=repo, label=label, now=observed_at,
         )
+        handle = execution.handle
+        generation = execution.run_generation
         if not self.store.enqueue_register(handle, {
             "harness": harness, "native_session_id": native_session_id,
             "subagent_id": subagent_id, "run_generation": generation, "handle": handle,

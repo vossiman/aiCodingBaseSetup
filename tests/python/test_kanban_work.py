@@ -214,6 +214,18 @@ class StoreTests(unittest.TestCase):
         finally:
             recovered.close()
 
+    def test_cursor_parent_start_reuses_the_live_conversation_handle(self):
+        first = self.store.start_execution(
+            "cursor", "conv-a", None, RUN,
+            "77777777-7777-4777-8777-777777777777", "/tmp/repo", True, now=NOW,
+        )
+        second = self.store.start_execution(
+            "cursor", "conv-a", None, PEER_RUN, PEER_HANDLE, "/tmp/repo", True,
+            now=NOW,
+        )
+        self.assertEqual(second.handle, first.handle)
+        self.assertEqual(second.run_generation, first.run_generation)
+
 
 class PermitEraMigrationTests(unittest.TestCase):
     def setUp(self):

@@ -380,6 +380,15 @@ class Store:
         stamp = _stamp(now)
         try:
             with self._immediate() as db:
+                if subagent_id is None and harness == "cursor":
+                    row = db.execute(
+                        f"SELECT {EXECUTION_COLUMNS} FROM executions "
+                        "WHERE harness=? AND native_session_id=? AND subagent_id IS NULL "
+                        "AND state!='ended' ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                        (harness, native_session_id),
+                    ).fetchone()
+                    if row is not None:
+                        return self._execution(row)
                 db.execute(
                     "INSERT INTO executions(handle,identity_key,harness,native_session_id,subagent_id,"
                     "run_generation,checkout,lifecycle_capable,state,label,repo,created_at,updated_at) "
