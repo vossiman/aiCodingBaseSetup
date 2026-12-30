@@ -720,9 +720,12 @@ class AdapterTests(unittest.TestCase):
         started = self.pre(
             "claude", "Read", {"path": "README.md"}, call="t", turn="turn-2",
         )
-        finished = self.adapter.adapt("claude", "PostToolUse", self.tool_payload(
-            "Read", {"path": "README.md"}, call="t", turn="turn-2",
-            event="PostToolUse",
+        finished = self.adapter.adapt("claude", "PostToolUse", dict(
+            self.tool_payload(
+                "Read", {"path": "README.md"}, call="t", turn="turn-2",
+                event="PostToolUse",
+            ),
+            transcript_path="/tmp/native-a.jsonl",
         ))
         self.assertEqual(started.lifecycle["handle"], live["handle"])
         self.assertEqual(finished.lifecycle["handle"], live["handle"])

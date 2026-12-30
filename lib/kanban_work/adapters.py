@@ -666,9 +666,14 @@ class ClaudeCodexAdapter:
                     session_id, agent_id, native_call_id, execution
                 ) if harness == "cursor" else None
             )
-            if (resume_live and started_generation is not None
-                    and incoming_generation != started_generation):
+            generation_mismatch = (
+                started_generation is not None
+                and incoming_generation != started_generation
+            )
+            if generation_mismatch:
                 resume_live = False
+                unique_live = False
+                exported_owns = False
             matches = (
                 self._generation_matches(session_id, incoming_generation)
                 if harness == "cursor" else []
@@ -676,29 +681,41 @@ class ClaudeCodexAdapter:
             unique_generation = (
                 len(matches) == 1 and matches[0].handle == execution.handle
             )
-            transcript = payload.get("transcript_path")
-            transcript_contradicts = (
-                isinstance(transcript, str) and transcript
-                and not self._unique_live_transcript(
-                    session_id, transcript, execution, matches or None
+            unique_transcript = (
+                harness == "cursor"
+                and self._unique_live_transcript(
+                    session_id, payload.get("transcript_path"), execution,
+                    matches or None,
                 )
-                and self._transcript_owner(
+            )
+            unique_child = (
+                harness == "cursor"
+                and self._unique_live_child_parent(
+                    harness, session_id, agent_id, payload, execution, exported
+                )
+            )
+            transcript = payload.get("transcript_path")
+            transcript_owner = (
+                self._transcript_owner(
                     session_id, transcript,
                     matches or self.store.executions_for_native(
                         "cursor", session_id, None
                     ),
-                ) is not None
-                and self._transcript_owner(
-                    session_id, transcript,
-                    matches or self.store.executions_for_native(
-                        "cursor", session_id, None
-                    ),
-                ).handle != execution.handle
+                ) if harness == "cursor" else None
+            )
+            transcript_contradicts = (
+                harness == "cursor"
+                and isinstance(transcript, str) and transcript
+                and not unique_transcript
+                and transcript_owner is not None
+                and transcript_owner.handle != execution.handle
             )
             proven_live = unique_live and (
                 exported is None
                 or exported.handle == execution.handle
                 or parent_hint
+                or unique_transcript
+                or unique_child
                 or (unique_generation and not transcript_contradicts)
             )
             if (exported is not None
@@ -727,17 +744,24 @@ class ClaudeCodexAdapter:
                     positively_identified = (
                         exported_owns
                         or unique_generation
+                        or unique_transcript
                         or (
-                            harness == "cursor"
-                            and self._unique_live_transcript(
-                                session_id, payload.get("transcript_path"),
-                                execution, matches or None,
-                            )
+                            transcript_owner is not None
+                            and transcript_owner.handle == execution.handle
                         )
                     )
                     if not (positively_identified and execution.state == "ended"):
                         execution = recorded
-        except BridgeError:
+        except BridgeError as error:
+            if (harness == "cursor" and agent_id is not None
+                    and (
+                        "has ended" in error.message
+                        or "active parent" in error.message
+                        or "ended generation" in error.message
+                    )):
+                return AdapterResult({}, {
+                    "status": "dropped_ended_generation",
+                })
             execution = self._execution_from_record(harness, unscoped, event_name)
         normalized_event = "tool_success" if event_name == "PostToolUse" else "tool_failure"
         finish_id = _event_id(
@@ -925,6 +949,31 @@ class CursorAdapter(ClaudeCodexAdapter):
         return _event_id(
             "prompt", "cursor", session_id, None, generation_id, run_generation
         )
+
+    def _start_receipt_id_for(self, session_id: str, transcript_path,
+                              execution: Execution) -> str | None:
+        start_id = self._start_event_id(session_id, transcript_path)
+        seen = set()
+        while True:
+            prior = self.store.native_event("cursor", start_id)
+            if prior is None or not isinstance(prior.get("result"), dict):
+                return None
+            handle = prior["result"].get("handle")
+            if handle == execution.handle:
+                return start_id
+            if not isinstance(handle, str) or handle in seen:
+                break
+            seen.add(handle)
+            start_id = self._start_event_id(session_id, transcript_path, handle)
+        for candidate in self.store.executions_for_native("cursor", session_id, None):
+            chained = self._start_event_id(
+                session_id, transcript_path, candidate.handle
+            )
+            prior = self.store.native_event("cursor", chained)
+            if (prior is not None and isinstance(prior.get("result"), dict)
+                    and prior["result"].get("handle") == execution.handle):
+                return chained
+        return None
 
     def _start_event_id(self, session_id: str, transcript_path,
                         prior_handle: str | None = None) -> str:
@@ -1874,15 +1923,18 @@ class CursorAdapter(ClaudeCodexAdapter):
                 expected = str(uuid5(
                     OPERATION_NAMESPACE, f"native-handle\0cursor\0{retry_start_id}"
                 ))
+                receipt_id = self._start_receipt_id_for(
+                    session_id, transcript, current
+                )
                 unbound = (
-                    current.handle == expected
-                    and current.work_session_id is None
-                    and not self.store.has_pending_register(current.handle)
+                    (current.handle == expected or receipt_id is not None)
+                    and self.store.native_event(
+                        "cursor", self._session_start_marker(current)
+                    ) is None
                 )
                 matches = self._generation_matches(session_id, generation)
                 incomplete = (
-                    current.work_session_id is None
-                    and not self.store.has_pending_register(current.handle)
+                    receipt_id is not None
                     and self.store.native_event(
                         "cursor", self._session_start_marker(current)
                     ) is None
@@ -1890,6 +1942,8 @@ class CursorAdapter(ClaudeCodexAdapter):
                         "cursor", self._resume_marker(current)
                     ) is None
                 )
+                if receipt_id is not None:
+                    start_id = receipt_id
                 if (matches and all(match.handle != current.handle for match in matches)
                         and not self._live_unbound(current) and not unbound
                         and not incomplete):
@@ -2119,9 +2173,20 @@ class CursorAdapter(ClaudeCodexAdapter):
                         session_id, generation, payload, current
                     )
                     revived = True
-                elif self._live_unbound(current):
+                elif (self._live_unbound(current)
+                        or (
+                            self.store.native_event(
+                                "cursor", self._session_start_marker(current)
+                            ) is None
+                            and self.store.native_event(
+                                "cursor", self._resume_marker(current)
+                            ) is None
+                        )):
                     transcript = payload.get("transcript_path")
-                    start_id = self._start_event_id(session_id, transcript)
+                    start_id = (
+                        self._start_receipt_id_for(session_id, transcript, current)
+                        or self._start_event_id(session_id, transcript)
+                    )
                     seen = set()
                     while True:
                         prior = self.store.native_event("cursor", start_id)
