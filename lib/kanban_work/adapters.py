@@ -467,16 +467,17 @@ class ClaudeCodexAdapter:
                     event_id = unscoped
                 elif prior is not None:
                     prior_execution = self.store.get_execution(prior["handle"])
-                    unique_live = (
-                        execution.state != "ended"
-                        and (
-                            exported is not None
-                            and exported.handle == execution.handle
-                            or harness != "cursor"
-                            or len(self._generation_matches(
-                                session_id,
-                                self._prompt_identifier(harness, payload),
-                            )) == 1
+                    unique_live = execution.state != "ended" and (
+                        exported is not None
+                        and exported.handle == execution.handle
+                        or harness != "cursor"
+                        or len(self._generation_matches(
+                            session_id,
+                            self._prompt_identifier(harness, payload),
+                        )) == 1
+                        or self._unique_live_transcript(
+                            session_id, payload.get("transcript_path"),
+                            execution,
                         )
                     )
                     if (prior_execution is not None
@@ -523,9 +524,20 @@ class ClaudeCodexAdapter:
             )
             unscoped_record = self.store.native_event(harness, unscoped)
             scoped_record = self.store.native_event(harness, scoped)
+            unique_live = (
+                harness == "cursor"
+                and execution.state != "ended"
+                and (
+                    exported is not None and exported.handle == execution.handle
+                    or len(self._generation_matches(
+                        session_id, self._prompt_identifier("cursor", payload)
+                    )) == 1
+                )
+            )
             if (exported is None and unscoped_record is not None
                     and scoped_record is not None
-                    and unscoped_record.get("handle") != execution.handle):
+                    and unscoped_record.get("handle") != execution.handle
+                    and not unique_live):
                 recorded = self._execution_from_record(harness, unscoped, event_name)
                 if recorded.state == "ended":
                     execution = recorded
@@ -934,10 +946,23 @@ class CursorAdapter(ClaudeCodexAdapter):
         if execution.state == "ended":
             return any(match.handle == execution.handle for match in matches)
         return (
-            not matches
-            or any(match.handle == execution.handle for match in matches)
+            any(match.handle == execution.handle for match in matches)
             or self._live_unbound(execution)
         )
+
+    def _unique_live_transcript(self, session_id: str, transcript_path,
+                                execution: Execution) -> bool:
+        if execution.state == "ended":
+            return False
+        if not isinstance(transcript_path, str) or not transcript_path:
+            return False
+        owners = [
+            item for item in self.store.executions_for_native(
+                "cursor", session_id, None
+            )
+            if self._known_transcript(item) == transcript_path
+        ]
+        return len(owners) == 1 and owners[0].handle == execution.handle
 
     def _cursor_workspace(self, payload: dict) -> str:
         roots = payload.get("workspace_roots")
@@ -1060,21 +1085,38 @@ class CursorAdapter(ClaudeCodexAdapter):
             if receipt is not None or self._legacy_terminal_receipt(
                     session_id, generation_id, match, payload, description):
                 receipt_owners.append(match)
+        transcript = payload.get("transcript_path")
+        receipt_owner = receipt_owners[0] if len(receipt_owners) == 1 else None
+        transcript_owner = self._transcript_owner(
+            session_id, transcript, matches or retained
+        )
+        if (receipt_owner is not None and receipt_owner.state == "ended"
+                and transcript_owner is not None
+                and transcript_owner.handle == receipt_owner.handle):
+            return receipt_owner
         if (exported is not None
+                and matches
                 and self._cursor_handle_consistent(
                     exported, session_id, generation_id
                 )
-                and (len(receipt_owners) != 1
-                     or receipt_owners[0].handle == exported.handle
-                     or exported.state != "ended")):
+                and (receipt_owner is None
+                     or receipt_owner.handle == exported.handle
+                     or (exported.state != "ended"
+                         and transcript_owner is not None
+                         and transcript_owner.handle == exported.handle))):
             execution = exported
-        elif len(receipt_owners) == 1:
-            owner = receipt_owners[0]
+        elif receipt_owner is not None:
+            owner = receipt_owner
             current = self.store.current_execution("cursor", session_id, None)
             if (description == "stop" and current is not None
                     and current.state != "ended"
                     and owner.handle != current.handle
                     and any(match.handle == current.handle for match in matches)
+                    and not self._transcript_excludes_live(
+                        session_id, transcript, matches
+                    )
+                    and (transcript_owner is None
+                         or transcript_owner.handle == current.handle)
                     and self._execution_from_receipt(
                         self._terminal_receipt_id(
                             session_id, description, generation_id,
@@ -1120,11 +1162,25 @@ class CursorAdapter(ClaudeCodexAdapter):
                     execution = current
         current = self.store.current_execution("cursor", session_id, None)
         transcript = payload.get("transcript_path")
-        if (current is not None and current.state != "ended"
+        established = (
+            receipt_owner is not None
+            or (
+                exported is not None
+                and execution is not None
+                and exported.handle == execution.handle
+            )
+        )
+        if (not established and current is not None and current.state != "ended"
                 and self._started_without_transcript(current)
                 and any(match.handle == current.handle for match in matches)
                 and isinstance(transcript, str) and transcript
                 and (execution is None or execution.handle != current.handle)):
+            execution = current
+        elif (execution is not None and execution.state == "ended"
+                and current is not None and current.state != "ended"
+                and generation_id == session_id
+                and any(match.handle == current.handle for match in matches)
+                and receipt_owner is None):
             execution = current
         if execution is None:
             raise BridgeError(
@@ -1328,6 +1384,12 @@ class CursorAdapter(ClaudeCodexAdapter):
             self._remember_transcript(execution, transcript)
         else:
             self._mark_missing_start_transcript(execution)
+        self._record(
+            "cursor", "activity", execution,
+            self._scoped_prompt_event_id(
+                session_id, session_id, execution.run_generation
+            ),
+        )
         return execution
 
     def _prompt(self, harness: str, payload: dict) -> AdapterResult:
