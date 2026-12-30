@@ -1426,8 +1426,8 @@ class CursorAdapterTests(unittest.TestCase):
             reason="completed", duration_ms=2, is_background_agent=False,
             final_status="completed", transcript_path="/tmp/cursor-chain",
         ))
-        root_id = self.adapter._start_event_id(
-            "conv-a", "/tmp/cursor-chain", live["handle"]
+        root_id = self.adapter._existing_start_event_id(
+            "conv-a", "/tmp/cursor-chain", first["handle"]
         )
         db = sqlite3.connect(self.store.path)
         deleted = db.execute(

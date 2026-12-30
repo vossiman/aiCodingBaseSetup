@@ -906,7 +906,7 @@ class Store:
                 "AND NOT EXISTS(SELECT 1 FROM stops WHERE stops.handle=executions.handle "
                 "AND stops.state!='settled') "
                 "AND NOT ("
-                "subagent_id IS NOT NULL AND EXISTS ("
+                "harness='cursor' AND subagent_id IS NOT NULL AND EXISTS ("
                 "SELECT 1 FROM executions parent "
                 "WHERE parent.harness=executions.harness "
                 "AND parent.native_session_id=executions.native_session_id "
