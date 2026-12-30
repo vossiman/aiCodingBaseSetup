@@ -500,6 +500,13 @@ class ClaudeCodexAdapter:
                                 execution, exported,
                             )
                         )
+                        or (
+                            harness == "cursor"
+                            and execution.state != "ended"
+                            and self.store.native_event(
+                                "cursor", self._resume_marker(execution)
+                            ) is not None
+                        )
                     )
                     if (prior_execution is not None
                             and prior_execution.state == "ended"
@@ -599,6 +606,13 @@ class ClaudeCodexAdapter:
                         harness, session_id, agent_id, payload, execution,
                         exported,
                     )
+                )
+                or (
+                    harness == "cursor"
+                    and execution.state != "ended"
+                    and self.store.native_event(
+                        "cursor", self._resume_marker(execution)
+                    ) is not None
                 )
             )
             if (exported is None and unscoped_record is not None
@@ -1155,6 +1169,54 @@ class CursorAdapter(ClaudeCodexAdapter):
         if self.store.native_event("cursor", marker) is None:
             self._record("cursor", "activity", execution, marker)
 
+    def _latest_prompt_event_id(self, handle: str) -> str:
+        return _event_id("latest-prompt", "cursor", handle)
+
+    def _remember_latest_prompt(self, execution: Execution, generation: str) -> None:
+        latest_id = self._latest_prompt_event_id(execution.handle)
+        result = {
+            "handle": execution.handle,
+            "run_generation": execution.run_generation,
+            "generation_id": generation,
+        }
+        prior = self.store.native_event("cursor", latest_id)
+        if prior is None:
+            self.store.begin_native_event(
+                "cursor", latest_id, "prompt-latest",
+                execution.handle, execution.run_generation, self.now(),
+            )
+        self.store.finish_native_event("cursor", latest_id, result, self.now())
+
+    def _latest_prompt_generation(self, execution: Execution) -> str | None:
+        record = self.store.native_event(
+            "cursor", self._latest_prompt_event_id(execution.handle)
+        )
+        if record is None or not isinstance(record.get("result"), dict):
+            return None
+        generation = record["result"].get("generation_id")
+        return generation if isinstance(generation, str) and generation else None
+
+    def _interrupted_prompt_resume(self, session_id: str, generation: str,
+                                   execution: Execution) -> bool:
+        predecessors = [None]
+        predecessors.extend(
+            item.handle for item in self.store.executions_for_native(
+                "cursor", session_id, None
+            )
+            if item.state == "ended"
+        )
+        predecessors.append(execution.handle)
+        for predecessor in predecessors:
+            start_id = _event_id(
+                "prompt-revive", "cursor", session_id, generation, predecessor
+            )
+            expected = str(uuid5(
+                OPERATION_NAMESPACE, f"native-handle\0cursor\0{start_id}"
+            ))
+            if execution.handle == expected:
+                return True
+        return False
+
     def _cursor_parent_execution(self, session_id: str, generation_id: str,
                                  description: str, *, transcript_path,
                                  recover_incomplete: bool,
@@ -1317,10 +1379,10 @@ class CursorAdapter(ClaudeCodexAdapter):
                 self._known_transcript(current) if current is not None else None
             )
             if (current is not None
+                    and owner.handle != current.handle
                     and isinstance(transcript, str) and transcript
                     and isinstance(known_current, str)
-                    and known_current != transcript
-                    and (exported is None or exported.handle == owner.handle)):
+                    and known_current != transcript):
                 return owner
             if (description == "stop" and current is not None
                     and current.state != "ended"
@@ -1508,6 +1570,7 @@ class CursorAdapter(ClaudeCodexAdapter):
             if isinstance(transcript, str) and transcript:
                 self._remember_transcript(latest, transcript)
             self._mark_session_start(latest)
+            self._remember_latest_prompt(latest, generation)
             self._ensure_registered(latest)
             return self._start_output("cursor", lifecycle)
         start_id = self._start_event_id(session_id, transcript)
@@ -1541,6 +1604,7 @@ class CursorAdapter(ClaudeCodexAdapter):
                 if isinstance(transcript, str) and transcript:
                     self._remember_transcript(execution, transcript)
                 self._mark_session_start(execution)
+                self._remember_latest_prompt(execution, generation)
                 self._ensure_registered(execution)
                 return self._start_output("cursor", {
                     "status": "minted",
@@ -1625,6 +1689,7 @@ class CursorAdapter(ClaudeCodexAdapter):
                 else:
                     self._mark_missing_start_transcript(current)
                 self._mark_session_start(current)
+                self._remember_latest_prompt(current, generation)
                 return self._start_output("cursor", {
                     "status": "minted",
                     "handle": current.handle,
@@ -1672,6 +1737,7 @@ class CursorAdapter(ClaudeCodexAdapter):
         else:
             self._mark_missing_start_transcript(execution)
         self._mark_session_start(execution)
+        self._remember_latest_prompt(execution, generation)
         self._ensure_registered(execution)
         return self._start_output("cursor", lifecycle)
 
@@ -1804,19 +1870,32 @@ class CursorAdapter(ClaudeCodexAdapter):
                     ) is None
                 )
                 if incomplete_start:
-                    self._ensure_registered(current)
-                    self._record(
-                        "cursor", "activity", current,
-                        self._scoped_prompt_event_id(
-                            session_id, generation, current.run_generation
-                        ),
-                    )
-                    self._remember_transcript(
-                        current, payload.get("transcript_path")
-                    )
+                    if self._interrupted_prompt_resume(
+                            session_id, generation, current):
+                        execution = self._recover_prompt_resume(
+                            session_id, generation, payload, current
+                        )
+                        revived = True
+                    else:
+                        self._ensure_registered(current)
+                        self._record(
+                            "cursor", "activity", current,
+                            self._scoped_prompt_event_id(
+                                session_id, generation, current.run_generation
+                            ),
+                        )
+                        self._remember_transcript(
+                            current, payload.get("transcript_path")
+                        )
             matches = self._generation_matches(session_id, generation)
             retained = self.store.executions_for_native("cursor", session_id, None)
-            if (not matches
+            learning_transcript = (
+                execution.state != "ended"
+                and self._started_without_transcript(execution)
+                and (exported is None or exported.handle == execution.handle)
+            )
+            if (not learning_transcript
+                    and not matches
                     and self._transcript_owner(
                         session_id, payload.get("transcript_path"), retained
                     ) is not None
@@ -1824,8 +1903,10 @@ class CursorAdapter(ClaudeCodexAdapter):
                         session_id, payload.get("transcript_path"), retained
                     ).handle != execution.handle):
                 raise BridgeError(409, "cannot bind a delayed Cursor prompt to an ended generation")
-            if self._transcript_excludes_live(
-                    session_id, payload.get("transcript_path"), matches or retained):
+            if (not learning_transcript
+                    and self._transcript_excludes_live(
+                        session_id, payload.get("transcript_path"),
+                        matches or retained)):
                 raise BridgeError(409, "cannot bind a delayed Cursor prompt to an ended generation")
             if (len(matches) == 1 and matches[0].handle != execution.handle
                     and not self._live_unbound(execution)):
@@ -1845,6 +1926,8 @@ class CursorAdapter(ClaudeCodexAdapter):
                 session_id, generation, execution.run_generation
             )
         self._remember_transcript(execution, payload.get("transcript_path"))
+        if agent_id is None:
+            self._remember_latest_prompt(execution, generation)
         lifecycle = self._record("cursor", "activity", execution, event_id)
         self.ingress.settle_turn(execution.handle)
         output = {
@@ -1902,12 +1985,15 @@ class CursorAdapter(ClaudeCodexAdapter):
         session_id, agent_id = self._native(payload)
         generation = self._prompt_identifier("cursor", payload)
         if agent_id is None:
-            return (
-                self._cursor_terminal_execution(
-                    session_id, generation, payload, description,
-                ),
-                generation,
+            execution = self._cursor_terminal_execution(
+                session_id, generation, payload, description,
             )
+            prompt_id = generation
+            if generation == session_id:
+                latest = self._latest_prompt_generation(execution)
+                if latest is not None:
+                    prompt_id = latest
+            return execution, prompt_id
         try:
             return (
                 self._cursor_child_execution(
@@ -2032,7 +2118,35 @@ class CursorAdapter(ClaudeCodexAdapter):
                 recover_incomplete=True, payload=payload,
             )
         else:
-            execution = self._current("cursor", session_id, agent_id)
+            try:
+                execution = self._cursor_child_execution(
+                    session_id, agent_id, generation, payload, "preCompact"
+                )
+            except BridgeError as error:
+                if "has ended" in error.message:
+                    return AdapterResult({}, {
+                        "status": "dropped_ended_generation",
+                    })
+                current_child = self.store.current_execution(
+                    "cursor", session_id, agent_id
+                )
+                parent = self.store.current_execution("cursor", session_id, None)
+                record = None
+                if (current_child is not None and parent is not None
+                        and current_child.state != "ended"):
+                    record = self.store.native_event(
+                        "cursor",
+                        self._child_start_event_id(
+                            "cursor", session_id, agent_id, generation,
+                            parent.run_generation,
+                        ),
+                    )
+                if (record is None or not isinstance(record.get("result"), dict)
+                        or record["result"].get("handle") != current_child.handle):
+                    return AdapterResult({}, {
+                        "status": "dropped_old_generation",
+                    })
+                execution = current_child
         lifecycle = self._record(
             "cursor", "activity", execution,
             _event_id("precompact", "cursor", session_id, agent_id, generation,
