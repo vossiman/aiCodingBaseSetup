@@ -74,10 +74,17 @@ process.stdin.on('end', () => {
     // remaining_percentage counts down to the auto-compact window, and
     // compaction fires about 33K tokens before that window is full.
     const AUTO_COMPACT_BUFFER_TOKENS = 33000;
-    const totalInput = data.context_window?.total_input_tokens;
+    // current_usage, not total_input_tokens: older Claude Code versions report
+    // total_input_tokens as a running session total.
+    const usage = data.context_window?.current_usage;
+    const contextTokens = usage
+      ? (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0)
+      : 0;
     let ctxUsed = null;
     if (remaining != null) {
-      const compactWindow = totalInput > 0 && remaining < 100 ? (totalInput * 100) / (100 - remaining) : 200000;
+      const compactWindow = contextTokens > 0 && remaining < 100
+        ? (contextTokens * 100) / (100 - remaining)
+        : data.context_window?.context_window_size || 200000;
       const bufferPct = (AUTO_COMPACT_BUFFER_TOKENS / compactWindow) * 100;
       const usableRemaining = Math.max(0, ((remaining - bufferPct) / (100 - bufferPct)) * 100);
       ctxUsed = Math.max(0, Math.min(100, Math.round(100 - usableRemaining)));
