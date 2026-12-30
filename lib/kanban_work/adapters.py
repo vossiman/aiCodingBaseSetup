@@ -180,6 +180,17 @@ class ClaudeCodexAdapter:
                          agent_id: str | None, prompt_id: str) -> str:
         return _event_id("prompt", harness, session_id, agent_id, prompt_id)
 
+    def _unscoped_finish_owner(self, harness: str, session_id: str,
+                               agent_id: str | None, native_call_id: str) -> str | None:
+        for event_name in ("tool_success", "tool_failure"):
+            record = self.store.native_event(
+                harness,
+                _event_id(event_name, harness, session_id, agent_id, native_call_id),
+            )
+            if record is not None and isinstance(record.get("handle"), str):
+                return record["handle"]
+        return None
+
     def _execution_from_record(self, harness: str, event_id: str,
                                description: str) -> Execution:
         record = self.store.native_event(harness, event_id)
@@ -475,6 +486,13 @@ class ClaudeCodexAdapter:
                 )
                 if (prior is not None and prior.get("handle") == execution.handle):
                     event_id = unscoped
+                elif prior is None and self._unscoped_finish_owner(
+                        harness, session_id, agent_id, native_call_id
+                ) not in {None, execution.handle}:
+                    event_id = _event_id(
+                        "tool-start", harness, session_id, agent_id,
+                        native_call_id, execution.run_generation,
+                    )
                 elif prior is not None:
                     prior_execution = self.store.get_execution(prior["handle"])
                     unique_live = execution.state != "ended" and (
@@ -618,6 +636,17 @@ class ClaudeCodexAdapter:
             exported_owns = (
                 exported is not None and exported.handle == execution.handle
             )
+            resume_live = (
+                harness == "cursor"
+                and execution.state != "ended"
+                and self.store.native_event(
+                    "cursor", self._resume_marker(execution)
+                ) is not None
+            )
+            if (exported is not None
+                    and exported.handle != execution.handle
+                    and not resume_live):
+                unique_live = False
             if (not exported_owns and unscoped_record is not None
                     and scoped_record is not None
                     and unscoped_record.get("handle") != execution.handle
@@ -642,7 +671,10 @@ class ClaudeCodexAdapter:
         finish_id = _event_id(
             normalized_event, harness, session_id, agent_id, native_call_id
         )
-        if event_id != unscoped:
+        prior_finish = self.store.native_event(harness, finish_id)
+        if (event_id != unscoped
+                or (prior_finish is not None
+                    and prior_finish.get("handle") != execution.handle)):
             finish_id = _event_id(
                 normalized_event, harness, session_id, agent_id, native_call_id,
                 execution.run_generation,
@@ -1171,6 +1203,10 @@ class CursorAdapter(ClaudeCodexAdapter):
         marker = self._resume_marker(execution)
         if self.store.native_event("cursor", marker) is None:
             self._record("cursor", "activity", execution, marker)
+        else:
+            self.store.touch_native_event(
+                "cursor", marker, execution.handle, self.now(),
+            )
 
     def _latest_prompt_event_id(self, handle: str) -> str:
         return _event_id("latest-prompt", "cursor", handle)
@@ -1189,6 +1225,41 @@ class CursorAdapter(ClaudeCodexAdapter):
                 execution.handle, execution.run_generation, self.now(),
             )
         self.store.finish_native_event("cursor", latest_id, result, self.now())
+
+    def _init_latest_prompt(self, execution: Execution, generation: str) -> None:
+        if self._latest_prompt_generation(execution) is None:
+            self._remember_latest_prompt(execution, generation)
+
+    def _prompt_submit_event_id(self, session_id: str, generation: str,
+                                run_generation: str) -> str:
+        return _event_id(
+            "prompt-submit", "cursor", session_id, generation, run_generation
+        )
+
+    def _resume_mint_marker(self, handle: str) -> str:
+        return _event_id("prompt-resume-mint", "cursor", handle)
+
+    def _mark_resume_mint(self, execution: Execution) -> None:
+        marker = self._resume_mint_marker(execution.handle)
+        if self.store.native_event("cursor", marker) is None:
+            self.store.begin_native_event(
+                "cursor", marker, "activity", execution.handle,
+                execution.run_generation, self.now(),
+            )
+            self.store.finish_native_event(
+                "cursor", marker, {"handle": execution.handle}, self.now(),
+            )
+
+    def _refresh_cli_binding(self, execution: Execution, session_id: str) -> None:
+        event_id = self._scoped_prompt_event_id(
+            session_id, session_id, execution.run_generation
+        )
+        if self.store.native_event("cursor", event_id) is None:
+            self._record("cursor", "activity", execution, event_id)
+            return
+        self.store.touch_native_event(
+            "cursor", event_id, execution.handle, self.now(),
+        )
 
     def _latest_prompt_generation(self, execution: Execution) -> str | None:
         record = self.store.native_event(
@@ -1218,7 +1289,9 @@ class CursorAdapter(ClaudeCodexAdapter):
             ))
             if execution.handle == expected:
                 return True
-        return False
+        return self.store.native_event(
+            "cursor", self._resume_mint_marker(execution.handle)
+        ) is not None
 
     def _cursor_parent_execution(self, session_id: str, generation_id: str,
                                  description: str, *, transcript_path,
@@ -1394,13 +1467,20 @@ class CursorAdapter(ClaudeCodexAdapter):
                     and isinstance(known_current, str)
                     and known_current != transcript):
                 return owner
+            resume_inherited = (
+                current is not None
+                and current.state != "ended"
+                and exported is not None
+                and exported.state == "ended"
+                and exported.handle == owner.handle
+                and self.store.native_event(
+                    "cursor", self._resume_marker(current)
+                ) is not None
+            )
             if (exported is not None and exported.handle == owner.handle
                     and current is not None
                     and owner.handle != current.handle
-                    and not (
-                        isinstance(transcript, str) and transcript
-                        and known_current == transcript
-                    )):
+                    and not resume_inherited):
                 return owner
             if (description == "stop" and current is not None
                     and current.state != "ended"
@@ -1589,7 +1669,7 @@ class CursorAdapter(ClaudeCodexAdapter):
             if isinstance(transcript, str) and transcript:
                 self._remember_transcript(latest, transcript)
             self._mark_session_start(latest)
-            self._remember_latest_prompt(latest, generation)
+            self._init_latest_prompt(latest, generation)
             self._ensure_registered(latest)
             return self._start_output("cursor", lifecycle)
         start_id = self._start_event_id(session_id, transcript)
@@ -1623,7 +1703,7 @@ class CursorAdapter(ClaudeCodexAdapter):
                 if isinstance(transcript, str) and transcript:
                     self._remember_transcript(execution, transcript)
                 self._mark_session_start(execution)
-                self._remember_latest_prompt(execution, generation)
+                self._init_latest_prompt(execution, generation)
                 self._ensure_registered(execution)
                 return self._start_output("cursor", {
                     "status": "minted",
@@ -1708,7 +1788,7 @@ class CursorAdapter(ClaudeCodexAdapter):
                 else:
                     self._mark_missing_start_transcript(current)
                 self._mark_session_start(current)
-                self._remember_latest_prompt(current, generation)
+                self._init_latest_prompt(current, generation)
                 return self._start_output("cursor", {
                     "status": "minted",
                     "handle": current.handle,
@@ -1756,7 +1836,7 @@ class CursorAdapter(ClaudeCodexAdapter):
         else:
             self._mark_missing_start_transcript(execution)
         self._mark_session_start(execution)
-        self._remember_latest_prompt(execution, generation)
+        self._init_latest_prompt(execution, generation)
         self._ensure_registered(execution)
         return self._start_output("cursor", lifecycle)
 
@@ -1776,20 +1856,7 @@ class CursorAdapter(ClaudeCodexAdapter):
         start_id = _event_id(
             "prompt-revive", "cursor", session_id, generation, predecessor
         )
-        lifecycle = self.ingress.ingest_event("cursor", "resume", {
-            "native_event_id": start_id,
-            "native_session_id": session_id,
-            "subagent_id": None,
-            "checkout": checkout,
-            "lifecycle_capable": qualified_client_version("cursor", version),
-        })
-        execution = self.store.get_execution(lifecycle["handle"])
-        if execution is None:
-            raise BridgeError(409, "captured sessionStart generation is unavailable")
-        if execution.state == "ended":
-            start_id = _event_id(
-                "prompt-revive", "cursor", session_id, generation, execution.handle
-            )
+        try:
             lifecycle = self.ingress.ingest_event("cursor", "resume", {
                 "native_event_id": start_id,
                 "native_session_id": session_id,
@@ -1797,9 +1864,36 @@ class CursorAdapter(ClaudeCodexAdapter):
                 "checkout": checkout,
                 "lifecycle_capable": qualified_client_version("cursor", version),
             })
+        except BridgeError:
+            minted = self.store.current_execution("cursor", session_id, None)
+            if minted is not None and minted.state != "ended":
+                self._mark_resume_mint(minted)
+            raise
+        execution = self.store.get_execution(lifecycle["handle"])
+        if execution is None:
+            raise BridgeError(409, "captured sessionStart generation is unavailable")
+        self._mark_resume_mint(execution)
+        if execution.state == "ended":
+            start_id = _event_id(
+                "prompt-revive", "cursor", session_id, generation, execution.handle
+            )
+            try:
+                lifecycle = self.ingress.ingest_event("cursor", "resume", {
+                    "native_event_id": start_id,
+                    "native_session_id": session_id,
+                    "subagent_id": None,
+                    "checkout": checkout,
+                    "lifecycle_capable": qualified_client_version("cursor", version),
+                })
+            except BridgeError:
+                minted = self.store.current_execution("cursor", session_id, None)
+                if minted is not None and minted.state != "ended":
+                    self._mark_resume_mint(minted)
+                raise
             execution = self.store.get_execution(lifecycle["handle"])
             if execution is None or execution.state == "ended":
                 raise BridgeError(409, "captured sessionStart generation has ended")
+            self._mark_resume_mint(execution)
         self._remember_latest_start(
             session_id, payload.get("transcript_path"), execution,
             start_id,
@@ -1821,6 +1915,7 @@ class CursorAdapter(ClaudeCodexAdapter):
 
     def _recover_prompt_resume(self, session_id: str, generation: str,
                                payload: dict, execution: Execution) -> Execution:
+        self._mark_resume_mint(execution)
         self._ensure_registered(execution)
         transcript = payload.get("transcript_path")
         start_id = _event_id(
@@ -1838,6 +1933,7 @@ class CursorAdapter(ClaudeCodexAdapter):
             ),
         )
         self._mark_resume(execution)
+        self._refresh_cli_binding(execution, session_id)
         return execution
 
     def _prompt(self, harness: str, payload: dict) -> AdapterResult:
@@ -1934,9 +2030,18 @@ class CursorAdapter(ClaudeCodexAdapter):
                         self._mark_session_start(current)
             matches = self._generation_matches(session_id, generation)
             retained = self.store.executions_for_native("cursor", session_id, None)
+            resume_live = (
+                execution.state != "ended"
+                and self.store.native_event(
+                    "cursor", self._resume_marker(execution)
+                ) is not None
+            )
             learning_transcript = (
                 execution.state != "ended"
-                and self._started_without_transcript(execution)
+                and (
+                    self._started_without_transcript(execution)
+                    or resume_live
+                )
                 and (
                     exported is None
                     or exported.handle == execution.handle
@@ -1974,11 +2079,23 @@ class CursorAdapter(ClaudeCodexAdapter):
             event_id = self._scoped_prompt_event_id(
                 session_id, generation, execution.run_generation
             )
-        replayed_prompt = self.store.native_event("cursor", event_id) is not None
+        submit_id = (
+            self._prompt_submit_event_id(
+                session_id, generation, execution.run_generation
+            ) if agent_id is None else event_id
+        )
+        replayed_prompt = self.store.native_event("cursor", submit_id) is not None
         self._remember_transcript(execution, payload.get("transcript_path"))
         if agent_id is None and not replayed_prompt:
             self._remember_latest_prompt(execution, generation)
+            self._refresh_cli_binding(execution, session_id)
+            if self.store.native_event(
+                    "cursor", self._resume_marker(execution)
+            ) is not None:
+                self._mark_resume(execution)
         lifecycle = self._record("cursor", "activity", execution, event_id)
+        if agent_id is None and not replayed_prompt:
+            self._record("cursor", "activity", execution, submit_id)
         if not replayed_prompt:
             self.ingress.settle_turn(execution.handle)
         output = {
@@ -2132,7 +2249,29 @@ class CursorAdapter(ClaudeCodexAdapter):
                     raise BridgeError(
                         409, "cannot correlate subagentStart to an active parent generation"
                     )
-                return parent
+                live_receipt = self.store.native_event(
+                    "cursor",
+                    self._child_start_event_id(
+                        "cursor", session_id, agent_id, correlation_id,
+                        parent.run_generation,
+                    ),
+                )
+                if live_receipt is not None:
+                    return parent
+                exported = (
+                    self._cursor_exported_handle(payload, session_id)
+                    if payload is not None else None
+                )
+                matches = self._generation_matches(session_id, correlation_id)
+                owner = self._transcript_owner(
+                    session_id, transcript_path, matches
+                )
+                if ((exported is not None and exported.handle == parent.handle)
+                        or (owner is not None and owner.handle == parent.handle)):
+                    return parent
+                raise BridgeError(
+                    409, "cannot correlate subagentStart to an active parent generation"
+                )
         parent = self._cursor_parent_execution(
             session_id, correlation_id, "subagentStart",
             transcript_path=transcript_path, recover_incomplete=True,

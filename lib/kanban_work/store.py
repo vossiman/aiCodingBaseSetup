@@ -857,7 +857,9 @@ class Store:
         native_event_cutoff = _stamp(_utc(now) - NATIVE_EVENT_RETENTION)
         with self._immediate() as db:
             db.execute(
-                "DELETE FROM native_events WHERE state='done' AND completed_at<?",
+                "DELETE FROM native_events WHERE state='done' AND completed_at<? "
+                "AND (handle IS NULL OR handle NOT IN ("
+                "SELECT handle FROM executions WHERE ended_at IS NULL))",
                 (native_event_cutoff,),
             )
             # Executions of a client without an end event live on, their calls need not.
