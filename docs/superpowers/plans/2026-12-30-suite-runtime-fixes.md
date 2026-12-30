@@ -1,7 +1,7 @@
 # Plan: cut bats suite wall time without dropping guards
 
 Date: 2026-12-30. Repo: aiCodingBaseSetup, `main` at `836d2c0`.
-Status: round 3 on `04a25aa` accepted; this revision records those findings.
+Status: round 4 on `c4cf2c0` accepted; this revision records those findings.
 
 ## What the council changed
 
@@ -58,6 +58,16 @@ Round 3 on `04a25aa`:
   1 s for the bounded sleeper to exit.
 - **P3:** `run.sh` and this plan now say tests select local mode and
   host profiles in fixtures or test bodies.
+
+Round 4 on `c4cf2c0`:
+
+- **P2 (Antigravity):** the ticker used one handler for EXIT and
+  TERM. A normal stop sent TERM during `wait`, the handler reaped
+  `$sleeper` and called `exit 0`, then EXIT ran the same handler
+  again and could signal a reused PID. TERM now only exits. EXIT
+  reaps the live child once and clears `$sleeper`.
+- **P3:** section 4 no longer lists `t3-switch.bats`. That file
+  stayed at the 15 s helper default.
 
 ## Context
 
@@ -141,8 +151,9 @@ reach a ticker whose trap can reap `sleep`, so that test passes on
    or at the configured interval when that is shorter. Check the
    owner after every poll. Convert the interval to milliseconds once
    and log or spin when the clock reaches the next deadline.
-4. Give the ticker an EXIT trap as well as TERM/INT/HUP, so a normal
-   exit also reaps its current `$sleeper` child.
+4. Give the ticker an EXIT trap that reaps its current `$sleeper`
+   child once. TERM, INT and HUP only exit, so the EXIT trap does
+   not run a second time against a PID that `wait` already released.
 5. Stop the ticker by signalling that ticker PID only. Do not signal
    a process group, and do not signal a stamped sleeper PID that may
    already have been reused. A leftover `sleep` has closed stdio and
@@ -245,7 +256,7 @@ Name each deleted test in the PR body.
 
 ## 4. Negative T3 starts use a short ready timeout
 
-Files: `tests/bats/t3-own.bats`, `tests/bats/t3-switch.bats`.
+Files: `tests/bats/t3-own.bats`.
 
 ### Failure
 

@@ -125,10 +125,13 @@ _aicoding_progress_run_impl() (
     poll=0.1
     [ "$interval_ms" -lt 100 ] && poll=$interval
     next_report=$(( $(_aicoding_progress_now_ms) + interval_ms ))
-    trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; fi; exit 0' EXIT TERM INT HUP
+    # TERM/INT/HUP only exit. EXIT reaps the live child once. A shared
+    # handler would run again on exit and could signal a reused PID.
+    trap 'trap "" TERM INT HUP; if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; sleeper=; fi' EXIT
+    trap 'exit 0' TERM INT HUP
     while kill -0 "$owner" 2>/dev/null; do
       sleep "$poll" >/dev/null 2>&1 </dev/null & sleeper=$!
-      wait "$sleeper" || exit 0
+      wait "$sleeper" || { sleeper=; exit 0; }
       sleeper=
       kill -0 "$owner" 2>/dev/null || exit 0
       if { read -r _ _ state _ <"/proc/$owner/stat"; } 2>/dev/null; then
