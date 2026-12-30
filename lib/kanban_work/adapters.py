@@ -15,7 +15,7 @@ from typing import Callable
 
 from .events import EventIngestor, network_allowed
 from .queue import SUPERVISOR_MAX_AGE
-from .schema import CLAIM_TOOL, BridgeError, qualified_client_version
+from .schema import CLAIM_TOOL, BridgeError, qualified_client_version, validate_local_handle
 from .store import Execution, MAX_OPAQUE, Store
 from .transcript import ResultWatch, transcript_size
 from .transport import fetch_instructions
@@ -459,13 +459,24 @@ class ClaudeCodexAdapter:
                     "tool-start", harness, session_id, agent_id, native_call_id
                 )
                 prior = self.store.native_event(harness, unscoped)
+                exported = (
+                    self._cursor_exported_handle(payload, session_id)
+                    if harness == "cursor" else None
+                )
                 if (prior is not None and prior.get("handle") == execution.handle):
                     event_id = unscoped
                 elif prior is not None:
-                    event_id = _event_id(
-                        "tool-start", harness, session_id, agent_id,
-                        native_call_id, execution.run_generation,
-                    )
+                    prior_execution = self.store.get_execution(prior["handle"])
+                    if (exported is None and prior_execution is not None
+                            and prior_execution.state == "ended"
+                            and execution.handle != prior_execution.handle):
+                        execution = prior_execution
+                        event_id = unscoped
+                    else:
+                        event_id = _event_id(
+                            "tool-start", harness, session_id, agent_id,
+                            native_call_id, execution.run_generation,
+                        )
                 else:
                     event_id = unscoped
             except BridgeError:
@@ -826,6 +837,9 @@ class CursorAdapter(ClaudeCodexAdapter):
         if not hits:
             return False
         current = self.store.current_execution("cursor", session_id, None)
+        if (current is not None and current.state != "ended"
+                and self._started_without_transcript(current)):
+            return False
         return current is None or all(hit.handle != current.handle for hit in hits)
 
     def _scoped_terminal_marker(self, execution: Execution) -> str:
@@ -860,15 +874,85 @@ class CursorAdapter(ClaudeCodexAdapter):
             return None
         return execution
 
+    def _cursor_exported_handle(self, payload: dict, session_id: str) -> Execution | None:
+        raw = payload.get("kanban_work_handle")
+        if not isinstance(raw, str) or not raw:
+            raw = os.environ.get("KANBAN_WORK_HANDLE")
+        if not isinstance(raw, str) or not raw:
+            return None
+        try:
+            handle = validate_local_handle(raw)
+        except BridgeError:
+            return None
+        execution = self.store.get_execution(handle)
+        if (execution is None or execution.harness != "cursor"
+                or execution.native_session_id != session_id
+                or execution.subagent_id is not None):
+            return None
+        return execution
+
+    def _transcript_event_id(self, handle: str) -> str:
+        return _event_id("session-transcript", "cursor", handle)
+
+    def _remember_transcript(self, execution: Execution, transcript_path) -> None:
+        if not isinstance(transcript_path, str) or not transcript_path:
+            return
+        event_id = self._transcript_event_id(execution.handle)
+        if self.store.native_event("cursor", event_id) is None:
+            self.store.begin_native_event(
+                "cursor", event_id, "activity", execution.handle,
+                execution.run_generation, self.now(),
+            )
+            self.store.finish_native_event(
+                "cursor", event_id,
+                {"handle": execution.handle, "transcript_path": transcript_path},
+                self.now(),
+            )
+
+    def _known_transcript(self, execution: Execution) -> str | None:
+        record = self.store.native_event(
+            "cursor", self._transcript_event_id(execution.handle)
+        )
+        if record is None or not isinstance(record.get("result"), dict):
+            return None
+        path = record["result"].get("transcript_path")
+        return path if isinstance(path, str) and path else None
+
+    def _missing_transcript_event_id(self, handle: str) -> str:
+        return _event_id("session-transcript-missing", "cursor", handle)
+
+    def _mark_missing_start_transcript(self, execution: Execution) -> None:
+        event_id = self._missing_transcript_event_id(execution.handle)
+        if self.store.native_event("cursor", event_id) is None:
+            self.store.begin_native_event(
+                "cursor", event_id, "activity", execution.handle,
+                execution.run_generation, self.now(),
+            )
+            self.store.finish_native_event(
+                "cursor", event_id, {"handle": execution.handle}, self.now(),
+            )
+
+    def _started_without_transcript(self, execution: Execution) -> bool:
+        return self.store.native_event(
+            "cursor", self._missing_transcript_event_id(execution.handle)
+        ) is not None
+
     def _cursor_parent_execution(self, session_id: str, generation_id: str,
                                  description: str, *, transcript_path,
-                                 recover_incomplete: bool) -> Execution:
+                                 recover_incomplete: bool,
+                                 payload: dict | None = None) -> Execution:
         # Cursor can reuse generation_id after a session restart, and the
         # conversation transcript is not a unique run identity. Prefer a
         # unique generation receipt, then a transcript that identifies only
         # one matching start, then a live owner.
+        if payload is not None:
+            exported = self._cursor_exported_handle(payload, session_id)
+            if exported is not None:
+                self._remember_transcript(exported, transcript_path)
+                return exported
         matches = self._generation_matches(session_id, generation_id)
         if len(matches) == 1:
+            self._remember_transcript(matches[0], transcript_path)
             return matches[0]
         if self._transcript_excludes_live(session_id, transcript_path, matches):
             owned = self._transcript_owner(session_id, transcript_path, matches)
@@ -897,10 +981,32 @@ class CursorAdapter(ClaudeCodexAdapter):
 
     def _cursor_terminal_execution(self, session_id: str, generation_id: str,
                                    payload: dict, description: str) -> Execution:
+        exported = self._cursor_exported_handle(payload, session_id)
+        if exported is not None:
+            self._remember_transcript(exported, payload.get("transcript_path"))
+            receipt = self._execution_from_receipt(
+                self._terminal_receipt_id(
+                    session_id, description, generation_id,
+                    exported.run_generation, payload,
+                )
+            )
+            if receipt is not None:
+                return receipt
+            self._record(
+                "cursor", "activity", exported,
+                self._terminal_receipt_id(
+                    session_id, description, generation_id,
+                    exported.run_generation, payload,
+                ),
+            )
+            if description == "sessionEnd":
+                self._mark_scoped_terminal(exported)
+            return exported
         matches = self._generation_matches(session_id, generation_id)
         execution = None
         receipt_owners = []
-        for match in matches:
+        retained = self.store.executions_for_native("cursor", session_id, None)
+        for match in retained:
             receipt = self._execution_from_receipt(
                 self._terminal_receipt_id(
                     session_id, description, generation_id,
@@ -946,12 +1052,20 @@ class CursorAdapter(ClaudeCodexAdapter):
                         and any(match.handle == current.handle for match in matches)
                         and live_ok):
                     execution = current
+        current = self.store.current_execution("cursor", session_id, None)
+        transcript = payload.get("transcript_path")
+        if (current is not None and current.state != "ended"
+                and self._started_without_transcript(current)
+                and isinstance(transcript, str) and transcript
+                and (execution is None or execution.handle != current.handle)):
+            execution = current
         if execution is None:
             raise BridgeError(
                 409, f"cannot correlate {description} to one Cursor generation"
                 if matches else
                 f"cannot correlate {description} to a captured run generation"
             )
+        self._remember_transcript(execution, payload.get("transcript_path"))
         receipt = self._execution_from_receipt(
             self._terminal_receipt_id(
                 session_id, description, generation_id,
@@ -1020,6 +1134,8 @@ class CursorAdapter(ClaudeCodexAdapter):
                 ),
             )
             self._remember_latest_start(session_id, transcript, latest, start_id)
+            if isinstance(transcript, str) and transcript:
+                self._remember_transcript(latest, transcript)
             return self._start_output("cursor", lifecycle)
         start_id = self._start_event_id(session_id, transcript)
         seen = set()
@@ -1049,6 +1165,8 @@ class CursorAdapter(ClaudeCodexAdapter):
                 self._remember_latest_start(
                     session_id, transcript, execution, start_id
                 )
+                if isinstance(transcript, str) and transcript:
+                    self._remember_transcript(execution, transcript)
                 return self._start_output("cursor", {
                     "status": "minted",
                     "handle": execution.handle,
@@ -1057,9 +1175,22 @@ class CursorAdapter(ClaudeCodexAdapter):
             start_id = self._start_event_id(session_id, transcript, execution.handle)
         if current is not None and current.state != "ended":
             raise BridgeError(409, "Cursor conversation already has an active work generation")
-        if (self.store.native_event("cursor", start_id) is None
-                and latest is not None and latest.state == "ended"):
-            start_id = self._start_event_id(session_id, transcript, latest.handle)
+        if self.store.native_event("cursor", start_id) is None:
+            predecessor = latest if latest is not None and latest.state == "ended" else None
+            if predecessor is None:
+                predecessor = next(
+                    (
+                        item for item in self.store.executions_for_native(
+                            "cursor", session_id, None
+                        )
+                        if item.state == "ended"
+                    ),
+                    None,
+                )
+            if predecessor is not None:
+                start_id = self._start_event_id(
+                    session_id, transcript, predecessor.handle
+                )
         lifecycle = self.ingress.ingest_event("cursor", "start", {
             "native_event_id": start_id,
             "native_session_id": session_id,
@@ -1079,13 +1210,67 @@ class CursorAdapter(ClaudeCodexAdapter):
             ),
         )
         self._remember_latest_start(session_id, transcript, execution, start_id)
+        if isinstance(transcript, str) and transcript:
+            self._remember_transcript(execution, transcript)
+        else:
+            self._mark_missing_start_transcript(execution)
         return self._start_output("cursor", lifecycle)
+
+    def _resume_from_prompt(self, session_id: str, generation: str,
+                            payload: dict) -> Execution:
+        checkout = payload.get("cwd")
+        if not isinstance(checkout, str) or not os.path.isabs(checkout):
+            roots = payload.get("workspace_roots")
+            checkout = roots[0] if (
+                isinstance(roots, list) and roots and isinstance(roots[0], str)
+            ) else None
+        if not isinstance(checkout, str) or not os.path.isabs(checkout):
+            raise BridgeError(403, "native execution has no current Kanban work handle")
+        version = _bounded(payload.get("cursor_version"), "cursor_version")
+        lifecycle = self.ingress.ingest_event("cursor", "resume", {
+            "native_event_id": _event_id(
+                "prompt-revive", "cursor", session_id, generation
+            ),
+            "native_session_id": session_id,
+            "subagent_id": None,
+            "checkout": checkout,
+            "lifecycle_capable": qualified_client_version("cursor", version),
+        })
+        execution = self.store.get_execution(lifecycle["handle"])
+        if execution is None:
+            raise BridgeError(409, "captured sessionStart generation is unavailable")
+        self._remember_latest_start(
+            session_id, payload.get("transcript_path"), execution,
+            lifecycle.get("native_event_id") or _event_id(
+                "prompt-revive", "cursor", session_id, generation
+            ),
+        )
+        transcript = payload.get("transcript_path")
+        if isinstance(transcript, str) and transcript:
+            self._remember_transcript(execution, transcript)
+        else:
+            self._mark_missing_start_transcript(execution)
+        return execution
 
     def _prompt(self, harness: str, payload: dict) -> AdapterResult:
         session_id, agent_id = self._native(payload)
         generation = self._prompt_identifier("cursor", payload)
+        revived = False
         if agent_id is None:
-            execution = self._current("cursor", session_id, None)
+            exported = self._cursor_exported_handle(payload, session_id)
+            current = self.store.current_execution("cursor", session_id, None)
+            matches = self._generation_matches(session_id, generation)
+            if exported is not None and exported.state != "ended":
+                execution = exported
+            elif current is None or current.state == "ended":
+                if matches:
+                    raise BridgeError(
+                        409, "cannot bind a delayed Cursor prompt to an ended generation"
+                    )
+                execution = self._resume_from_prompt(session_id, generation, payload)
+                revived = True
+            else:
+                execution = current
             matches = self._generation_matches(session_id, generation)
             if self._transcript_excludes_live(
                     session_id, payload.get("transcript_path"), matches):
@@ -1105,11 +1290,15 @@ class CursorAdapter(ClaudeCodexAdapter):
             event_id = self._prompt_event_id(
                 "cursor", session_id, agent_id, generation
             )
+        self._remember_transcript(execution, payload.get("transcript_path"))
         lifecycle = self._record("cursor", "activity", execution, event_id)
         self.ingress.settle_turn(execution.handle)
-        return AdapterResult({
+        output = {
             "additional_context": f"Kanban work handle: {execution.handle}",
-        }, lifecycle)
+        }
+        if revived:
+            output["env"] = {"KANBAN_WORK_HANDLE": execution.handle}
+        return AdapterResult(output, lifecycle)
 
     def _execution_for_tool(self, harness: str, payload: dict) -> Execution:
         session_id, agent_id = self._native(payload)
@@ -1118,7 +1307,7 @@ class CursorAdapter(ClaudeCodexAdapter):
             return self._cursor_parent_execution(
                 session_id, generation, "PreToolUse",
                 transcript_path=payload.get("transcript_path"),
-                recover_incomplete=True,
+                recover_incomplete=True, payload=payload,
             )
         return super()._execution_for_tool(harness, payload)
 
@@ -1173,6 +1362,7 @@ class CursorAdapter(ClaudeCodexAdapter):
         parent = self._cursor_parent_execution(
             session_id, correlation_id, "subagentStart",
             transcript_path=transcript_path, recover_incomplete=True,
+            payload=payload,
         )
         if parent.state == "ended":
             raise BridgeError(409, "cannot correlate subagentStart to an active parent generation")
