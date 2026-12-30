@@ -493,6 +493,13 @@ class ClaudeCodexAdapter:
                                 self._prompt_identifier(harness, payload),
                             ) if harness == "cursor" else None,
                         )
+                        or (
+                            harness == "cursor"
+                            and self._unique_live_child_parent(
+                                harness, session_id, agent_id, payload,
+                                execution, exported,
+                            )
+                        )
                     )
                     if (prior_execution is not None
                             and prior_execution.state == "ended"
@@ -585,6 +592,13 @@ class ClaudeCodexAdapter:
                     self._generation_matches(
                         session_id, self._prompt_identifier("cursor", payload)
                     ) if harness == "cursor" else None,
+                )
+                or (
+                    harness == "cursor"
+                    and self._unique_live_child_parent(
+                        harness, session_id, agent_id, payload, execution,
+                        exported,
+                    )
                 )
             )
             if (exported is None and unscoped_record is not None
@@ -1043,6 +1057,25 @@ class CursorAdapter(ClaudeCodexAdapter):
         owners = self._transcript_matches(session_id, transcript_path, candidates)
         return len(owners) == 1 and owners[0].handle == execution.handle
 
+    def _unique_live_child_parent(self, harness: str, session_id: str,
+                                  agent_id: str | None, payload: dict,
+                                  execution: Execution,
+                                  exported: Execution | None) -> bool:
+        if harness != "cursor" or agent_id is None or execution.state == "ended":
+            return False
+        parent = self.store.current_execution("cursor", session_id, None)
+        if parent is None or parent.state == "ended":
+            return False
+        matches = self._generation_matches(
+            session_id, self._prompt_identifier("cursor", payload)
+        )
+        return (
+            exported is not None and exported.handle == parent.handle
+            or self._unique_live_transcript(
+                session_id, payload.get("transcript_path"), parent, matches
+            )
+        )
+
     def _cursor_workspace(self, payload: dict) -> str:
         roots = payload.get("workspace_roots")
         if (not isinstance(roots, list) or len(roots) != 1
@@ -1163,6 +1196,7 @@ class CursorAdapter(ClaudeCodexAdapter):
                         and self.store.native_event(
                             "cursor", self._resume_marker(current)
                         ) is not None
+                        and any(match.handle == current.handle for match in matches)
                         and (transcript_owner is None
                              or transcript_owner.handle == current.handle)
                         and not (
@@ -1282,11 +1316,11 @@ class CursorAdapter(ClaudeCodexAdapter):
             known_current = (
                 self._known_transcript(current) if current is not None else None
             )
-            if (exported is not None and exported.handle == owner.handle
-                    and current is not None
+            if (current is not None
                     and isinstance(transcript, str) and transcript
                     and isinstance(known_current, str)
-                    and known_current != transcript):
+                    and known_current != transcript
+                    and (exported is None or exported.handle == owner.handle)):
                 return owner
             if (description == "stop" and current is not None
                     and current.state != "ended"
@@ -1547,12 +1581,23 @@ class CursorAdapter(ClaudeCodexAdapter):
                     and not self.store.has_pending_register(current.handle)
                 )
                 matches = self._generation_matches(session_id, generation)
+                incomplete = (
+                    current.work_session_id is None
+                    and not self.store.has_pending_register(current.handle)
+                    and self.store.native_event(
+                        "cursor", self._session_start_marker(current)
+                    ) is None
+                    and self.store.native_event(
+                        "cursor", self._resume_marker(current)
+                    ) is None
+                )
                 if (matches and all(match.handle != current.handle for match in matches)
-                        and not self._live_unbound(current) and not unbound):
+                        and not self._live_unbound(current) and not unbound
+                        and not incomplete):
                     raise BridgeError(
                         409, "cannot bind a delayed Cursor prompt to an ended generation"
                     )
-                if (not unbound
+                if (not unbound and not incomplete
                         and self._transcript_excludes_live(
                             session_id, transcript, matches
                         )):
@@ -1560,7 +1605,7 @@ class CursorAdapter(ClaudeCodexAdapter):
                         409, "cannot bind a delayed Cursor prompt to an ended generation"
                     )
                 owned = self._transcript_owner(session_id, transcript, matches)
-                if (not unbound and owned is not None
+                if (not unbound and not incomplete and owned is not None
                         and owned.handle != current.handle):
                     raise BridgeError(
                         409, "cannot bind a delayed Cursor prompt to an ended generation"
@@ -1748,21 +1793,39 @@ class CursorAdapter(ClaudeCodexAdapter):
                 revived = True
             else:
                 execution = current
-                if (current.work_session_id is None
-                        and not self.store.has_pending_register(current.handle)
-                        and self.store.native_event(
-                            "cursor", self._session_start_marker(current)
-                        ) is None
-                        and self.store.native_event(
-                            "cursor", self._resume_marker(current)
-                        ) is None):
-                    execution = self._recover_prompt_resume(
-                        session_id, generation, payload, current
+                incomplete_start = (
+                    current.work_session_id is None
+                    and not self.store.has_pending_register(current.handle)
+                    and self.store.native_event(
+                        "cursor", self._session_start_marker(current)
+                    ) is None
+                    and self.store.native_event(
+                        "cursor", self._resume_marker(current)
+                    ) is None
+                )
+                if incomplete_start:
+                    self._ensure_registered(current)
+                    self._record(
+                        "cursor", "activity", current,
+                        self._scoped_prompt_event_id(
+                            session_id, generation, current.run_generation
+                        ),
                     )
-                    revived = True
+                    self._remember_transcript(
+                        current, payload.get("transcript_path")
+                    )
             matches = self._generation_matches(session_id, generation)
+            retained = self.store.executions_for_native("cursor", session_id, None)
+            if (not matches
+                    and self._transcript_owner(
+                        session_id, payload.get("transcript_path"), retained
+                    ) is not None
+                    and self._transcript_owner(
+                        session_id, payload.get("transcript_path"), retained
+                    ).handle != execution.handle):
+                raise BridgeError(409, "cannot bind a delayed Cursor prompt to an ended generation")
             if self._transcript_excludes_live(
-                    session_id, payload.get("transcript_path"), matches):
+                    session_id, payload.get("transcript_path"), matches or retained):
                 raise BridgeError(409, "cannot bind a delayed Cursor prompt to an ended generation")
             if (len(matches) == 1 and matches[0].handle != execution.handle
                     and not self._live_unbound(execution)):
@@ -1828,6 +1891,10 @@ class CursorAdapter(ClaudeCodexAdapter):
             raise BridgeError(
                 409, f"captured {description} child generation is unavailable"
             )
+        if execution.state == "ended":
+            raise BridgeError(
+                409, f"captured {description} child generation has ended"
+            )
         return execution
 
     def _execution_for_prompt(self, harness: str, payload: dict,
@@ -1841,7 +1908,29 @@ class CursorAdapter(ClaudeCodexAdapter):
                 ),
                 generation,
             )
-        return super()._execution_for_prompt(harness, payload, description)
+        try:
+            return (
+                self._cursor_child_execution(
+                    session_id, agent_id, generation, payload, description
+                ),
+                generation,
+            )
+        except BridgeError as error:
+            if "has ended" in error.message:
+                raise
+            event_id = self._prompt_event_id(
+                "cursor", session_id, agent_id, generation
+            )
+            if self.store.native_event("cursor", event_id) is None:
+                raise
+            execution = self._execution_from_record(
+                "cursor", event_id, description
+            )
+            if execution.state == "ended":
+                raise BridgeError(
+                    409, f"captured {description} child generation has ended"
+                )
+            return execution, generation
 
     def _child_parent(self, harness: str, session_id: str,
                       correlation_id: str, payload: dict | None = None) -> Execution:
