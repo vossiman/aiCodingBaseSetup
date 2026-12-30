@@ -45,6 +45,8 @@
   "effortLevel": "medium",
   "outputStyle": "Concise",
   "autoMemoryEnabled": false,
+  "autoCompactWindow": 1000000,
+  "idleCompaction": false,
   "crossSessionInbound": "accept",
   "isolatePeerMachines": true,
   "skipDangerousModePermissionPrompt": true,
