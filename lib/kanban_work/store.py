@@ -380,6 +380,15 @@ class Store:
         stamp = _stamp(now)
         try:
             with self._immediate() as db:
+                if subagent_id is None and harness == "cursor":
+                    row = db.execute(
+                        f"SELECT {EXECUTION_COLUMNS} FROM executions "
+                        "WHERE harness=? AND native_session_id=? AND subagent_id IS NULL "
+                        "AND state!='ended' ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                        (harness, native_session_id),
+                    ).fetchone()
+                    if row is not None:
+                        return self._execution(row)
                 db.execute(
                     "INSERT INTO executions(handle,identity_key,harness,native_session_id,subagent_id,"
                     "run_generation,checkout,lifecycle_capable,state,label,repo,created_at,updated_at) "
@@ -704,6 +713,55 @@ class Store:
             ).rowcount != 1:
                 raise BridgeError(404, "native event reservation is missing")
 
+    def rebind_native_event(self, harness: str, native_event_id: str, handle: str,
+                            run_generation: str) -> None:
+        _opaque(harness, "harness")
+        _opaque(native_event_id, "native_event_id")
+        validate_local_handle(handle)
+        _opaque(run_generation, "run_generation")
+        with self._immediate() as db:
+            db.execute(
+                "UPDATE native_events SET handle=?, run_generation=? "
+                "WHERE harness=? AND native_event_id=?",
+                (handle, run_generation, harness, native_event_id),
+            )
+
+    def touch_native_event(self, harness: str, native_event_id: str, handle: str,
+                           completed_at: datetime | None = None) -> bool:
+        _opaque(harness, "harness")
+        _opaque(native_event_id, "native_event_id")
+        validate_local_handle(handle)
+        with self._immediate() as db:
+            row = db.execute(
+                "SELECT result FROM native_events WHERE harness=? AND native_event_id=?",
+                (harness, native_event_id),
+            ).fetchone()
+            if row is None or row[0] is None:
+                return False
+            result = json.loads(row[0])
+            if not isinstance(result, dict) or result.get("handle") != handle:
+                return False
+            db.execute(
+                "UPDATE native_events SET completed_at=? "
+                "WHERE harness=? AND native_event_id=?",
+                (_stamp(completed_at), harness, native_event_id),
+            )
+            return True
+
+    def handle_has_activity(self, harness: str, handle: str) -> bool:
+        return self.handle_has_event(harness, handle, "activity")
+
+    def handle_has_event(self, harness: str, handle: str, event_name: str) -> bool:
+        _opaque(harness, "harness")
+        validate_local_handle(handle)
+        _opaque(event_name, "event_name")
+        row = self._connection.execute(
+            "SELECT 1 FROM native_events WHERE harness=? AND handle=? "
+            "AND event_name=? AND state='done' LIMIT 1",
+            (harness, handle, event_name),
+        ).fetchone()
+        return row is not None
+
     def native_event(self, harness: str, native_event_id: str) -> dict | None:
         row = self._connection.execute(
             "SELECT event_name,handle,run_generation,state,result,created_at,completed_at "
@@ -810,10 +868,38 @@ class Store:
     def cleanup(self, now: datetime | None = None):
         cutoff = _stamp(_utc(now) - ENDED_RETENTION)
         native_event_cutoff = _stamp(_utc(now) - NATIVE_EVENT_RETENTION)
+        # Allow one replay window after a start receipt expires, even if a
+        # crashed client never reports its end. Recently ended runs keep
+        # their remaining markers through the full ended-run window.
+        tool_cutoff = _stamp(_utc(now) - NATIVE_EVENT_RETENTION - ENDED_RETENTION)
         with self._immediate() as db:
             db.execute(
-                "DELETE FROM native_events WHERE state='done' AND completed_at<?",
-                (native_event_cutoff,),
+                "DELETE FROM native_events WHERE state='done' AND completed_at<? "
+                "AND NOT ("
+                "harness='cursor' AND ("
+                "(event_name IN ('activity','start-latest','prompt-latest','stop') "
+                "AND handle IN ("
+                "SELECT handle FROM executions "
+                "WHERE ended_at IS NULL OR ended_at>=?)) "
+                "OR (event_name='tool-generation' AND EXISTS ("
+                "SELECT 1 FROM executions WHERE handle=native_events.handle "
+                "AND (ended_at>=? OR (ended_at IS NULL AND native_events.completed_at>=?)))) "
+                "OR (event_name IN ('start','resume') "
+                "AND COALESCE(handle, json_extract(result, '$.handle')) IN ("
+                "SELECT handle FROM executions "
+                "WHERE ended_at IS NULL OR ended_at>=?)) "
+                "OR (event_name IN ('start','resume') "
+                "AND json_extract(result, '$.handle') IN ("
+                "SELECT child.handle FROM executions child "
+                "WHERE child.subagent_id IS NOT NULL "
+                "AND EXISTS ("
+                "SELECT 1 FROM executions parent "
+                "WHERE parent.harness=child.harness "
+                "AND parent.native_session_id=child.native_session_id "
+                "AND parent.subagent_id IS NULL "
+                "AND (parent.ended_at IS NULL OR parent.ended_at>=?)))) "
+                "OR event_name='succession'))",
+                (native_event_cutoff, cutoff, cutoff, tool_cutoff, cutoff, cutoff),
             )
             # Executions of a client without an end event live on, their calls need not.
             db.execute(
@@ -825,7 +911,15 @@ class Store:
                 "DELETE FROM executions WHERE ended_at IS NOT NULL AND ended_at<? "
                 "AND NOT EXISTS(SELECT 1 FROM queue WHERE queue.handle=executions.handle) "
                 "AND NOT EXISTS(SELECT 1 FROM stops WHERE stops.handle=executions.handle "
-                "AND stops.state!='settled')", (cutoff,)
+                "AND stops.state!='settled') "
+                "AND NOT ("
+                "harness='cursor' AND subagent_id IS NOT NULL AND EXISTS ("
+                "SELECT 1 FROM executions parent "
+                "WHERE parent.harness=executions.harness "
+                "AND parent.native_session_id=executions.native_session_id "
+                "AND parent.subagent_id IS NULL "
+                "AND (parent.ended_at IS NULL OR parent.ended_at>=?)))",
+                (cutoff, cutoff),
             )
 
     def schema_columns(self) -> list[str]:

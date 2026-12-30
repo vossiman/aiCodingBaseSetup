@@ -1,7 +1,10 @@
 import json
 import os
 import re
+import sqlite3
 import tempfile
+import threading
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,7 +22,7 @@ from lib.kanban_work.adapters import (
 from lib.kanban_work.events import EventIngestor
 from lib.kanban_work.queue import LifecycleQueue
 from lib.kanban_work.schema import BridgeError
-from lib.kanban_work.store import Store
+from lib.kanban_work.store import MAX_QUEUE_ROWS, Store
 from lib.kanban_work.transcript import ResultWatch
 
 
@@ -705,6 +708,29 @@ class AdapterTests(unittest.TestCase):
                 "reason": "completed", "cwd": "/tmp/repo",
             })
 
+    def test_restarted_claude_tool_finish_closes_the_live_scoped_call(self):
+        self.start("claude")
+        self.prompt("claude")
+        self.pre("claude", "Read", {"path": "README.md"}, call="t")
+        self.adapter.adapt("claude", "PostToolUse", self.tool_payload(
+            "Read", {"path": "README.md"}, call="t", event="PostToolUse",
+        ))
+        live = self.start("claude", source="resume")
+        self.prompt("claude", turn="turn-2")
+        started = self.pre(
+            "claude", "Read", {"path": "README.md"}, call="t", turn="turn-2",
+        )
+        finished = self.adapter.adapt("claude", "PostToolUse", dict(
+            self.tool_payload(
+                "Read", {"path": "README.md"}, call="t", turn="turn-2",
+                event="PostToolUse",
+            ),
+            transcript_path="/tmp/native-a.jsonl",
+        ))
+        self.assertEqual(started.lifecycle["handle"], live["handle"])
+        self.assertEqual(finished.lifecycle["handle"], live["handle"])
+        self.assertFalse(self.store.tool_operation(live["handle"], "t")["active"])
+
     def test_session_end_reconciles_a_single_unambiguous_generation(self):
         started = self.start("claude", session="single")
         result = self.adapter.adapt("claude", "SessionEnd", {
@@ -818,10 +844,16 @@ class CursorAdapterTests(unittest.TestCase):
             started["run_generation"],
         )
         self.assertIsNotNone(self.store.native_event(
-            "cursor", self.adapter._prompt_event_id("cursor", "conv-a", None, "gen-a")
+            "cursor",
+            self.adapter._scoped_prompt_event_id(
+                "conv-a", "gen-a", started["run_generation"]
+            ),
         ))
         self.assertIsNotNone(self.store.native_event(
-            "cursor", self.adapter._prompt_event_id("cursor", "conv-a", None, "gen-b")
+            "cursor",
+            self.adapter._scoped_prompt_event_id(
+                "conv-a", "gen-b", started["run_generation"]
+            ),
         ))
 
     def test_claim_tool_is_denied_only_while_an_earlier_stop_is_unsettled(self):
@@ -988,6 +1020,3490 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertEqual(self.store.get_execution(child["handle"]).state, "ended")
         self.assertEqual(self.store.get_execution(new["handle"]).state, "ended")
 
+    def test_restart_reusing_generation_id_binds_the_new_handle(self):
+        # Failure: a Cursor restart that keeps the same generation_id used to
+        # mint a new handle, then 409 on the old prompt receipt, so later
+        # tools and Kanban writes stayed on the ended handle.
+        old = self.start(transcript_path="/tmp/cursor-old").lifecycle
+        self.prompt("gen-a")
+        started = self.pre(
+            "Read", {"path": "README.md"}, call="before-restart", generation="gen-a"
+        )
+        self.assertEqual(started.lifecycle["handle"], old["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        new = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-new"
+        )
+        self.assertNotEqual(new.lifecycle["handle"], old["handle"])
+        self.assertEqual(
+            new.output["additional_context"],
+            f"Kanban workflow\n\nKanban work handle: {new.lifecycle['handle']}",
+        )
+        prompt = self.prompt("gen-a")
+        self.assertEqual(prompt.lifecycle["handle"], new.lifecycle["handle"])
+        self.assertEqual(
+            prompt.output["additional_context"],
+            f"Kanban work handle: {new.lifecycle['handle']}",
+        )
+        tool = self.pre(
+            "Read", {"path": "README.md"}, call="after-restart", generation="gen-a"
+        )
+        self.assertEqual(tool.lifecycle["handle"], new.lifecycle["handle"])
+        delayed = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="before-restart",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.assertEqual(delayed.lifecycle["handle"], old["handle"])
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        self.assertEqual(replay.lifecycle["status"], "dropped_old_generation")
+        self.assertEqual(replay.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(
+            self.store.get_execution(new.lifecycle["handle"]).state, "ended"
+        )
+        with self.assertRaisesRegex(BridgeError, "one Cursor generation"):
+            self.adapter.adapt("sessionEnd", self.payload(
+                "sessionEnd", generation="gen-a", session_id="conv-a",
+                reason="completed", duration_ms=1, is_background_agent=False,
+                final_status="completed",
+            ))
+        self.assertNotEqual(
+            self.store.get_execution(new.lifecycle["handle"]).state, "ended"
+        )
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="after-restart",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(stop.lifecycle["handle"], new.lifecycle["handle"])
+        self.assertEqual(len(self.store.unsettled_stops(new.lifecycle["handle"])), 1)
+        live_end = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(live_end.lifecycle["handle"], new.lifecycle["handle"])
+        self.assertEqual(
+            self.store.get_execution(new.lifecycle["handle"]).state, "ended"
+        )
+
+        same = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-same"
+        )
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        replacement = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-same"
+        )
+        self.prompt("gen-a")
+        again = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        self.assertEqual(again.lifecycle["handle"], replacement.lifecycle["handle"])
+        self.assertEqual(
+            self.store.get_execution(replacement.lifecycle["handle"]).state, "ended"
+        )
+        self.assertNotEqual(same.lifecycle["handle"], replacement.lifecycle["handle"])
+
+    def test_delayed_old_generation_events_do_not_bind_to_the_live_restart(self):
+        # Failure: a delayed tool or child start from an ended generation
+        # used to attach to the replacement session and let a later end
+        # kill that live handle.
+        old = self.start(transcript_path="/tmp/cursor-old").lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        new = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-new"
+        ).lifecycle
+        self.prompt("gen-b")
+        late = self.pre(
+            "Read", {"path": "README.md"}, call="late-old", generation="gen-a"
+        )
+        self.assertEqual(late.lifecycle["handle"], old["handle"])
+        self.assertEqual(late.lifecycle["status"], "dropped_ended_generation")
+        with self.assertRaisesRegex(BridgeError, "active parent generation"):
+            self.adapter.adapt("subagentStart", self.payload(
+                "subagentStart", generation="gen-a", subagent_id="late-child",
+                subagent_type="generalPurpose", task="inspect",
+                parent_conversation_id="conv-a", tool_call_id="task-late",
+                subagent_model="fixture", is_parallel_worker=False,
+            ))
+        unknown = self.pre(
+            "Read", {"path": "README.md"}, call="unknown", generation="gen-never"
+        )
+        self.assertIsNone(unknown.lifecycle)
+        self.assertIsNone(self.store.tool_operation(new["handle"], "unknown"))
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="gen-a", prompt="stale",
+                attachments=[], transcript_path="/tmp/cursor-new",
+            ))
+        late_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="late-path",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(late_tool.lifecycle["handle"], old["handle"])
+        self.assertEqual(late_tool.lifecycle["status"], "dropped_ended_generation")
+        ended = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        self.assertEqual(ended.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(self.store.get_execution(new["handle"]).state, "ended")
+        stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(stop.lifecycle["handle"], old["handle"])
+        self.assertEqual(stop.lifecycle["status"], "dropped_old_generation")
+        self.assertEqual(self.store.unsettled_stops(new["handle"]), [])
+        live_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-b", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(live_stop.lifecycle["handle"], new["handle"])
+        replay_claim = self.pre(
+            "MCP:claim_ticket", {"ticket": "KANBAN-2"},
+            call="late-old", generation="gen-a",
+        )
+        self.assertEqual(replay_claim.output["permission"], "allow")
+        self.assertEqual(len(self.store.unsettled_stops(new["handle"])), 1)
+
+    def test_conversation_transcript_restart_does_not_revive_the_ended_start(self):
+        # Failure: Cursor resolves one transcript path per conversation, so a
+        # restart can reuse that path after the first start had none. A delayed
+        # end or start replay must not bind the replacement run.
+        old = self.start().lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+        ))
+        new = self.start(
+            generation="gen-b", transcript_path="/tmp/conversation"
+        )
+        self.assertNotEqual(new.lifecycle["handle"], old["handle"])
+        self.prompt("gen-b")
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+        ))
+        self.assertEqual(replay.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(
+            self.store.get_execution(new.lifecycle["handle"]).state, "ended"
+        )
+        retry = self.start(
+            generation="gen-b", transcript_path="/tmp/conversation"
+        )
+        self.assertEqual(retry.lifecycle["handle"], new.lifecycle["handle"])
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.start(generation="gen-a", transcript_path="/tmp/conversation")
+        self.assertIsNone(
+            self.store.native_event(
+                "cursor",
+                self.adapter._scoped_prompt_event_id(
+                    "conv-a", "gen-a", new.lifecycle["run_generation"]
+                ),
+            )
+        )
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+        ))
+        restarted = self.adapter.adapt("sessionStart", self.payload(
+            "sessionStart", generation="gen-h", session_id="conv-a",
+            is_background_agent=False, composer_mode="agent",
+        ))
+        self.assertNotEqual(restarted.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(restarted.lifecycle["handle"], new.lifecycle["handle"])
+        self.assertIsNone(
+            self.store.native_event(
+                "cursor",
+                self.adapter._scoped_prompt_event_id(
+                    "conv-a", "gen-h", old["run_generation"]
+                ),
+            )
+        )
+
+    def test_round_six_events_stay_on_the_owning_run(self):
+        first = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        second = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        live = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-new"
+        ).lifecycle
+        self.prompt("gen-a")
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        self.assertEqual(replay.lifecycle["handle"], first["handle"])
+        self.assertNotEqual(self.store.get_execution(live["handle"]).state, "ended")
+        late = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="late-old",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-old",
+        ))
+        self.assertIsNone(late.lifecycle)
+        self.assertIsNone(self.store.tool_operation(live["handle"], "late-old"))
+        with self.assertRaisesRegex(BridgeError, "one Cursor generation"):
+            self.adapter.adapt("subagentStart", self.payload(
+                "subagentStart", generation="gen-a", subagent_id="late-child",
+                subagent_type="generalPurpose", task="inspect",
+                parent_conversation_id="conv-a", tool_call_id="task-late",
+                subagent_model="fixture", is_parallel_worker=False,
+                transcript_path="/tmp/cursor-old",
+            ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new",
+        ))
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="gen-a", prompt="stale",
+                attachments=[], transcript_path="/tmp/cursor-old",
+            ))
+        self.assertEqual(len(self.store.unsettled_stops(live["handle"])), 1)
+        self.assertNotEqual(first["handle"], second["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-new",
+        ))
+
+        ended = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-claim-old"
+        ).lifecycle
+        self.prompt("gen-b")
+        self.pre("Read", {"path": "README.md"}, call="tool-1", generation="gen-b")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-b", tool_use_id="tool-1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-claim-old",
+        ))
+        replacement = self.start(
+            generation="gen-c", transcript_path="/tmp/cursor-claim-new"
+        ).lifecycle
+        self.prompt("gen-c")
+        with mock.patch.object(self.ingress, "settle_turn", return_value=False):
+            denied = self.adapter.adapt("preToolUse", self.payload(
+                "preToolUse", generation="gen-c", tool_use_id="tool-1",
+                tool_name="MCP:claim_ticket", tool_input={"ticket": "KANBAN-2"},
+                kanban_work_handle=replacement["handle"],
+            ))
+        self.assertEqual(denied.output["permission"], "deny")
+        self.assertIsNone(self.store.tool_operation(replacement["handle"], "tool-1"))
+        reused = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-c", tool_use_id="tool-1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            kanban_work_handle=replacement["handle"],
+        ))
+        self.assertEqual(reused.lifecycle["handle"], replacement["handle"])
+        finished = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-c", tool_use_id="tool-1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            kanban_work_handle=replacement["handle"],
+        ))
+        self.assertEqual(finished.lifecycle["handle"], replacement["handle"])
+        self.assertFalse(
+            self.store.tool_operation(replacement["handle"], "tool-1")["active"]
+        )
+        self.assertEqual(self.store.get_execution(ended["handle"]).state, "ended")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-c", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-claim-new",
+        ))
+
+        self.start(generation="gen-a", transcript_path="/tmp/cursor-same")
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        self.start(generation="gen-a", transcript_path="/tmp/cursor-same")
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        live_same = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-same"
+        ).lifecycle
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.start(generation="gen-a", transcript_path="/tmp/cursor-same")
+        self.assertNotEqual(
+            self.store.get_execution(live_same["handle"]).state, "ended"
+        )
+
+    def test_pre_upgrade_and_expired_starts_can_restart(self):
+        live = self.start(
+            generation="gen-live", transcript_path="/tmp/cursor-live"
+        ).lifecycle
+        db = sqlite3.connect(self.store.path)
+        db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", self.adapter._latest_start_event_id(
+                "conv-a", "/tmp/cursor-live"
+            )),
+        )
+        db.commit()
+        db.close()
+        retry = self.start(
+            generation="gen-live", transcript_path="/tmp/cursor-live"
+        )
+        self.assertEqual(retry.lifecycle["handle"], live["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-live", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-live",
+        ))
+
+        first = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-chain"
+        ).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-chain",
+        ))
+        second = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-chain"
+        ).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-chain",
+        ))
+        root_id = self.adapter._existing_start_event_id(
+            "conv-a", "/tmp/cursor-chain", first["handle"]
+        )
+        db = sqlite3.connect(self.store.path)
+        deleted = db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", root_id),
+        ).rowcount
+        db.commit()
+        db.close()
+        self.assertEqual(deleted, 1)
+        self.assertIsNone(self.store.native_event("cursor", root_id))
+        restarted = self.start(
+            generation="gen-c", transcript_path="/tmp/cursor-chain"
+        )
+        self.assertNotEqual(restarted.lifecycle["handle"], first["handle"])
+        self.assertNotEqual(restarted.lifecycle["handle"], second["handle"])
+        self.assertEqual(restarted.lifecycle["status"], "minted")
+
+    def test_round_seven_resume_and_run_handle_keep_events_apart(self):
+        started = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-resume"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-resume",
+            kanban_work_handle=started["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-resume",
+            kanban_work_handle=started["handle"],
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-resume", prompt="resume",
+            attachments=[], transcript_path="/tmp/cursor-resume",
+        ))
+        self.assertNotEqual(resumed.lifecycle["handle"], started["handle"])
+        self.assertEqual(
+            resumed.output["additional_context"],
+            f"Kanban workflow\n\nKanban work handle: {resumed.lifecycle['handle']}",
+        )
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="gen-a", prompt="stale",
+                attachments=[], transcript_path="/tmp/cursor-resume",
+            ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-resume", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-resume",
+            kanban_work_handle=resumed.lifecycle["handle"],
+        ))
+
+        first = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-stop"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-stop",
+            kanban_work_handle=first["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-stop",
+            kanban_work_handle=first["handle"],
+        ))
+        second = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-stop"
+        ).lifecycle
+        self.prompt("gen-a")
+        live_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-stop",
+            kanban_work_handle=second["handle"],
+        ))
+        self.assertEqual(live_stop.lifecycle["handle"], second["handle"])
+        self.assertEqual(live_stop.lifecycle["status"], "observed")
+        self.assertEqual(len(self.store.unsettled_stops(second["handle"])), 1)
+        self.pre("Read", {"path": "README.md"}, call="tool-1", generation="gen-a")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="tool-1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            kanban_work_handle=second["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-stop",
+            kanban_work_handle=second["handle"],
+        ))
+        third = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-stop"
+        ).lifecycle
+        self.prompt("gen-a")
+        replay = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="tool-1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-stop",
+        ))
+        self.assertEqual(replay.lifecycle["handle"], second["handle"])
+        self.assertIsNone(self.store.tool_operation(third["handle"], "tool-1"))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-stop",
+            kanban_work_handle=third["handle"],
+        ))
+
+        expired = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-expire"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-expire",
+        ))
+        live = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-expire"
+        ).lifecycle
+        self.prompt("gen-a")
+        expired_prompt = self.adapter._scoped_prompt_event_id(
+            "conv-a", "gen-a", expired["run_generation"]
+        )
+        db = sqlite3.connect(self.store.path)
+        deleted = db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", expired_prompt),
+        ).rowcount
+        db.commit()
+        db.close()
+        self.assertEqual(deleted, 1)
+        self.assertIsNone(self.store.native_event("cursor", expired_prompt))
+        replay_end = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-expire",
+        ))
+        self.assertEqual(replay_end.lifecycle["handle"], expired["handle"])
+        self.assertNotEqual(self.store.get_execution(live["handle"]).state, "ended")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-expire",
+            kanban_work_handle=live["handle"],
+        ))
+
+        rooted = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-roots"
+        ).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-roots",
+        ))
+        latest = self.store.native_event(
+            "cursor",
+            self.adapter._latest_start_event_id("conv-a", "/tmp/cursor-roots"),
+        )
+        start_id = latest["result"]["start_id"]
+        db = sqlite3.connect(self.store.path)
+        for event_id in (
+            start_id,
+            self.adapter._latest_start_event_id("conv-a", "/tmp/cursor-roots"),
+        ):
+            deleted = db.execute(
+                "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+                ("cursor", event_id),
+            ).rowcount
+            self.assertEqual(deleted, 1)
+        db.commit()
+        db.close()
+        self.assertIsNone(self.store.native_event("cursor", start_id))
+        self.assertIsNone(self.store.native_event(
+            "cursor",
+            self.adapter._latest_start_event_id("conv-a", "/tmp/cursor-roots"),
+        ))
+        restarted = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-roots"
+        )
+        self.assertNotEqual(restarted.lifecycle["handle"], rooted["handle"])
+        self.assertEqual(restarted.lifecycle["status"], "minted")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-roots",
+        ))
+
+        ended = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-appear"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=10, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-appear",
+        ))
+        appearing = self.start(generation="gen-a").lifecycle
+        self.prompt("gen-a")
+        ended_live = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=11, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-appear",
+        ))
+        self.assertEqual(ended_live.lifecycle["handle"], appearing["handle"])
+        self.assertEqual(
+            self.store.get_execution(appearing["handle"]).state, "ended"
+        )
+        self.assertEqual(self.store.get_execution(ended["handle"]).state, "ended")
+
+    def test_round_eight_hints_and_unique_owners_keep_live_runs(self):
+        old = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-hint"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-hint",
+        ))
+        live = self.start(generation="gen-b").lifecycle
+        self.prompt("gen-b")
+        delayed = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-hint",
+        ))
+        self.assertEqual(delayed.lifecycle["handle"], old["handle"])
+        self.assertEqual(self.store.unsettled_stops(live["handle"]), [])
+        with self.assertRaisesRegex(BridgeError, "one Cursor generation|captured run"):
+            self.adapter.adapt("sessionEnd", self.payload(
+                "sessionEnd", generation="gen-unknown", session_id="conv-a",
+                reason="completed", duration_ms=9, is_background_agent=False,
+                final_status="completed", transcript_path="/tmp/cursor-hint",
+            ))
+        self.assertNotEqual(self.store.get_execution(live["handle"]).state, "ended")
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-hint",
+            kanban_work_handle=live["handle"],
+        ))
+        self.assertEqual(replay.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(self.store.get_execution(live["handle"]).state, "ended")
+        tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-b", tool_use_id="live-tool",
+            tool_name="Read", tool_input={"path": "README.md"},
+            kanban_work_handle=old["handle"],
+        ))
+        self.assertEqual(tool.lifecycle["handle"], live["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed",
+        ))
+
+        ended = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-claim"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.pre("Read", {"path": "README.md"}, call="t1", generation="gen-a")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="t1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-claim",
+        ))
+        replacement = self.start(
+            generation="gen-c", transcript_path="/tmp/cursor-claim-new"
+        ).lifecycle
+        self.prompt("gen-c")
+        with mock.patch.object(self.ingress, "settle_turn", return_value=False):
+            denied = self.pre(
+                "MCP:claim_ticket", {"ticket": "KANBAN-2"},
+                call="t1", generation="gen-c",
+            )
+        self.assertEqual(denied.output["permission"], "deny")
+        self.assertEqual(self.store.get_execution(ended["handle"]).state, "ended")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-c", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-claim-new",
+        ))
+
+        first = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-stop"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-stop",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-stop",
+        ))
+        second = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-stop"
+        ).lifecycle
+        self.prompt("gen-a")
+        live_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-stop",
+        ))
+        self.assertEqual(live_stop.lifecycle["handle"], second["handle"])
+        self.assertEqual(live_stop.lifecycle["status"], "observed")
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="t1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            kanban_work_handle=second["handle"],
+        ))
+        delayed_post = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="t1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.assertNotEqual(delayed_post.lifecycle["handle"], second["handle"])
+        self.assertTrue(self.store.tool_operation(second["handle"], "t1")["active"])
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=1,
+            transcript_path="/tmp/cursor-stop",
+            kanban_work_handle=second["handle"],
+        ))
+        self.assertEqual(
+            self.adapter.adapt("stop", self.payload(
+                "stop", generation="gen-a", status="completed", loop_count=1,
+                transcript_path="/tmp/cursor-stop",
+                kanban_work_handle=second["handle"],
+            )).lifecycle["status"],
+            "deferred_active_work",
+        )
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-stop",
+            kanban_work_handle=second["handle"],
+        ))
+
+        appeared = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-appear-tool"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-appear-tool",
+        ))
+        current = self.start(generation="gen-a").lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="live",
+            attachments=[], transcript_path="/tmp/cursor-appear-tool",
+        ))
+        live_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="appear",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-appear-tool",
+        ))
+        self.assertEqual(live_tool.lifecycle["handle"], current["handle"])
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="appear",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            kanban_work_handle=current["handle"],
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-appear-tool",
+            kanban_work_handle=current["handle"],
+        ))
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="gen-a", prompt="stale",
+                attachments=[], transcript_path="/tmp/cursor-appear-tool",
+                kanban_work_handle=appeared["handle"],
+            ))
+        self.assertEqual(len(self.store.unsettled_stops(current["handle"])), 1)
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-appear-tool",
+            kanban_work_handle=current["handle"],
+        ))
+
+        with self.assertRaisesRegex(BridgeError, "exactly one workspace root"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="gen-multi", prompt="x",
+                attachments=[],
+                workspace_roots=[str(self.checkout), "/tmp/other"],
+            ))
+
+    def test_round_nine_resume_and_receipts_keep_the_owning_run(self):
+        started = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-cli"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-cli",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-cli",
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-2", prompt="resume",
+            attachments=[], transcript_path="/tmp/cursor-cli",
+        ))
+        ended = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-cli",
+        ))
+        self.assertEqual(ended.lifecycle["handle"], resumed.lifecycle["handle"])
+        self.assertEqual(
+            self.store.get_execution(resumed.lifecycle["handle"]).state, "ended"
+        )
+        self.assertEqual(self.store.get_execution(started["handle"]).state, "ended")
+
+        first = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-receipt"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-receipt",
+        ))
+        second = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-receipt-live"
+        ).lifecycle
+        self.prompt("gen-a")
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-receipt",
+            kanban_work_handle=second["handle"],
+        ))
+        self.assertEqual(replay.lifecycle["handle"], first["handle"])
+        self.assertNotEqual(self.store.get_execution(second["handle"]).state, "ended")
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-receipt",
+        ))
+        self.assertEqual(self.store.unsettled_stops(second["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-receipt-live",
+            kanban_work_handle=second["handle"],
+        ))
+
+        ended_tx = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-missing"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-missing",
+        ))
+        bare = self.start(generation="gen-a").lifecycle
+        self.prompt("gen-a")
+        replay_missing = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-missing",
+            kanban_work_handle=ended_tx["handle"],
+        ))
+        self.assertEqual(replay_missing.lifecycle["handle"], ended_tx["handle"])
+        self.assertNotEqual(self.store.get_execution(bare["handle"]).state, "ended")
+        with mock.patch.dict(os.environ, {"KANBAN_WORK_HANDLE": bare["handle"]}):
+            with self.assertRaisesRegex(BridgeError, "one Cursor generation|captured run"):
+                self.adapter.adapt("sessionEnd", self.payload(
+                    "sessionEnd", generation="gen-unknown", session_id="conv-a",
+                    reason="completed", duration_ms=9, is_background_agent=False,
+                    final_status="completed",
+                    transcript_path="/tmp/cursor-missing",
+                ))
+        self.assertNotEqual(self.store.get_execution(bare["handle"]).state, "ended")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", kanban_work_handle=bare["handle"],
+        ))
+
+        old = self.start(
+            generation="g1", transcript_path="/tmp/cursor-scope"
+        ).lifecycle
+        self.prompt("g1")
+        self.pre("Read", {"path": "README.md"}, call="t", generation="g1")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g1", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g1", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-scope",
+        ))
+        live = self.start(
+            generation="g2", transcript_path="/tmp/cursor-scope-live"
+        ).lifecycle
+        self.prompt("g2")
+        self.pre("Read", {"path": "README.md"}, call="t", generation="g2")
+        finished = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g2", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.assertEqual(finished.lifecycle["handle"], live["handle"])
+        self.assertFalse(self.store.tool_operation(live["handle"], "t")["active"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g2", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-scope-live",
+        ))
+
+        claimed = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-claim-tx"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-claim-tx",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-claim-tx",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-claim-tx",
+        ))
+        replacement = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-claim-tx-live"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="live",
+            attachments=[], transcript_path="/tmp/cursor-claim-tx-live",
+        ))
+        with mock.patch.object(self.ingress, "settle_turn", return_value=False):
+            denied = self.adapter.adapt("preToolUse", self.payload(
+                "preToolUse", generation="gen-a", tool_use_id="t",
+                tool_name="MCP:claim_ticket", tool_input={"ticket": "KANBAN-2"},
+                transcript_path="/tmp/cursor-claim-tx-live",
+            ))
+        self.assertEqual(denied.output["permission"], "deny")
+        self.assertEqual(self.store.get_execution(claimed["handle"]).state, "ended")
+        self.assertIsNone(self.store.tool_operation(replacement["handle"], "t"))
+
+    def test_round_ten_receipts_claims_and_resumes_keep_the_owning_run(self):
+        first = self.start(generation="gen-a").lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+        ))
+        replacement = self.start(
+            generation="gen-a", transcript_path="/tmp/conversation"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="again",
+            attachments=[], transcript_path="/tmp/conversation",
+        ))
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+            kanban_work_handle=replacement["handle"],
+        ))
+        self.assertEqual(replay.lifecycle["handle"], first["handle"])
+        self.assertNotEqual(
+            self.store.get_execution(replacement["handle"]).state, "ended"
+        )
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+            kanban_work_handle=replacement["handle"],
+        ))
+
+        ended = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-claim-reuse"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="t1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-claim-reuse",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="t1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-claim-reuse",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-claim-reuse",
+        ))
+        live = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-claim-reuse"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="live",
+            attachments=[], transcript_path="/tmp/cursor-claim-reuse",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-claim-reuse",
+            kanban_work_handle=live["handle"],
+        ))
+        with mock.patch.object(self.ingress, "settle_turn", return_value=False):
+            denied = self.adapter.adapt("preToolUse", self.payload(
+                "preToolUse", generation="gen-a", tool_use_id="t1",
+                tool_name="MCP:claim_ticket", tool_input={"ticket": "KANBAN-2"},
+                transcript_path="/tmp/cursor-claim-reuse",
+            ))
+        self.assertEqual(denied.output["permission"], "deny")
+        self.assertEqual(len(self.store.unsettled_stops(live["handle"])), 1)
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-claim-reuse",
+            kanban_work_handle=live["handle"],
+        ))
+
+        old = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-finish-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-finish-old",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-finish-old",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-finish-old",
+        ))
+        current = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-finish-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="new",
+            attachments=[], transcript_path="/tmp/cursor-finish-new",
+        ))
+        started_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-finish-new",
+        ))
+        finished_tool = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-finish-new",
+        ))
+        self.assertEqual(started_tool.lifecycle["handle"], current["handle"])
+        self.assertEqual(finished_tool.lifecycle["handle"], current["handle"])
+        self.assertFalse(self.store.tool_operation(current["handle"], "t")["active"])
+        self.assertEqual(
+            self.adapter.adapt("stop", self.payload(
+                "stop", generation="gen-a", status="completed", loop_count=0,
+                transcript_path="/tmp/cursor-finish-new",
+            )).lifecycle["status"],
+            "observed",
+        )
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-finish-new",
+        ))
+
+        legacy = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-legacy-end"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-legacy-end",
+        ))
+        legacy_execution = self.store.get_execution(legacy["handle"])
+        db = sqlite3.connect(self.store.path)
+        db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", self.adapter._scoped_terminal_marker(legacy_execution)),
+        )
+        db.commit()
+        db.close()
+        upgraded = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-legacy-end"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="upgraded",
+            attachments=[], transcript_path="/tmp/cursor-legacy-end",
+        ))
+        ended_upgrade = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-legacy-end",
+            kanban_work_handle=upgraded["handle"],
+        ))
+        self.assertEqual(ended_upgrade.lifecycle["handle"], upgraded["handle"])
+        self.assertEqual(
+            self.store.get_execution(upgraded["handle"]).state, "ended"
+        )
+
+        previous = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-old-tool"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-old-tool",
+        ))
+        live_tool_run = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-new-tool"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="tools",
+            attachments=[], transcript_path="/tmp/cursor-new-tool",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new-tool",
+            kanban_work_handle=live_tool_run["handle"],
+        ))
+        delayed = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="late",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-old-tool",
+            kanban_work_handle=live_tool_run["handle"],
+        ))
+        self.assertNotEqual(delayed.lifecycle["handle"], live_tool_run["handle"])
+        self.assertIsNone(self.store.tool_operation(live_tool_run["handle"], "late"))
+        delayed_claim = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="late-claim",
+            tool_name="MCP:claim_ticket", tool_input={"ticket": "KANBAN-3"},
+            transcript_path="/tmp/cursor-old-tool",
+            kanban_work_handle=live_tool_run["handle"],
+        ))
+        self.assertEqual(delayed_claim.output["permission"], "allow")
+        self.assertEqual(len(self.store.unsettled_stops(live_tool_run["handle"])), 1)
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=10, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-new-tool",
+            kanban_work_handle=live_tool_run["handle"],
+        ))
+
+        cli_old = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-cli-old"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-1", prompt="old",
+            attachments=[], transcript_path="/tmp/cursor-cli-old",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=11, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-cli-old",
+        ))
+        cli_new = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-cli-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-2", prompt="new",
+            attachments=[], transcript_path="/tmp/cursor-cli-new",
+        ))
+        delayed_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-cli-old",
+            kanban_work_handle=cli_old["handle"],
+        ))
+        self.assertEqual(delayed_stop.lifecycle["handle"], cli_old["handle"])
+        self.assertEqual(self.store.unsettled_stops(cli_new["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=12, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-cli-new",
+        ))
+
+        bare = self.start(generation="conv-a").lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-bare-1", prompt="bare",
+            attachments=[],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=13, is_background_agent=False,
+            final_status="completed",
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-bare-2", prompt="resume",
+            attachments=[],
+        ))
+        self.assertNotEqual(resumed.lifecycle["handle"], bare["handle"])
+        resumed_end = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=14, is_background_agent=False,
+            final_status="completed",
+        ))
+        self.assertEqual(resumed_end.lifecycle["handle"], resumed.lifecycle["handle"])
+        self.assertEqual(
+            self.store.get_execution(resumed.lifecycle["handle"]).state, "ended"
+        )
+
+        parent = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-child"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-child-1", prompt="parent",
+            attachments=[], transcript_path="/tmp/cursor-child",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=15, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-child",
+        ))
+        resumed_parent = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-child-2", prompt="resume",
+            attachments=[], transcript_path="/tmp/cursor-child",
+        )).lifecycle
+        child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="prompt-child-2", subagent_id="child-1",
+            subagent_type="generalPurpose", task="inspect",
+            parent_conversation_id="conv-a", tool_call_id="task-1",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child",
+        )).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=16, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-child",
+        ))
+        self.assertEqual(
+            self.store.get_execution(resumed_parent["handle"]).state, "ended"
+        )
+        self.assertEqual(self.store.get_execution(child["handle"]).state, "ended")
+        self.assertEqual(self.store.get_execution(parent["handle"]).state, "ended")
+
+        gate = threading.Event()
+        entered = threading.Event()
+
+        def slow_derive(checkout):
+            entered.set()
+            gate.wait(2)
+            return None
+
+        start_store = Store(self.state, now=self.clock)
+        prompt_store = Store(self.state, now=self.clock)
+        start_adapter = CursorAdapter(
+            start_store,
+            EventIngestor(
+                start_store, now=self.clock, synchronous=False,
+                derive_repo=slow_derive,
+            ),
+            now=self.clock,
+            instructions_provider=lambda harness: "Kanban workflow",
+        )
+        prompt_adapter = CursorAdapter(
+            prompt_store,
+            EventIngestor(
+                prompt_store, now=self.clock, synchronous=False,
+                derive_repo=lambda checkout: None,
+            ),
+            now=self.clock,
+            instructions_provider=lambda harness: "Kanban workflow",
+        )
+        results = {}
+        errors = {}
+
+        def run_start():
+            try:
+                results["start"] = start_adapter.adapt(
+                    "sessionStart", self.payload(
+                        "sessionStart", generation="conv-a",
+                        session_id="conv-a", is_background_agent=False,
+                        composer_mode="agent",
+                    ),
+                )
+            except Exception as error:
+                errors["start"] = error
+
+        def run_prompt():
+            entered.wait(2)
+            try:
+                results["prompt"] = prompt_adapter.adapt(
+                    "beforeSubmitPrompt", self.payload(
+                        "beforeSubmitPrompt", generation="prompt-race",
+                        prompt="race", attachments=[],
+                    ),
+                )
+            except Exception as error:
+                errors["prompt"] = error
+
+        starter = threading.Thread(target=run_start)
+        prompter = threading.Thread(target=run_prompt)
+        starter.start()
+        prompter.start()
+        time.sleep(0.2)
+        gate.set()
+        starter.join()
+        prompter.join()
+        start_store.close()
+        prompt_store.close()
+        self.assertEqual(errors, {})
+        self.assertEqual(
+            results["start"].lifecycle["handle"],
+            results["prompt"].lifecycle["handle"],
+        )
+        live_handles = [
+            item.handle for item in self.store.executions_for_native(
+                "cursor", "conv-a", None
+            ) if item.state != "ended"
+        ]
+        self.assertEqual(live_handles, [results["start"].lifecycle["handle"]])
+
+    def test_round_eleven_hints_starts_and_resumes_keep_the_owning_run(self):
+        old = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-stale-claim"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-stale-claim",
+        ))
+        live = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-live-claim"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="live",
+            attachments=[], transcript_path="/tmp/cursor-live-claim",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-live-claim",
+            kanban_work_handle=live["handle"],
+        ))
+        with mock.patch.object(self.ingress, "settle_turn", return_value=False):
+            denied = self.adapter.adapt("preToolUse", self.payload(
+                "preToolUse", generation="gen-a", tool_use_id="claim",
+                tool_name="MCP:claim_ticket", tool_input={"ticket": "KANBAN-2"},
+                transcript_path="/tmp/cursor-live-claim",
+                kanban_work_handle=old["handle"],
+            ))
+        self.assertEqual(denied.output["permission"], "deny")
+        self.assertEqual(len(self.store.unsettled_stops(live["handle"])), 1)
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-live-claim",
+            kanban_work_handle=live["handle"],
+        ))
+
+        ended = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-legacy-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-legacy-old",
+        ))
+        ended_execution = self.store.get_execution(ended["handle"])
+        db = sqlite3.connect(self.store.path)
+        db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", self.adapter._scoped_terminal_marker(ended_execution)),
+        )
+        db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", self.adapter._terminal_receipt_id(
+                "conv-a", "sessionEnd", "gen-a",
+                ended_execution.run_generation, self.payload(
+                    "sessionEnd", generation="gen-a", session_id="conv-a",
+                    reason="completed", duration_ms=3,
+                    is_background_agent=False, final_status="completed",
+                    transcript_path="/tmp/cursor-legacy-old",
+                ),
+            )),
+        )
+        db.commit()
+        db.close()
+        self.assertTrue(self.adapter._legacy_terminal_receipt(
+            "conv-a", "gen-a", ended_execution, self.payload(
+                "sessionEnd", generation="gen-a", session_id="conv-a",
+                reason="completed", duration_ms=3, is_background_agent=False,
+                final_status="completed",
+                transcript_path="/tmp/cursor-legacy-old",
+            ), "sessionEnd",
+        ))
+        replacement = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-legacy-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-b", prompt="next",
+            attachments=[], transcript_path="/tmp/cursor-legacy-new",
+        ))
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-legacy-old",
+            kanban_work_handle=replacement["handle"],
+        ))
+        self.assertEqual(replay.lifecycle["handle"], ended["handle"])
+        self.assertNotEqual(
+            self.store.get_execution(replacement["handle"]).state, "ended"
+        )
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-legacy-new",
+        ))
+
+        previous = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-delay-start"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-delay-start",
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-delay-resume", prompt="resume",
+            attachments=[], transcript_path="/tmp/cursor-delay-resume",
+        ))
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.start(
+                generation="gen-a", transcript_path="/tmp/cursor-delay-start"
+            )
+        delayed_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-delay-start",
+        ))
+        self.assertEqual(delayed_stop.lifecycle["handle"], previous["handle"])
+        self.assertEqual(
+            self.store.unsettled_stops(resumed.lifecycle["handle"]), []
+        )
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-delay-resume", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-delay-resume",
+        ))
+
+        learned_old = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-learn-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-learn-old",
+        ))
+        learned = self.start(generation="gen-a").lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="learned",
+            attachments=[], transcript_path="/tmp/cursor-learn-new",
+        ))
+        learned_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-learn-old",
+        ))
+        self.assertEqual(learned_stop.lifecycle["handle"], learned_old["handle"])
+        self.assertEqual(self.store.unsettled_stops(learned["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-learn-new",
+        ))
+
+        dummy = self.store.start_execution(
+            "codex", "dummy", None, "run-dummy",
+            "11111111-1111-4111-8111-111111111111",
+            str(self.checkout), True,
+        )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        stamp = datetime.now(UTC).isoformat()
+        for index in range(MAX_QUEUE_ROWS):
+            db.execute(
+                "INSERT INTO queue(handle,run_generation,kind,payload,"
+                "operation_id,observed_at,created_at) VALUES(?,?,?,?,?,?,?)",
+                (dummy.handle, "run-dummy", "stop", "{}", f"stop-{index}",
+                 stamp, stamp),
+            )
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(BridgeError, "lifecycle queue is full"):
+            self.start(
+                generation="gen-a", transcript_path="/tmp/cursor-register"
+            )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        db.commit()
+        db.close()
+        recovered = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-register"
+        ).lifecycle
+        self.assertTrue(self.store.has_pending_register(recovered["handle"]))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-register",
+        ))
+
+        first = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-inherit"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-inherit-1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-inherit",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=10, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-inherit",
+            kanban_work_handle=first["handle"],
+        ))
+        revived = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-inherit-2",
+            prompt="resume", attachments=[],
+            transcript_path="/tmp/cursor-inherit",
+            kanban_work_handle=first["handle"],
+        ))
+        self.assertIn("Kanban workflow", revived.output["additional_context"])
+        ended_resume = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=11, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-inherit",
+            kanban_work_handle=first["handle"],
+        ))
+        self.assertEqual(
+            ended_resume.lifecycle["handle"], revived.lifecycle["handle"]
+        )
+        self.assertEqual(
+            self.store.get_execution(revived.lifecycle["handle"]).state, "ended"
+        )
+
+    def test_round_twelve_ambiguous_events_stay_off_the_live_run(self):
+        for duration in (1, 2):
+            self.start(
+                generation="conv-a", transcript_path="/tmp/cursor-cli-old"
+            )
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation=f"prompt-old-{duration}",
+                prompt="old", attachments=[],
+                transcript_path="/tmp/cursor-cli-old",
+            ))
+            self.adapter.adapt("sessionEnd", self.payload(
+                "sessionEnd", generation="conv-a", session_id="conv-a",
+                reason="completed", duration_ms=duration,
+                is_background_agent=False, final_status="completed",
+                transcript_path="/tmp/cursor-cli-old",
+            ))
+        live = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-cli-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-live", prompt="live",
+            attachments=[], transcript_path="/tmp/cursor-cli-new",
+        ))
+        with self.assertRaisesRegex(BridgeError, "one Cursor generation"):
+            self.adapter.adapt("stop", self.payload(
+                "stop", generation="conv-a", status="completed", loop_count=0,
+                transcript_path="/tmp/cursor-cli-old",
+            ))
+        self.assertEqual(self.store.unsettled_stops(live["handle"]), [])
+        self.assertNotEqual(self.store.get_execution(live["handle"]).state, "ended")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-cli-new",
+        ))
+
+        old = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-same"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        current = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-same"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="same",
+            attachments=[], transcript_path="/tmp/cursor-same",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-same",
+            kanban_work_handle=current["handle"],
+        ))
+        denied = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="fresh-claim",
+            tool_name="MCP:claim_ticket", tool_input={"ticket": "KANBAN-4"},
+            transcript_path="/tmp/cursor-same",
+            kanban_work_handle=old["handle"],
+        ))
+        self.assertEqual(denied.output["permission"], "deny")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+
+        first = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-x"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-x",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1, transcript_path="/tmp/cursor-x",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-x",
+        ))
+        middle = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-y"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-b", prompt="middle",
+            attachments=[], transcript_path="/tmp/cursor-y",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-y",
+        ))
+        third = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-y"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="third",
+            attachments=[], transcript_path="/tmp/cursor-y",
+        ))
+        started = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-y",
+        ))
+        self.assertEqual(started.lifecycle["handle"], third["handle"])
+        self.assertTrue(self.store.tool_operation(third["handle"], "t")["active"])
+        self.assertEqual(
+            self.adapter.adapt("stop", self.payload(
+                "stop", generation="gen-a", status="completed", loop_count=0,
+                transcript_path="/tmp/cursor-y",
+            )).lifecycle["status"],
+            "deferred_active_work",
+        )
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="t",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1, transcript_path="/tmp/cursor-y",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-y",
+        ))
+
+        previous = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-prompt-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-prompt-old",
+        ))
+        replacement = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-prompt-new"
+        ).lifecycle
+        prompt = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="new",
+            attachments=[], transcript_path="/tmp/cursor-prompt-new",
+            kanban_work_handle=previous["handle"],
+        ))
+        self.assertEqual(prompt.lifecycle["handle"], replacement["handle"])
+        self.adapter.adapt("preCompact", self.payload(
+            "preCompact", generation="gen-a", trigger="auto",
+            transcript_path="/tmp/cursor-prompt-new",
+        ))
+        child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child-1",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="task-new",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-prompt-new",
+            kanban_work_handle=replacement["handle"],
+        ))
+        self.assertNotEqual(child.lifecycle["handle"], replacement["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=10, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-prompt-new",
+        ))
+
+        cli = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-resume-stop"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-resume-1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-resume-stop",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=11, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-stop",
+            kanban_work_handle=cli["handle"],
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-resume-2", prompt="b",
+            attachments=[], transcript_path="/tmp/cursor-resume-stop",
+            kanban_work_handle=cli["handle"],
+        ))
+        stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-resume-stop",
+            kanban_work_handle=cli["handle"],
+        ))
+        self.assertEqual(stop.lifecycle["handle"], resumed.lifecycle["handle"])
+        self.assertEqual(len(self.store.unsettled_stops(resumed.lifecycle["handle"])), 1)
+
+    def test_round_thirteen_expired_receipts_and_resumes_keep_owners(self):
+        old = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-expire-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-expire-old",
+            kanban_work_handle=old["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-expire-old",
+            kanban_work_handle=old["handle"],
+        ))
+        live = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-expire-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="live",
+            attachments=[], transcript_path="/tmp/cursor-expire-new",
+        ))
+        db = sqlite3.connect(self.store.path)
+        for event_id in (
+            self.adapter._scoped_prompt_event_id(
+                "conv-a", "gen-a", old["run_generation"]
+            ),
+            self.adapter._legacy_prompt_event_id("conv-a", "gen-a"),
+        ):
+            db.execute(
+                "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+                ("cursor", event_id),
+            )
+        db.commit()
+        db.close()
+        replay = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-expire-old",
+            kanban_work_handle=old["handle"],
+        ))
+        self.assertEqual(replay.lifecycle["handle"], old["handle"])
+        self.assertEqual(self.store.unsettled_stops(live["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-expire-new",
+        ))
+
+        cli = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-resume-tool"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-tool-1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-resume-tool",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-resume-tool",
+            kanban_work_handle=cli["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-tool",
+            kanban_work_handle=cli["handle"],
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="prompt-tool-2", prompt="b",
+            attachments=[], transcript_path="/tmp/cursor-resume-tool",
+            kanban_work_handle=cli["handle"],
+        ))
+        tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="conv-a", tool_use_id="resume-tool",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-resume-tool",
+            kanban_work_handle=cli["handle"],
+        ))
+        self.assertEqual(tool.lifecycle["handle"], resumed.lifecycle["handle"])
+        self.assertTrue(
+            self.store.tool_operation(
+                resumed.lifecycle["handle"], "resume-tool"
+            )["active"]
+        )
+        deferred = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-resume-tool",
+            kanban_work_handle=cli["handle"],
+        ))
+        self.assertEqual(deferred.lifecycle["status"], "deferred_active_work")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="conv-a", tool_use_id="resume-tool",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-resume-tool",
+        ))
+        repeated = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=1,
+            transcript_path="/tmp/cursor-resume-tool",
+            kanban_work_handle=cli["handle"],
+        ))
+        self.assertEqual(repeated.lifecycle["handle"], resumed.lifecycle["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-tool",
+        ))
+
+        parent = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-child-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        first_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="a",
+            subagent_type="generalPurpose", task="old",
+            parent_conversation_id="conv-a", tool_call_id="child-old",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-old",
+            kanban_work_handle=parent["handle"],
+        )).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-child-old",
+        ))
+        replacement = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-child-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="new",
+            attachments=[], transcript_path="/tmp/cursor-child-new",
+            kanban_work_handle=replacement["handle"],
+        ))
+        second_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="a",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="child-new",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-new",
+            kanban_work_handle=replacement["handle"],
+        )).lifecycle
+        self.assertNotEqual(second_child["handle"], first_child["handle"])
+        child_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="child-tool",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-child-new", subagent_id="a",
+        ))
+        self.assertEqual(child_tool.lifecycle["handle"], second_child["handle"])
+        child_prompt = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="child",
+            attachments=[], subagent_id="a",
+            transcript_path="/tmp/cursor-child-new",
+        ))
+        self.assertEqual(child_prompt.lifecycle["handle"], second_child["handle"])
+        replay_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="a",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="child-new",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-new",
+            kanban_work_handle=replacement["handle"],
+        ))
+        self.assertEqual(replay_child.lifecycle["handle"], second_child["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-child-new",
+        ))
+
+        ended = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-recover"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-recover",
+        ))
+        dummy = self.store.start_execution(
+            "codex", "dummy-recover", None, "run-dummy",
+            "11111111-1111-4111-8111-111111111111",
+            str(self.checkout), True,
+        )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        stamp = datetime.now(UTC).isoformat()
+        for index in range(MAX_QUEUE_ROWS):
+            db.execute(
+                "INSERT INTO queue(handle,run_generation,kind,payload,"
+                "operation_id,observed_at,created_at) VALUES(?,?,?,?,?,?,?)",
+                (dummy.handle, "run-dummy", "stop", "{}", f"recover-{index}",
+                 stamp, stamp),
+            )
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(BridgeError, "lifecycle queue is full"):
+            self.start(
+                generation="gen-a", transcript_path="/tmp/cursor-recover"
+            )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        db.commit()
+        db.close()
+        recovered = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-recover"
+        ).lifecycle
+        self.assertNotEqual(recovered["handle"], ended["handle"])
+        self.assertTrue(self.store.has_pending_register(recovered["handle"]))
+        prompt = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="recover",
+            attachments=[], transcript_path="/tmp/cursor-recover",
+        ))
+        self.assertEqual(prompt.lifecycle["handle"], recovered["handle"])
+
+    def test_round_fourteen_delayed_events_and_children_keep_owners(self):
+        old = self.start(generation="conv-a").lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="p1", prompt="a", attachments=[],
+        ))
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="p1", tool_use_id="resume-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", kanban_work_handle=old["handle"],
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="p2", prompt="resume",
+            attachments=[], kanban_work_handle=old["handle"],
+        )).lifecycle
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="p2", tool_use_id="resume-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+            kanban_work_handle=resumed["handle"],
+        ))
+        delayed = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="p1", tool_use_id="resume-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1, kanban_work_handle=old["handle"],
+        ))
+        self.assertEqual(delayed.lifecycle["handle"], old["handle"])
+        self.assertTrue(
+            self.store.tool_operation(resumed["handle"], "resume-call")["active"]
+        )
+        deferred = self.adapter.adapt("stop", self.payload(
+            "stop", generation="p2", status="completed", loop_count=0,
+            kanban_work_handle=resumed["handle"],
+        ))
+        self.assertEqual(deferred.lifecycle["status"], "deferred_active_work")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="p2", tool_use_id="resume-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1, kanban_work_handle=resumed["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="p2", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", kanban_work_handle=resumed["handle"],
+        ))
+
+        ended = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-unseen-old"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-unseen-old",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-unseen-old",
+        ))
+        live = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-unseen-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-b", prompt="b",
+            attachments=[], transcript_path="/tmp/cursor-unseen-new",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-b", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-unseen-new",
+            kanban_work_handle=live["handle"],
+        ))
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="unseen", prompt="late",
+                attachments=[], transcript_path="/tmp/cursor-unseen-old",
+                kanban_work_handle=ended["handle"],
+            ))
+        self.assertEqual(self.store.get_execution(live["handle"]).state, "active")
+        self.assertTrue(self.store.unsettled_stops(live["handle"]))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-unseen-new",
+        ))
+
+        expired = self.start(
+            generation="g", transcript_path="/tmp/cursor-stop-old"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-stop-old",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="g", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-stop-old",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-stop-old",
+        ))
+        current = self.start(
+            generation="g", transcript_path="/tmp/cursor-stop-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="b", attachments=[],
+            transcript_path="/tmp/cursor-stop-new",
+        ))
+        db = sqlite3.connect(self.store.path)
+        for event_id in (
+            self.adapter._scoped_prompt_event_id(
+                "conv-a", "g", expired["run_generation"]
+            ),
+            self.adapter._legacy_prompt_event_id("conv-a", "g"),
+        ):
+            db.execute(
+                "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+                ("cursor", event_id),
+            )
+        db.commit()
+        db.close()
+        replay = self.adapter.adapt("stop", self.payload(
+            "stop", generation="g", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-stop-old",
+        ))
+        self.assertEqual(replay.lifecycle["handle"], expired["handle"])
+        self.assertEqual(self.store.unsettled_stops(current["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-stop-new",
+        ))
+
+        parent = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-child-tool-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        first_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child",
+            subagent_type="generalPurpose", task="old",
+            parent_conversation_id="conv-a", tool_call_id="child-old",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-tool-old",
+            kanban_work_handle=parent["handle"],
+        )).lifecycle
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="shared-child",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-child-tool-old", subagent_id="child",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="shared-child",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-child-tool-old", subagent_id="child",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-child-tool-old",
+        ))
+        replacement = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-child-tool-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="new",
+            attachments=[], transcript_path="/tmp/cursor-child-tool-new",
+            kanban_work_handle=replacement["handle"],
+        ))
+        second_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="child-new",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-tool-new",
+            kanban_work_handle=replacement["handle"],
+        )).lifecycle
+        child_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="shared-child",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-child-tool-new", subagent_id="child",
+            kanban_work_handle=replacement["handle"],
+        ))
+        self.assertEqual(child_tool.lifecycle["handle"], second_child["handle"])
+        self.assertTrue(
+            self.store.tool_operation(second_child["handle"], "shared-child")["active"]
+        )
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="shared-child",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-child-tool-new", subagent_id="child",
+            kanban_work_handle=replacement["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-child-tool-new",
+        ))
+
+        owner = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-child-stop"
+        ).lifecycle
+        self.prompt("gen-a")
+        child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child",
+            subagent_type="generalPurpose", task="inspect",
+            parent_conversation_id="conv-a", tool_call_id="child-stop",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-stop",
+            kanban_work_handle=owner["handle"],
+        )).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="child",
+            attachments=[], subagent_id="child",
+            transcript_path="/tmp/cursor-child-stop",
+        ))
+        child_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            subagent_id="child", transcript_path="/tmp/cursor-child-stop",
+        ))
+        self.assertEqual(child_stop.lifecycle["handle"], child["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-child-stop",
+        ))
+
+        live_parent = self.start(
+            generation="g1", transcript_path="/tmp/cursor-child-replay"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g1", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-child-replay",
+        ))
+        first = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="g1", subagent_id="a",
+            subagent_type="generalPurpose", task="old",
+            parent_conversation_id="conv-a", tool_call_id="replay-old",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-replay",
+            kanban_work_handle=live_parent["handle"],
+        )).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g1", prompt="child",
+            attachments=[], subagent_id="a",
+            transcript_path="/tmp/cursor-child-replay",
+        ))
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g2", prompt="next", attachments=[],
+            transcript_path="/tmp/cursor-child-replay",
+        ))
+        second = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="g2", subagent_id="a",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="replay-new",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-replay",
+            kanban_work_handle=live_parent["handle"],
+        )).lifecycle
+        self.assertEqual(self.store.get_execution(first["handle"]).state, "ended")
+        with self.assertRaisesRegex(BridgeError, "has ended"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="g1", prompt="replay",
+                attachments=[], subagent_id="a",
+                transcript_path="/tmp/cursor-child-replay",
+            ))
+        self.assertEqual(self.store.get_execution(second["handle"]).state, "active")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g2", session_id="conv-a",
+            reason="completed", duration_ms=10, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-child-replay",
+        ))
+
+        prior = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-prompt-recover"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=11, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-prompt-recover",
+        ))
+        dummy = self.store.start_execution(
+            "codex", "dummy-prompt-recover", None, "run-dummy",
+            "11111111-1111-4111-8111-111111111111",
+            str(self.checkout), True,
+        )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        stamp = datetime.now(UTC).isoformat()
+        for index in range(MAX_QUEUE_ROWS):
+            db.execute(
+                "INSERT INTO queue(handle,run_generation,kind,payload,"
+                "operation_id,observed_at,created_at) VALUES(?,?,?,?,?,?,?)",
+                (dummy.handle, "run-dummy", "stop", "{}",
+                 f"prompt-recover-{index}", stamp, stamp),
+            )
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(BridgeError, "lifecycle queue is full"):
+            self.start(
+                generation="gen-a", transcript_path="/tmp/cursor-prompt-recover"
+            )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        db.commit()
+        db.close()
+        recovered = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="recover",
+            attachments=[], transcript_path="/tmp/cursor-prompt-recover",
+        )).lifecycle
+        self.assertNotEqual(recovered["handle"], prior["handle"])
+        retried = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-prompt-recover"
+        ).lifecycle
+        self.assertEqual(retried["handle"], recovered["handle"])
+        tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="recover-tool",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-prompt-recover",
+        ))
+        self.assertEqual(tool.lifecycle["handle"], recovered["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=12, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-prompt-recover",
+        ))
+
+        other = self.root / "other"
+        other.mkdir()
+        ingress = EventIngestor(
+            self.store, self.queue, now=self.clock, synchronous=False,
+            derive_repo=lambda checkout: (
+                "repo-a" if checkout == str(self.checkout) else "repo-b"
+            ),
+        )
+        first = ingress.ingest_event("cursor", "start", {
+            "native_event_id": "reuse-start-1",
+            "native_session_id": "conv-reuse",
+            "subagent_id": None,
+            "checkout": str(self.checkout),
+            "lifecycle_capable": True,
+        })
+        self.store.record_registered(first["handle"], "ws-reuse", "repo-a")
+        row = self.store.claim_queue_row(self.clock(), handle=first["handle"])
+        if row is not None:
+            self.store.finish_queue_row(row, success=True)
+        second = ingress.ingest_event("cursor", "start", {
+            "native_event_id": "reuse-start-2",
+            "native_session_id": "conv-reuse",
+            "subagent_id": None,
+            "checkout": str(other),
+            "lifecycle_capable": False,
+        })
+        self.assertEqual(second["handle"], first["handle"])
+        self.assertFalse(self.store.has_pending_register(first["handle"]))
+        self.assertEqual(
+            self.store.get_execution(first["handle"]).repo, "repo-a"
+        )
+
+    def test_round_fifteen_restarts_and_resumes_keep_fresh_work(self):
+        ended = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-learn"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="p1", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-learn",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-learn",
+        ))
+        restarted = self.start(generation="conv-a").lifecycle
+        prompt = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="p2", prompt="fresh",
+            attachments=[], transcript_path="/tmp/cursor-learn",
+            kanban_work_handle=restarted["handle"],
+        ))
+        self.assertEqual(prompt.lifecycle["handle"], restarted["handle"])
+        tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="p2", tool_use_id="learn-tool",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-learn",
+            kanban_work_handle=restarted["handle"],
+        ))
+        self.assertEqual(tool.lifecycle["handle"], restarted["handle"])
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="p2", tool_use_id="learn-tool",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-learn",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="p2", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-learn",
+        ))
+
+        expired = self.start(
+            generation="g", transcript_path="/tmp/cursor-ambient-old"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-ambient-old",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="g", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-ambient-old",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-ambient-old",
+        ))
+        live = self.start(
+            generation="g", transcript_path="/tmp/cursor-ambient-new"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="b", attachments=[],
+            transcript_path="/tmp/cursor-ambient-new",
+            kanban_work_handle=live["handle"],
+        ))
+        db = sqlite3.connect(self.store.path)
+        for event_id in (
+            self.adapter._scoped_prompt_event_id(
+                "conv-a", "g", expired["run_generation"]
+            ),
+            self.adapter._legacy_prompt_event_id("conv-a", "g"),
+        ):
+            db.execute(
+                "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+                ("cursor", event_id),
+            )
+        db.commit()
+        db.close()
+        replay = self.adapter.adapt("stop", self.payload(
+            "stop", generation="g", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-ambient-old",
+            kanban_work_handle=live["handle"],
+        ))
+        self.assertEqual(replay.lifecycle["handle"], expired["handle"])
+        self.assertEqual(self.store.unsettled_stops(live["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-ambient-new",
+        ))
+
+        previous = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-resume-tool-id"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="resume-p1", prompt="a",
+            attachments=[],
+            transcript_path="/tmp/cursor-resume-tool-id",
+        ))
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="conv-a", tool_use_id="shared-resume",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-resume-tool-id",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="conv-a", tool_use_id="shared-resume",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-resume-tool-id",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-tool-id",
+            kanban_work_handle=previous["handle"],
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="resume-p2", prompt="resume",
+            attachments=[], transcript_path="/tmp/cursor-resume-tool-id",
+            kanban_work_handle=previous["handle"],
+        )).lifecycle
+        reused = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="conv-a", tool_use_id="shared-resume",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-resume-tool-id",
+            kanban_work_handle=previous["handle"],
+        ))
+        self.assertEqual(reused.lifecycle["handle"], resumed["handle"])
+        self.assertTrue(
+            self.store.tool_operation(resumed["handle"], "shared-resume")["active"]
+        )
+        deferred = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-resume-tool-id",
+            kanban_work_handle=previous["handle"],
+        ))
+        self.assertEqual(deferred.lifecycle["status"], "deferred_active_work")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="conv-a", tool_use_id="shared-resume",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-resume-tool-id",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-tool-id",
+        ))
+
+        prior = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-resume-recover"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="recover-p1", prompt="a",
+            attachments=[],
+            transcript_path="/tmp/cursor-resume-recover",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-recover",
+        ))
+        dummy = self.store.start_execution(
+            "codex", "dummy-resume-recover", None, "run-dummy",
+            "11111111-1111-4111-8111-111111111111",
+            str(self.checkout), True,
+        )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        stamp = datetime.now(UTC).isoformat()
+        for index in range(MAX_QUEUE_ROWS):
+            db.execute(
+                "INSERT INTO queue(handle,run_generation,kind,payload,"
+                "operation_id,observed_at,created_at) VALUES(?,?,?,?,?,?,?)",
+                (dummy.handle, "run-dummy", "stop", "{}",
+                 f"resume-recover-{index}", stamp, stamp),
+            )
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(BridgeError, "lifecycle queue is full"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="recover-p2", prompt="resume",
+                attachments=[], transcript_path="/tmp/cursor-resume-recover",
+                kanban_work_handle=prior["handle"],
+            ))
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        db.commit()
+        db.close()
+        recovered = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="recover-p2", prompt="resume",
+            attachments=[], transcript_path="/tmp/cursor-resume-recover",
+            kanban_work_handle=prior["handle"],
+        ))
+        self.assertNotEqual(recovered.lifecycle["handle"], prior["handle"])
+        self.assertEqual(
+            recovered.output["env"]["KANBAN_WORK_HANDLE"],
+            recovered.lifecycle["handle"],
+        )
+        self.assertIn("Kanban workflow", recovered.output["additional_context"])
+        cli_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="conv-a", tool_use_id="cli-recover",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-resume-recover",
+        ))
+        self.assertEqual(cli_tool.lifecycle["handle"], recovered.lifecycle["handle"])
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="conv-a", tool_use_id="cli-recover",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-resume-recover",
+        ))
+        ended = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-recover",
+        ))
+        self.assertEqual(ended.lifecycle["handle"], recovered.lifecycle["handle"])
+
+        owner = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-cli-stops"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="cli-p1", prompt="a",
+            attachments=[],
+            transcript_path="/tmp/cursor-cli-stops",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-cli-stops",
+        ))
+        live_resume = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="cli-p2", prompt="resume",
+            attachments=[], transcript_path="/tmp/cursor-cli-stops",
+            kanban_work_handle=owner["handle"],
+        )).lifecycle
+        first_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-cli-stops",
+            kanban_work_handle=live_resume["handle"],
+        ))
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="cli-p3", prompt="next",
+            attachments=[], transcript_path="/tmp/cursor-cli-stops",
+            kanban_work_handle=live_resume["handle"],
+        ))
+        second_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-cli-stops",
+            kanban_work_handle=live_resume["handle"],
+        ))
+        self.assertNotEqual(
+            second_stop.lifecycle["operation_id"],
+            first_stop.lifecycle["operation_id"],
+        )
+        self.assertTrue(self.store.unsettled_stops(live_resume["handle"]))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=10, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-cli-stops",
+        ))
+
+        parent = self.start(
+            generation="g1", transcript_path="/tmp/cursor-child-compact"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g1", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-child-compact",
+        ))
+        first_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="g1", subagent_id="a",
+            subagent_type="generalPurpose", task="old",
+            parent_conversation_id="conv-a", tool_call_id="compact-old",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-compact",
+            kanban_work_handle=parent["handle"],
+        )).lifecycle
+        self.adapter.adapt("preCompact", self.payload(
+            "preCompact", generation="g1", trigger="auto", subagent_id="a",
+            transcript_path="/tmp/cursor-child-compact",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g1", session_id="conv-a",
+            reason="completed", duration_ms=11, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-child-compact",
+        ))
+        replacement = self.start(
+            generation="g2", transcript_path="/tmp/cursor-child-compact"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g2", prompt="b", attachments=[],
+            transcript_path="/tmp/cursor-child-compact",
+        ))
+        second_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="g2", subagent_id="a",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="compact-new",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-compact",
+            kanban_work_handle=replacement["handle"],
+        )).lifecycle
+        compact = self.adapter.adapt("preCompact", self.payload(
+            "preCompact", generation="g1", trigger="auto", subagent_id="a",
+            transcript_path="/tmp/cursor-child-compact",
+        ))
+        self.assertNotEqual(
+            (compact.lifecycle or {}).get("handle"), second_child["handle"]
+        )
+        self.assertEqual(
+            self.store.get_execution(first_child["handle"]).state, "ended"
+        )
+
+    def test_round_sixteen_delayed_events_keep_replacement_work(self):
+        first = self.start(
+            generation="g", transcript_path="/tmp/cursor-three-runs"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-three-runs",
+        ))
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="g", tool_use_id="shared-three",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-three-runs",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g", tool_use_id="shared-three",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-three-runs",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-three-runs",
+        ))
+        second = self.start(
+            generation="other", transcript_path="/tmp/cursor-three-runs"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="other", prompt="b",
+            attachments=[], transcript_path="/tmp/cursor-three-runs",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="other", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-three-runs",
+        ))
+        third = self.start(
+            generation="g", transcript_path="/tmp/cursor-three-runs"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="c", attachments=[],
+            transcript_path="/tmp/cursor-three-runs",
+            kanban_work_handle=third["handle"],
+        ))
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="g", tool_use_id="shared-three",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-three-runs",
+            kanban_work_handle=third["handle"],
+        ))
+        delayed = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g", tool_use_id="shared-three",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-three-runs",
+            kanban_work_handle=second["handle"],
+        ))
+        self.assertEqual(delayed.lifecycle["handle"], first["handle"])
+        self.assertTrue(
+            self.store.tool_operation(third["handle"], "shared-three")["active"]
+        )
+        deferred = self.adapter.adapt("stop", self.payload(
+            "stop", generation="g", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-three-runs",
+            kanban_work_handle=third["handle"],
+        ))
+        self.assertEqual(deferred.lifecycle["status"], "deferred_active_work")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g", tool_use_id="shared-three",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-three-runs",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-three-runs",
+        ))
+
+        aged = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-aged-stop"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="aged-p1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-aged-stop",
+        ))
+        self.clock.advance(days=7, seconds=1)
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-aged-stop",
+            kanban_work_handle=aged["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-aged-stop",
+            kanban_work_handle=aged["handle"],
+        ))
+        self.store.cleanup(self.clock())
+        bare = self.start(generation="conv-a").lifecycle
+        replay = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-aged-stop",
+            kanban_work_handle=aged["handle"],
+        ))
+        self.assertEqual(replay.lifecycle["handle"], aged["handle"])
+        self.assertEqual(self.store.unsettled_stops(bare["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed",
+        ))
+
+        cli = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-replay-prompt"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="cli-p1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-replay-prompt",
+        ))
+        first_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-replay-prompt",
+        ))
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="cli-p2", prompt="b",
+            attachments=[], transcript_path="/tmp/cursor-replay-prompt",
+        ))
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="cli-p1", prompt="replay",
+            attachments=[], transcript_path="/tmp/cursor-replay-prompt",
+        ))
+        second_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-replay-prompt",
+        ))
+        self.assertNotEqual(
+            second_stop.lifecycle["operation_id"],
+            first_stop.lifecycle["operation_id"],
+        )
+        self.assertTrue(self.store.unsettled_stops(cli["handle"]))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-replay-prompt",
+        ))
+
+        ended = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-start-recover"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="recover-p1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-start-recover",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-start-recover",
+        ))
+        dummy = self.store.start_execution(
+            "codex", "dummy-start-recover", None, "run-dummy",
+            "11111111-1111-4111-8111-111111111111",
+            str(self.checkout), True,
+        )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        stamp = datetime.now(UTC).isoformat()
+        for index in range(MAX_QUEUE_ROWS):
+            db.execute(
+                "INSERT INTO queue(handle,run_generation,kind,payload,"
+                "operation_id,observed_at,created_at) VALUES(?,?,?,?,?,?,?)",
+                (dummy.handle, "run-dummy", "stop", "{}",
+                 f"start-recover-{index}", stamp, stamp),
+            )
+        db.commit()
+        db.close()
+        with self.assertRaisesRegex(BridgeError, "lifecycle queue is full"):
+            self.start(
+                generation="conv-a",
+                transcript_path="/tmp/cursor-start-recover",
+            )
+        db = sqlite3.connect(self.store.path)
+        db.execute("DELETE FROM queue")
+        db.commit()
+        db.close()
+        recovered = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="recover-p2", prompt="fresh",
+            attachments=[], transcript_path="/tmp/cursor-start-recover",
+        )).lifecycle
+        self.assertNotEqual(recovered["handle"], ended["handle"])
+        cli_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="conv-a", tool_use_id="recover-cli",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-start-recover",
+        ))
+        self.assertEqual(cli_tool.lifecycle["handle"], recovered["handle"])
+        retried = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-start-recover"
+        ).lifecycle
+        self.assertEqual(retried["handle"], recovered["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-start-recover",
+        ))
+
+        prior = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-resume-learn"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="learn-p1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-resume-learn",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-learn",
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="learn-p2", prompt="resume",
+            attachments=[], kanban_work_handle=prior["handle"],
+        )).lifecycle
+        learned = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="conv-a", tool_use_id="learn-resume",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-resume-learn",
+            kanban_work_handle=prior["handle"],
+        ))
+        self.assertEqual(learned.lifecycle["handle"], resumed["handle"])
+        follow = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="learn-p3", prompt="next",
+            attachments=[], transcript_path="/tmp/cursor-resume-learn",
+            kanban_work_handle=prior["handle"],
+        ))
+        self.assertEqual(follow.lifecycle["handle"], resumed["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=10, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-resume-learn",
+        ))
+
+        parent = self.start(
+            generation="g", transcript_path="/tmp/cursor-child-a"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-child-a",
+        ))
+        self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="g", subagent_id="child",
+            subagent_type="generalPurpose", task="old",
+            parent_conversation_id="conv-a", tool_call_id="child-a",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-a",
+            kanban_work_handle=parent["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=11, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-child-a",
+        ))
+        replacement = self.start(
+            generation="g", transcript_path="/tmp/cursor-child-b"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="b", attachments=[],
+            transcript_path="/tmp/cursor-child-b",
+        ))
+        live_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="g", subagent_id="child",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="child-b",
+            subagent_model="fixture", is_parallel_worker=False,
+            transcript_path="/tmp/cursor-child-b",
+            kanban_work_handle=replacement["handle"],
+        )).lifecycle
+        compact = self.adapter.adapt("preCompact", self.payload(
+            "preCompact", generation="g", trigger="auto", subagent_id="child",
+            transcript_path="/tmp/cursor-child-a",
+            kanban_work_handle=parent["handle"],
+        ))
+        self.assertNotEqual(
+            (compact.lifecycle or {}).get("handle"), live_child["handle"]
+        )
+
+    def test_round_seventeen_retention_and_replays_keep_live_work(self):
+        aged = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-shared-stop"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="shared-p1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-shared-stop",
+        ))
+        self.clock.advance(days=7, seconds=-30)
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-shared-stop",
+            kanban_work_handle=aged["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-shared-stop",
+            kanban_work_handle=aged["handle"],
+        ))
+        live = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-shared-stop"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="shared-p2", prompt="b",
+            attachments=[], transcript_path="/tmp/cursor-shared-stop",
+            kanban_work_handle=live["handle"],
+        ))
+        self.clock.advance(seconds=60)
+        self.store.cleanup(self.clock())
+        replay = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-shared-stop",
+            kanban_work_handle=aged["handle"],
+        ))
+        self.assertEqual(replay.lifecycle["handle"], aged["handle"])
+        self.assertEqual(self.store.unsettled_stops(live["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-shared-stop",
+        ))
+
+        first = self.start(
+            generation="g", transcript_path="/tmp/cursor-expired-tool"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-expired-tool",
+        ))
+        self.clock.advance(days=7, seconds=-30)
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="g", tool_use_id="expired-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-expired-tool",
+            kanban_work_handle=first["handle"],
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g", tool_use_id="expired-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-expired-tool",
+            kanban_work_handle=first["handle"],
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-expired-tool",
+        ))
+        second = self.start(
+            generation="g", transcript_path="/tmp/cursor-expired-tool"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g", prompt="b", attachments=[],
+            transcript_path="/tmp/cursor-expired-tool",
+            kanban_work_handle=second["handle"],
+        ))
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="g", tool_use_id="expired-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-expired-tool",
+            kanban_work_handle=second["handle"],
+        ))
+        self.clock.advance(seconds=60)
+        self.store.cleanup(self.clock())
+        delayed = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g", tool_use_id="expired-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-expired-tool",
+            kanban_work_handle=first["handle"],
+        ))
+        self.assertEqual(delayed.lifecycle["handle"], first["handle"])
+        self.assertTrue(
+            self.store.tool_operation(second["handle"], "expired-call")["active"]
+        )
+        deferred = self.adapter.adapt("stop", self.payload(
+            "stop", generation="g", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-expired-tool",
+            kanban_work_handle=second["handle"],
+        ))
+        self.assertEqual(deferred.lifecycle["status"], "deferred_active_work")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g", tool_use_id="expired-call",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-expired-tool",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-expired-tool",
+        ))
+
+        started = self.start(
+            generation="g1", transcript_path="/tmp/cursor-start-settle"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g1", prompt="a", attachments=[],
+            transcript_path="/tmp/cursor-start-settle",
+        ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="g1", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-start-settle",
+        ))
+        self.start(generation="g2", transcript_path="/tmp/cursor-start-settle")
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="g2", prompt="b", attachments=[],
+            transcript_path="/tmp/cursor-start-settle",
+        ))
+        self.assertEqual(self.store.unsettled_stops(started["handle"]), [])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="g2", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-start-settle",
+        ))
+
+        self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-start-retry"
+        )
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="retry-p1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-start-retry",
+        ))
+        self.start(generation="conv-a", transcript_path="/tmp/cursor-start-retry")
+        first_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-start-retry",
+        ))
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="retry-p2", prompt="b",
+            attachments=[], transcript_path="/tmp/cursor-start-retry",
+        ))
+        self.start(generation="conv-a", transcript_path="/tmp/cursor-start-retry")
+        second_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-start-retry",
+        ))
+        self.assertNotEqual(
+            second_stop.lifecycle["operation_id"],
+            first_stop.lifecycle["operation_id"],
+        )
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-start-retry",
+        ))
+
+        prior = self.start(
+            generation="conv-a", transcript_path="/tmp/cursor-aged-resume"
+        ).lifecycle
+        self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="aged-r1", prompt="a",
+            attachments=[], transcript_path="/tmp/cursor-aged-resume",
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-aged-resume",
+        ))
+        resumed = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="aged-r2", prompt="resume",
+            attachments=[], transcript_path="/tmp/cursor-aged-resume",
+            kanban_work_handle=prior["handle"],
+        )).lifecycle
+        self.clock.advance(days=7, seconds=1)
+        self.store.cleanup(self.clock())
+        later = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="aged-r3", prompt="later",
+            attachments=[], transcript_path="/tmp/cursor-aged-resume",
+            kanban_work_handle=resumed["handle"],
+        ))
+        self.assertEqual(later.lifecycle["handle"], resumed["handle"])
+        aged_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="conv-a", tool_use_id="aged-resume",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-aged-resume",
+            kanban_work_handle=resumed["handle"],
+        ))
+        self.assertEqual(aged_tool.lifecycle["handle"], resumed["handle"])
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="conv-a", tool_use_id="aged-resume",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+            transcript_path="/tmp/cursor-aged-resume",
+        ))
+        aged_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="conv-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-aged-resume",
+            kanban_work_handle=resumed["handle"],
+        ))
+        self.assertEqual(aged_stop.lifecycle["handle"], resumed["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="conv-a", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed",
+            transcript_path="/tmp/cursor-aged-resume",
+        ))
+
+    def _end_cursor_run(self, generation, path, duration=1):
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation=generation, session_id="conv-a",
+            reason="completed", duration_ms=duration, is_background_agent=False,
+            final_status="completed", transcript_path=path,
+        ))
+
+    def _start_cursor_child(self, generation, path):
+        live = self.start(generation=generation, transcript_path=path).lifecycle
+        self.prompt(generation)
+        return self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation=generation, subagent_id="child",
+            subagent_type="generalPurpose", task="y",
+            parent_conversation_id="conv-a", tool_call_id="c2",
+            subagent_model="m", is_parallel_worker=False,
+            transcript_path=path, kanban_work_handle=live["handle"],
+        )).lifecycle["handle"]
+
+    def test_inherited_handle_cannot_hide_a_restarted_child_call(self):
+        self._start_cursor_child("g1", "/old")
+        old = self.store.current_execution("cursor", "conv-a", None)
+        call = dict(tool_use_id="t", tool_name="Read", tool_input={},
+                    subagent_id="child", kanban_work_handle=old.handle)
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="g1", **call,
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g1", **call, tool_output="{}", duration=1,
+        ))
+        self._end_cursor_run("g1", "/old")
+        child = self._start_cursor_child("g2", "/new")
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="g2", transcript_path="/new", **call,
+        ))
+        self.assertTrue(self.store.tool_operation(child, "t")["active"])
+        # The completion can omit the path and reuse the ended child's tool ID.
+        finished = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="g2", **call, tool_output="{}", duration=1,
+        ))
+        self.assertEqual(finished.lifecycle["handle"], child)
+        self.assertFalse(self.store.tool_operation(child, "t")["active"])
+
+    def test_transcript_shared_by_ended_parents_cannot_close_a_live_child_call(self):
+        for duration in (1, 2):
+            self.start(generation="g", transcript_path="/old")
+            self._end_cursor_run("g", "/old", duration)
+        child = self._start_cursor_child("g", "/new")
+        call = dict(generation="g", tool_use_id="t", tool_name="Read",
+                    tool_input={}, subagent_id="child")
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", **call, transcript_path="/new",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", **call, transcript_path="/old", tool_output="{}", duration=1,
+        ))
+        self.assertTrue(self.store.tool_operation(child, "t")["active"])
+
+    def test_expired_tool_start_replay_cannot_block_stop_or_bypass_claim_gate(self):
+        old = self.start(generation="g", transcript_path="/shared").lifecycle
+        self.prompt("g")
+        calls = [
+            dict(generation="g", transcript_path="/shared", tool_use_id=tool,
+                 tool_name=tool, tool_input={})
+            for tool in ("Read", "MCP:claim_ticket")
+        ]
+        for call in calls:
+            self.adapter.adapt("preToolUse", self.payload("preToolUse", **call))
+            self.adapter.adapt("postToolUse", self.payload(
+                "postToolUse", **call, tool_output="{}", duration=1,
+            ))
+        self.clock.advance(days=6, hours=23)
+        self._end_cursor_run("g", "/shared")
+        self.clock.advance(hours=2)
+        self.store.cleanup(self.clock())
+        live = self.start(generation="g", transcript_path="/shared").lifecycle
+        self.prompt("g")
+        replay = self.adapter.adapt("preToolUse", self.payload("preToolUse", **calls[0]))
+        self.assertEqual(replay.lifecycle["handle"], old["handle"])
+        self.assertIsNone(self.store.tool_operation(live["handle"], "Read"))
+        stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="g", status="completed", loop_count=0,
+            transcript_path="/shared",
+        ))
+        self.assertEqual(stop.lifecycle["handle"], live["handle"])
+        self.assertIn("operation_id", stop.lifecycle)
+        claim = self.adapter.adapt("preToolUse", self.payload("preToolUse", **calls[1]))
+        self.assertEqual(claim.output["permission"], "deny")
+        self.assertTrue(self.store.unsettled_stops(live["handle"]))
+
+    def test_retry_after_resume_mint_restores_the_environment_and_instructions(self):
+        old = self.start(generation="g", transcript_path="/shared").lifecycle
+        self._end_cursor_run("g", "/shared")
+        prompt = self.payload(
+            "beforeSubmitPrompt", generation="p2", prompt="resume",
+            attachments=[], transcript_path="/shared", kanban_work_handle=old["handle"],
+        )
+        resumed = self.adapter._resume_from_prompt("conv-a", "p2", prompt)
+        retry = self.adapter.adapt("beforeSubmitPrompt", prompt)
+        self.assertEqual(retry.output["env"]["KANBAN_WORK_HANDLE"], resumed.handle)
+        self.assertIn("Kanban workflow", retry.output["additional_context"])
+        self.assertEqual(self.adapter.adapt("beforeSubmitPrompt", prompt).output, retry.output)
+        self.assertNotIn("env", self.prompt("p3").output)
+
+    def test_long_conversations_do_not_trigger_quadratic_tool_hook_queries(self):
+        for index in range(40):
+            self.start(generation=f"g{index}", transcript_path="/shared")
+            self._end_cursor_run(f"g{index}", "/shared", index + 1)
+        self.start(generation="no-path")
+        self._end_cursor_run("no-path", None, 41)
+
+        def bounded_hook(event, **fields):
+            # Real hooks open a fresh adapter without a cached start chain.
+            fresh = CursorAdapter(self.store, self.ingress, now=self.clock)
+            statements = []
+            self.store._connection.set_trace_callback(statements.append)
+            try:
+                result = fresh.adapt(event, self.payload(
+                    event, transcript_path="/shared", **fields,
+                ))
+            finally:
+                self.store._connection.set_trace_callback(None)
+            self.assertLess(len(statements), 500, event)
+            return result.lifecycle["handle"]
+
+        live = bounded_hook("sessionStart", generation="g40", session_id="conv-a",
+                            is_background_agent=False, composer_mode="agent")
+        self.assertEqual(bounded_hook("beforeSubmitPrompt", generation="new-prompt",
+                                      prompt="now", attachments=[]), live)
+        self.assertEqual(bounded_hook("preToolUse", generation="g40", tool_use_id="t",
+                                      tool_name="Read", tool_input={},
+                                      kanban_work_handle=live), live)
+
+    def test_child_prompt_keeps_the_child_handle(self):
+        parent = self.start().lifecycle
+        self.prompt("gen-a")
+        child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child-1",
+            subagent_type="generalPurpose", task="inspect",
+            parent_conversation_id="conv-a", tool_call_id="task-1",
+            subagent_model="fixture", is_parallel_worker=False,
+        )).lifecycle
+        prompt = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="child",
+            attachments=[], subagent_id="child-1",
+        ))
+        self.assertEqual(prompt.lifecycle["handle"], child["handle"])
+        self.assertEqual(
+            prompt.output["additional_context"],
+            f"Kanban work handle: {child['handle']}",
+        )
+        self.assertNotEqual(child["handle"], parent["handle"])
+
+    def test_prompt_after_session_end_does_not_emit_the_ended_handle(self):
+        started = self.start().lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+        ))
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.prompt("gen-a")
+        self.assertEqual(self.store.get_execution(started["handle"]).state, "ended")
+
+    def test_live_handle_recovers_when_restart_left_tools_on_the_ended_receipt(self):
+        # Failure: a restart that minted the new handle and then failed to
+        # record its prompt receipt left later tools on the ended handle.
+        old = self.start(transcript_path="/tmp/cursor-old").lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+        ))
+        minted = self.ingress.ingest_event("cursor", "start", {
+            "native_event_id": "broken-restart",
+            "native_session_id": "conv-a",
+            "subagent_id": None,
+            "checkout": str(self.checkout),
+            "lifecycle_capable": True,
+        })
+        prompt = self.prompt("gen-a")
+        self.assertEqual(prompt.lifecycle["handle"], minted["handle"])
+        tool = self.pre(
+            "Read", {"path": "README.md"}, call="recover", generation="gen-a"
+        )
+        self.assertEqual(tool.lifecycle["handle"], minted["handle"])
+        self.assertNotEqual(minted["handle"], old["handle"])
+
+    def test_pre_upgrade_live_session_still_correlates_unscoped_receipts(self):
+        started = self.start(generation="gen-live").lifecycle
+        execution = self.store.get_execution(started["handle"])
+        self.adapter._record(
+            "cursor", "activity", execution,
+            self.adapter._legacy_prompt_event_id("conv-a", "gen-legacy"),
+        )
+        tool = self.pre(
+            "Read", {"path": "README.md"}, call="legacy", generation="gen-legacy"
+        )
+        self.assertEqual(tool.lifecycle["handle"], started["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-live", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+        ))
+
+        old = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        new = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-new"
+        ).lifecycle
+        self.prompt("gen-b")
+        db = sqlite3.connect(self.store.path)
+        for generation, execution in (
+            ("gen-a", old), ("gen-b", new),
+        ):
+            db.execute(
+                "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+                ("cursor", self.adapter._scoped_prompt_event_id(
+                    "conv-a", generation, execution["run_generation"]
+                )),
+            )
+            db.execute(
+                "INSERT OR REPLACE INTO native_events("
+                "harness,native_event_id,event_name,handle,run_generation,"
+                "state,result,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    "cursor",
+                    self.adapter._legacy_prompt_event_id("conv-a", generation),
+                    "activity", execution["handle"], execution["run_generation"],
+                    "done",
+                    json.dumps({
+                        "status": "observed", "handle": execution["handle"],
+                        "run_generation": execution["run_generation"],
+                    }),
+                    "2026-09-12T12:00:00+00:00", "2026-09-12T12:00:00+00:00",
+                ),
+            )
+        db.commit()
+        db.close()
+        delayed = self.pre(
+            "Read", {"path": "README.md"}, call="upgrade-late", generation="gen-a"
+        )
+        self.assertEqual(delayed.lifecycle["handle"], old["handle"])
+        self.assertEqual(delayed.lifecycle["status"], "dropped_ended_generation")
+        self.assertNotEqual(self.store.get_execution(new["handle"]).state, "ended")
+
     def test_late_old_session_end_cannot_retarget_new_generation(self):
         old = self.start().lifecycle
         self.prompt("gen-a")
@@ -1023,6 +4539,53 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertEqual(self.store.get_execution(old_child["handle"]).state, "ended")
         self.assertNotEqual(self.store.get_execution(new_child["handle"]).state, "ended")
         self.assertNotEqual(self.store.get_execution(new["handle"]).state, "ended")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-new", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/new-generation",
+        ))
+
+        reused_old = self.start(
+            generation="gen-a", transcript_path="/tmp/reuse-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        reused_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child-x",
+            subagent_type="generalPurpose", task="old",
+            parent_conversation_id="conv-a", tool_call_id="task-reuse-old",
+            subagent_model="fixture", is_parallel_worker=False,
+        )).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/reuse-old",
+        ))
+        reused_new = self.start(
+            generation="gen-a", transcript_path="/tmp/reuse-new"
+        ).lifecycle
+        self.prompt("gen-a")
+        with self.assertRaisesRegex(BridgeError, "active parent generation"):
+            self.adapter.adapt("subagentStart", self.payload(
+                "subagentStart", generation="gen-a", subagent_id="child-x",
+                subagent_type="generalPurpose", task="old",
+                parent_conversation_id="conv-a", tool_call_id="task-reuse-old",
+                subagent_model="fixture", is_parallel_worker=False,
+            ))
+        live_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child-y",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="task-reuse-new",
+            subagent_model="fixture", is_parallel_worker=False,
+        )).lifecycle
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/reuse-old",
+        ))
+        self.assertEqual(replay.lifecycle["handle"], reused_old["handle"])
+        self.assertEqual(self.store.get_execution(reused_child["handle"]).state, "ended")
+        self.assertNotEqual(self.store.get_execution(live_child["handle"]).state, "ended")
+        self.assertNotEqual(self.store.get_execution(reused_new["handle"]).state, "ended")
 
     def test_kanban_post_command_is_not_rewritten(self):
         self.start()

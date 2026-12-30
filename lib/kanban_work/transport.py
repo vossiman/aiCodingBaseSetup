@@ -48,6 +48,7 @@ GITHUB_REMOTE = re.compile(
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        fp.close()
         raise BridgeError(502, "refusing to follow a redirect")
 
 

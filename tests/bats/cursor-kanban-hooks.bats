@@ -37,6 +37,7 @@ start_cursor_session() {
   [ "$status" -eq 0 ]
   CURSOR_HANDLE=$(jq -r '.env.KANBAN_WORK_HANDLE' <<<"$output")
   [ -n "$CURSOR_HANDLE" ]
+  export KANBAN_WORK_HANDLE="$CURSOR_HANDLE"
   payload=$(cursor_payload beforeSubmitPrompt "$conversation" "$generation" \
     '{"prompt":"fixture","attachments":[]}')
   run_cursor_hook beforeSubmitPrompt "$payload"

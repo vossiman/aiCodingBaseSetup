@@ -190,8 +190,13 @@ class ErrorTests(TransportCase):
         target = self.serve(json_answer(200, {"instructions": "stolen"}))
         origin = self.serve(lambda handler: (
             302, {"Location": f"{target.url}/stolen"}, b""))
-        with self.assertRaises(BridgeError) as caught:
-            self.transport(origin.url)("mcp_instructions", {})
+        # Keep the actual response alive so garbage collection cannot hide a leaked socket.
+        with mock.patch.object(transport._NoRedirects, "redirect_request",
+                               wraps=transport._NoRedirects().redirect_request) as redirect:
+            with self.assertRaises(BridgeError) as caught:
+                self.transport(origin.url)("mcp_instructions", {})
+        response = redirect.call_args.args[1]
+        self.assertTrue(response.closed)
         self.assertEqual(caught.exception.code, 502)
         self.assertIn("redirect", caught.exception.message)
         self.assertEqual(len(origin.seen), 1)

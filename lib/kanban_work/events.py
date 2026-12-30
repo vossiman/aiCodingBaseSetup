@@ -65,14 +65,21 @@ class EventIngestor:
         capable = payload.get("lifecycle_capable")
         repo = self.derive_repo(checkout) if isinstance(checkout, str) else None
         label = f"{harness} {'subagent' if subagent_id else 'session'}"
-        self.store.start_execution(
+        execution = self.store.start_execution(
             harness, native_session_id, subagent_id, generation, handle, checkout, capable,
             repo=repo, label=label, now=observed_at,
         )
+        handle = execution.handle
+        generation = execution.run_generation
+        if execution.work_session_id or self.store.has_pending_register(handle):
+            return {"status": "minted", "handle": handle, "run_generation": generation}
         if not self.store.enqueue_register(handle, {
-            "harness": harness, "native_session_id": native_session_id,
-            "subagent_id": subagent_id, "run_generation": generation, "handle": handle,
-            "label": label, "repo": repo, "lifecycle_capable": capable,
+            "harness": execution.harness,
+            "native_session_id": execution.native_session_id,
+            "subagent_id": execution.subagent_id,
+            "run_generation": generation, "handle": handle,
+            "label": execution.label, "repo": execution.repo,
+            "lifecycle_capable": execution.lifecycle_capable,
         }, str(uuid5(OPERATION_NAMESPACE, f"register\0{handle}")), observed_at):
             raise BridgeError(503, "lifecycle queue is full")
         return {"status": "minted", "handle": handle, "run_generation": generation}
