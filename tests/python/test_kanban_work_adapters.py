@@ -1227,6 +1227,196 @@ class CursorAdapterTests(unittest.TestCase):
             )
         )
 
+    def test_round_six_events_stay_on_the_owning_run(self):
+        first = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        second = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        live = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-new"
+        ).lifecycle
+        self.prompt("gen-a")
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        self.assertEqual(replay.lifecycle["handle"], first["handle"])
+        self.assertNotEqual(self.store.get_execution(live["handle"]).state, "ended")
+        late = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="late-old",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-old",
+        ))
+        self.assertIsNone(late.lifecycle)
+        self.assertIsNone(self.store.tool_operation(live["handle"], "late-old"))
+        with self.assertRaisesRegex(BridgeError, "one Cursor generation"):
+            self.adapter.adapt("subagentStart", self.payload(
+                "subagentStart", generation="gen-a", subagent_id="late-child",
+                subagent_type="generalPurpose", task="inspect",
+                parent_conversation_id="conv-a", tool_call_id="task-late",
+                subagent_model="fixture", is_parallel_worker=False,
+                transcript_path="/tmp/cursor-old",
+            ))
+        self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new",
+        ))
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.adapter.adapt("beforeSubmitPrompt", self.payload(
+                "beforeSubmitPrompt", generation="gen-a", prompt="stale",
+                attachments=[], transcript_path="/tmp/cursor-old",
+            ))
+        self.assertEqual(len(self.store.unsettled_stops(live["handle"])), 1)
+        self.assertNotEqual(first["handle"], second["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-new",
+        ))
+
+        ended = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-claim-old"
+        ).lifecycle
+        self.prompt("gen-b")
+        self.pre("Read", {"path": "README.md"}, call="tool-1", generation="gen-b")
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-b", tool_use_id="tool-1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-claim-old",
+        ))
+        replacement = self.start(
+            generation="gen-c", transcript_path="/tmp/cursor-claim-new"
+        ).lifecycle
+        self.prompt("gen-c")
+        with mock.patch.object(self.ingress, "settle_turn", return_value=False):
+            denied = self.pre(
+                "MCP:claim_ticket", {"ticket": "KANBAN-2"},
+                call="tool-1", generation="gen-c",
+            )
+        self.assertEqual(denied.output["permission"], "deny")
+        self.assertIsNone(self.store.tool_operation(replacement["handle"], "tool-1"))
+        reused = self.pre(
+            "Read", {"path": "README.md"}, call="tool-1", generation="gen-c"
+        )
+        self.assertEqual(reused.lifecycle["handle"], replacement["handle"])
+        finished = self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-c", tool_use_id="tool-1",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        self.assertEqual(finished.lifecycle["handle"], replacement["handle"])
+        self.assertFalse(
+            self.store.tool_operation(replacement["handle"], "tool-1")["active"]
+        )
+        self.assertEqual(self.store.get_execution(ended["handle"]).state, "ended")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-c", session_id="conv-a",
+            reason="completed", duration_ms=5, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-claim-new",
+        ))
+
+        self.start(generation="gen-a", transcript_path="/tmp/cursor-same")
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        self.start(generation="gen-a", transcript_path="/tmp/cursor-same")
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=7, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        live_same = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-same"
+        ).lifecycle
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.start(generation="gen-a", transcript_path="/tmp/cursor-same")
+        self.assertNotEqual(
+            self.store.get_execution(live_same["handle"]).state, "ended"
+        )
+
+    def test_pre_upgrade_and_expired_starts_can_restart(self):
+        live = self.start(
+            generation="gen-live", transcript_path="/tmp/cursor-live"
+        ).lifecycle
+        db = sqlite3.connect(self.store.path)
+        db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", self.adapter._latest_start_event_id(
+                "conv-a", "/tmp/cursor-live"
+            )),
+        )
+        db.commit()
+        db.close()
+        retry = self.start(
+            generation="gen-live", transcript_path="/tmp/cursor-live"
+        )
+        self.assertEqual(retry.lifecycle["handle"], live["handle"])
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-live", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-live",
+        ))
+
+        first = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-chain"
+        ).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-chain",
+        ))
+        second = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-chain"
+        ).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=2, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-chain",
+        ))
+        root_id = self.adapter._start_event_id("conv-a", "/tmp/cursor-chain")
+        db = sqlite3.connect(self.store.path)
+        db.execute(
+            "UPDATE native_events SET completed_at=?, created_at=? "
+            "WHERE harness=? AND native_event_id=?",
+            (
+                "2026-09-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00",
+                "cursor", root_id,
+            ),
+        )
+        db.commit()
+        db.close()
+        self.store.cleanup(datetime(2026, 9, 12, 12, tzinfo=UTC))
+        restarted = self.start(
+            generation="gen-c", transcript_path="/tmp/cursor-chain"
+        )
+        self.assertNotEqual(restarted.lifecycle["handle"], first["handle"])
+        self.assertNotEqual(restarted.lifecycle["handle"], second["handle"])
+        self.assertEqual(restarted.lifecycle["status"], "minted")
+
     def test_child_prompt_keeps_the_child_handle(self):
         parent = self.start().lifecycle
         self.prompt("gen-a")
