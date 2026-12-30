@@ -1044,30 +1044,24 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertNotEqual(
             self.store.get_execution(new.lifecycle["handle"]).state, "ended"
         )
-        with self.assertRaisesRegex(BridgeError, "one Cursor generation"):
-            self.adapter.adapt("sessionEnd", self.payload(
-                "sessionEnd", generation="gen-a", session_id="conv-a",
-                reason="completed", duration_ms=1, is_background_agent=False,
-                final_status="completed",
-            ))
+        replay_bare = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+        ))
+        self.assertEqual(replay_bare.lifecycle["handle"], old["handle"])
         self.assertNotEqual(
             self.store.get_execution(new.lifecycle["handle"]).state, "ended"
         )
-        stale_tool = self.adapter.adapt("preToolUse", self.payload(
-            "preToolUse", generation="gen-a", tool_use_id="stale-old",
-            tool_name="Read", tool_input={"path": "README.md"},
-            transcript_path="/tmp/cursor-old",
+        live_end = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-new",
         ))
-        self.assertEqual(stale_tool.lifecycle["handle"], old["handle"])
-        self.assertEqual(stale_tool.lifecycle["status"], "dropped_ended_generation")
-        with self.assertRaisesRegex(BridgeError, "active parent generation"):
-            self.adapter.adapt("subagentStart", self.payload(
-                "subagentStart", generation="gen-a", subagent_id="stale-child",
-                subagent_type="generalPurpose", task="inspect",
-                parent_conversation_id="conv-a", tool_call_id="task-stale",
-                subagent_model="fixture", is_parallel_worker=False,
-                transcript_path="/tmp/cursor-old",
-            ))
+        self.assertEqual(live_end.lifecycle["handle"], new.lifecycle["handle"])
+        self.assertEqual(
+            self.store.get_execution(new.lifecycle["handle"]).state, "ended"
+        )
 
     def test_delayed_old_generation_events_do_not_bind_to_the_live_restart(self):
         # Failure: a delayed tool or child start from an ended generation
@@ -1104,8 +1098,15 @@ class CursorAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
             self.adapter.adapt("beforeSubmitPrompt", self.payload(
                 "beforeSubmitPrompt", generation="gen-a", prompt="stale",
-                attachments=[], transcript_path="/tmp/cursor-old",
+                attachments=[], transcript_path="/tmp/cursor-new",
             ))
+        late_tool = self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", generation="gen-a", tool_use_id="late-path",
+            tool_name="Read", tool_input={"path": "README.md"},
+            transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(late_tool.lifecycle["handle"], old["handle"])
+        self.assertEqual(late_tool.lifecycle["status"], "dropped_ended_generation")
         ended = self.adapter.adapt("sessionEnd", self.payload(
             "sessionEnd", generation="gen-a", session_id="conv-a",
             reason="completed", duration_ms=1, is_background_agent=False,
@@ -1113,6 +1114,58 @@ class CursorAdapterTests(unittest.TestCase):
         ))
         self.assertEqual(ended.lifecycle["handle"], old["handle"])
         self.assertNotEqual(self.store.get_execution(new["handle"]).state, "ended")
+        stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(stop.lifecycle["handle"], old["handle"])
+        self.assertEqual(stop.lifecycle["status"], "dropped_old_generation")
+        self.assertEqual(self.store.unsettled_stops(new["handle"]), [])
+
+    def test_conversation_transcript_restart_does_not_revive_the_ended_start(self):
+        # Failure: Cursor resolves one transcript path per conversation, so a
+        # restart can reuse that path after the first start had none. A delayed
+        # end or start replay must not bind the replacement run.
+        old = self.start().lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+        ))
+        new = self.start(
+            generation="gen-b", transcript_path="/tmp/conversation"
+        )
+        self.assertNotEqual(new.lifecycle["handle"], old["handle"])
+        self.prompt("gen-b")
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=3, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+        ))
+        self.assertEqual(replay.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(
+            self.store.get_execution(new.lifecycle["handle"]).state, "ended"
+        )
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-b", session_id="conv-a",
+            reason="completed", duration_ms=8, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/conversation",
+        ))
+        restarted = self.adapter.adapt("sessionStart", self.payload(
+            "sessionStart", generation="gen-h", session_id="conv-a",
+            is_background_agent=False, composer_mode="agent",
+        ))
+        self.assertNotEqual(restarted.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(restarted.lifecycle["handle"], new.lifecycle["handle"])
+        self.assertIsNone(
+            self.store.native_event(
+                "cursor",
+                self.adapter._scoped_prompt_event_id(
+                    "conv-a", "gen-h", old["run_generation"]
+                ),
+            )
+        )
 
     def test_child_prompt_keeps_the_child_handle(self):
         parent = self.start().lifecycle
@@ -1271,6 +1324,53 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertEqual(self.store.get_execution(old_child["handle"]).state, "ended")
         self.assertNotEqual(self.store.get_execution(new_child["handle"]).state, "ended")
         self.assertNotEqual(self.store.get_execution(new["handle"]).state, "ended")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-new", session_id="conv-a",
+            reason="completed", duration_ms=6, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/new-generation",
+        ))
+
+        reused_old = self.start(
+            generation="gen-a", transcript_path="/tmp/reuse-old"
+        ).lifecycle
+        self.prompt("gen-a")
+        reused_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child-x",
+            subagent_type="generalPurpose", task="old",
+            parent_conversation_id="conv-a", tool_call_id="task-reuse-old",
+            subagent_model="fixture", is_parallel_worker=False,
+        )).lifecycle
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/reuse-old",
+        ))
+        reused_new = self.start(
+            generation="gen-a", transcript_path="/tmp/reuse-new"
+        ).lifecycle
+        self.prompt("gen-a")
+        with self.assertRaisesRegex(BridgeError, "active parent generation"):
+            self.adapter.adapt("subagentStart", self.payload(
+                "subagentStart", generation="gen-a", subagent_id="child-x",
+                subagent_type="generalPurpose", task="old",
+                parent_conversation_id="conv-a", tool_call_id="task-reuse-old",
+                subagent_model="fixture", is_parallel_worker=False,
+            ))
+        live_child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child-y",
+            subagent_type="generalPurpose", task="new",
+            parent_conversation_id="conv-a", tool_call_id="task-reuse-new",
+            subagent_model="fixture", is_parallel_worker=False,
+        )).lifecycle
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=4, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/reuse-old",
+        ))
+        self.assertEqual(replay.lifecycle["handle"], reused_old["handle"])
+        self.assertEqual(self.store.get_execution(reused_child["handle"]).state, "ended")
+        self.assertNotEqual(self.store.get_execution(live_child["handle"]).state, "ended")
+        self.assertNotEqual(self.store.get_execution(reused_new["handle"]).state, "ended")
 
     def test_kanban_post_command_is_not_rewritten(self):
         self.start()
