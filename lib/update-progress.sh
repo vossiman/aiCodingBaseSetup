@@ -11,6 +11,35 @@ _aicoding_progress_session() {
   printf '%s' "$4"
 }
 
+# Validated decimal seconds to integer milliseconds, without a subprocess.
+_aicoding_progress_seconds_to_ms() {
+  local v=$1 whole frac
+  whole=${v%%.*}
+  if [ "$whole" = "$v" ]; then
+    frac=000
+  else
+    frac=${v#*.}000
+    frac=${frac:0:3}
+  fi
+  printf '%s' $((10#$whole * 1000 + 10#$frac))
+}
+
+# Wall clock in milliseconds. EPOCHREALTIME may use a comma decimal separator.
+_aicoding_progress_now_ms() {
+  local t=${EPOCHREALTIME-} whole frac
+  if [ -n "$t" ]; then
+    t=${t/,/.}
+    whole=${t%%.*}
+    frac=${t#*.}
+    [ "$frac" = "$t" ] && frac=0
+    frac=${frac}000
+    frac=${frac:0:3}
+    printf '%s' $((10#$whole * 1000 + 10#$frac))
+    return
+  fi
+  printf '%s' $((SECONDS * 1000))
+}
+
 # Record the current stdout as the destination for routine progress. It is
 # kept by owner and identity, never as an open descriptor: an inherited one
 # would hold devpod's output pipe open in every daemon started later, and
@@ -60,7 +89,7 @@ aicoding_progress_run() {
 
 _aicoding_progress_run_impl() (
   local label=$1 owner=$BASHPID ticker operation= started=$SECONDS rc=0 interval
-  local ui=plain ui_started display sleeper_stamp
+  local ui=plain ui_started display
   shift
   # On a terminal the outermost task owns one spinner line; nested tasks stay
   # silent so they cannot scribble over it.
@@ -76,43 +105,46 @@ _aicoding_progress_run_impl() (
   # The ticker stays in this process group so a forced kill of the supervisor
   # also ends it. Stdout is discarded: progress goes to stderr or the recorded
   # log, and the spinner writes AICODING_UI_FD. The sleeper's stdio is closed
-  # so a leftover sleep cannot pin the caller's pipes. The sleeper PID is
-  # written to a stamp file so stop can reap it after a SIGKILL of the ticker.
-  sleeper_stamp=$(mktemp) || return 1
+  # so a leftover sleep cannot pin the caller's pipes. Each sleep is at most
+  # 0.1 s, so a stranded sleeper expires on its own; stop never signals a
+  # sleeper PID that may already have been reused.
   if [ "$ui" = nested ]; then ticker=; else
   (
     # A ticker must never retain installer/update locks. Close its copies,
     # without flock -u (which would unlock the parent's open description).
     # The terminal UI descriptor is a tty dup, not a lock, so it stays.
-    local fd target state sleeper= frame=0 waited=0
+    local fd target state sleeper= frame=0 interval_ms poll next_report now
     for target in /proc/$BASHPID/fd/*; do
       fd=${target##*/}
       [[ "$fd" =~ ^[0-9]+$ ]] && [ "$fd" -gt 2 ] || continue
       [ "$ui" = tty ] && [ "$fd" = "$AICODING_UI_FD" ] && continue
       eval "exec ${fd}>&-" 2>/dev/null || true
     done
+    interval_ms=$(_aicoding_progress_seconds_to_ms "$interval")
+    [ "$interval_ms" -ge 1 ] || interval_ms=1
+    poll=0.1
+    [ "$interval_ms" -lt 100 ] && poll=$interval
+    next_report=$(( $(_aicoding_progress_now_ms) + interval_ms ))
     trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; fi; exit 0' EXIT TERM INT HUP
     while kill -0 "$owner" 2>/dev/null; do
-      sleep 0.1 >/dev/null 2>&1 </dev/null & sleeper=$!
-      printf '%s\n' "$sleeper" > "$sleeper_stamp"
+      sleep "$poll" >/dev/null 2>&1 </dev/null & sleeper=$!
       wait "$sleeper" || exit 0
       sleeper=
-      : > "$sleeper_stamp"
       kill -0 "$owner" 2>/dev/null || exit 0
       if { read -r _ _ state _ <"/proc/$owner/stat"; } 2>/dev/null; then
         [ "$state" != Z ] || exit 0
       else
         exit 0
       fi
-      waited=$(awk -v w="$waited" 'BEGIN { printf "%.1f", w + 0.1 }')
-      awk -v w="$waited" -v i="$interval" 'BEGIN { exit !(w + 0 < i) }' || {
-        waited=0
+      now=$(_aicoding_progress_now_ms)
+      if [ "$now" -ge "$next_report" ]; then
+        next_report=$((now + interval_ms))
         if [ "$ui" = tty ]; then
           aicoding_ui_spin "$((frame++))" "$display" "${AICODING_UI_VERB:-}" "$ui_started"
         else
           aicoding_progress_log "INFO: $display still running ($((SECONDS - started))s)"
         fi
-      }
+      fi
     done
   ) </dev/null >/dev/null &
   ticker=$!
@@ -121,8 +153,8 @@ _aicoding_progress_run_impl() (
   # is lost. It runs until this process is gone, so one signal and a wait could
   # block forever. Until the wait its PID cannot be reused.
   _aicoding_progress_stop_ticker() {
-    local i state sleeper
-    [ -n "$ticker" ] || { rm -f "$sleeper_stamp"; return 0; }
+    local i state
+    [ -n "$ticker" ] || return 0
     for ((i = 0; i < 100; i++)); do
       kill "$ticker" 2>/dev/null || break
       { read -r _ _ state _ <"/proc/$ticker/stat"; } 2>/dev/null || break
@@ -131,11 +163,6 @@ _aicoding_progress_run_impl() (
     done
     kill -KILL "$ticker" 2>/dev/null || true
     wait "$ticker" 2>/dev/null || true
-    sleeper=$(cat "$sleeper_stamp" 2>/dev/null) || sleeper=
-    if [[ "$sleeper" =~ ^[0-9]+$ ]]; then
-      kill "$sleeper" 2>/dev/null || true
-    fi
-    rm -f "$sleeper_stamp"
     ticker=
   }
   trap _aicoding_progress_stop_ticker EXIT

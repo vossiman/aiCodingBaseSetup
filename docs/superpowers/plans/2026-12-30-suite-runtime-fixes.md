@@ -1,7 +1,7 @@
 # Plan: cut bats suite wall time without dropping guards
 
 Date: 2026-12-30. Repo: aiCodingBaseSetup, `main` at `836d2c0`.
-Status: council round 2 on `3ca959f` accepted; this revision records those findings.
+Status: round 3 on `04a25aa` accepted; this revision records those findings.
 
 ## What the council changed
 
@@ -34,13 +34,30 @@ Round 2 on the implementation:
   tunnel checks.
 - **P2 (Codex):** a ticker in its own process group survived a
   `SIGKILL` of the supervisor and kept stderr open until the next
-  30 s tick. The ticker stays in the supervisor's group, checks the
-  owner every 0.1 s, and records the sleeper PID so stop can reap it
-  after a `SIGKILL` of the ticker. Stop signals only that ticker PID,
-  not a process group that could have been reused.
+  30 s tick. The ticker stays in the supervisor's group and checks the
+  owner every 0.1 s. Stop signals only that ticker PID, not a process
+  group that could have been reused.
 - **P3:** `run.sh` now says the leak is an environment that already
   exports `AICODING_BLUEPRINT_LOCAL=1`. The progress regression also
   asserts the sleeper is gone. The plan now names `T3_READY_SETTLE`.
+
+Round 3 on `04a25aa`:
+
+- **P2 (Codex):** stop killed a stamped sleeper PID. After the 0.1 s
+  sleep exits, that number can belong to another process. Stop now
+  signals only the ticker. The redirected sleeper expires on its own.
+- **P2 (Codex):** `mktemp` for the stamp made the wrapper return 1
+  without running the command when `TMPDIR` was unwritable, including
+  nested mode. The stamp is gone, so progress bookkeeping cannot skip
+  the operation.
+- **P2 (Codex):** two `awk` processes per 0.1 s poll added hundreds of
+  forks per interval and ignored their own runtime. The ticker converts
+  the interval once and reports from the clock with shell arithmetic.
+- **P2 (Codex):** the regression wrote `123n` because `'%s\n'` ended
+  the `bash -c` quotes. It now records a numeric PID and waits up to
+  1 s for the bounded sleeper to exit.
+- **P3:** `run.sh` and this plan now say tests select local mode and
+  host profiles in fixtures or test bodies.
 
 ## Context
 
@@ -120,14 +137,16 @@ reach a ticker whose trap can reap `sleep`, so that test passes on
    `aicoding_progress_log` writes to a recorded path or stderr;
    `aicoding_ui_spin` writes to `AICODING_UI_FD`.
 3. Redirect the ticker `sleep` so it does not inherit stdout or
-   stderr: `sleep 0.1 >/dev/null 2>&1 </dev/null`, and check the
-   owner after every 0.1 s. Log or spin only when the configured
-   interval has elapsed.
+   stderr: `sleep "$poll" >/dev/null 2>&1 </dev/null`. Poll at 0.1 s,
+   or at the configured interval when that is shorter. Check the
+   owner after every poll. Convert the interval to milliseconds once
+   and log or spin when the clock reaches the next deadline.
 4. Give the ticker an EXIT trap as well as TERM/INT/HUP, so a normal
-   exit also reaps `$sleeper`. Write the sleeper PID to a stamp file.
-5. Stop the ticker by signalling that ticker PID, then kill the
-   stamped sleeper if it is still alive. Do not signal a process
-   group by a numeric ID that may have been reused.
+   exit also reaps its current `$sleeper` child.
+5. Stop the ticker by signalling that ticker PID only. Do not signal
+   a process group, and do not signal a stamped sleeper PID that may
+   already have been reused. A leftover `sleep` has closed stdio and
+   exits within 0.1 s.
 6. In `run.sh`, export `AICODING_PROGRESS_INTERVAL=0.1` unless the
    caller already set it. The suite-wide default is a backstop, not
    the fix: production callers still use 30 s.
@@ -139,9 +158,10 @@ Add one test in `update-progress.bats`. With
 operation waits until the ticker has a live `sleep` child, then
 `SIGKILL`s the ticker. `run` captures stdout through a pipe, so a
 leftover `sleep 30` holding that pipe makes the bats test take about
-30 s. The test asserts it finishes in under 5 s. On `836d2c0` that
-assertion fails. After the change it passes. Keep the existing
-lost-stop test.
+30 s. The test asserts it finishes in under 5 s, that the recorded
+sleeper PID is numeric, and that the sleeper is gone within 1 s. On
+`836d2c0` the elapsed-time assertion fails. After the change it
+passes. Keep the existing lost-stop test.
 
 ## 2. `run.sh` isolates inherited blueprint mode
 
@@ -178,7 +198,7 @@ tests set themselves when they need them:
 - `AICODING_PROFILE`
 
 Do not unset `HOME`, `PATH`, or secrets. Tests that need local mode
-or a host profile already export it in `setup()`.
+or a host profile already export it in their fixtures or test bodies.
 
 ### Regression test
 
