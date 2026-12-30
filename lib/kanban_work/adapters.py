@@ -484,17 +484,18 @@ class ClaudeCodexAdapter:
                     self._cursor_exported_handle(payload, session_id)
                     if harness == "cursor" else None
                 )
-                if (prior is not None and prior.get("handle") == execution.handle):
-                    event_id = unscoped
-                elif prior is None and self._unscoped_finish_owner(
-                        harness, session_id, agent_id, native_call_id
-                ) not in {None, execution.handle}:
-                    event_id = _event_id(
-                        "tool-start", harness, session_id, agent_id,
-                        native_call_id, execution.run_generation,
+                # A Cursor tool's generation marker outlives its start receipt.
+                # Apply the same ownership and claim checks to either source.
+                prior_handle = prior.get("handle") if prior is not None else None
+                if prior is None and harness == "cursor":
+                    owner = self._tool_generation_owner(
+                        session_id, agent_id, native_call_id,
+                        self._prompt_identifier("cursor", payload),
                     )
-                elif prior is not None:
-                    prior_execution = self.store.get_execution(prior["handle"])
+                    if owner is not None and owner.state == "ended":
+                        prior_handle = owner.handle
+                if prior_handle is not None and prior_handle != execution.handle:
+                    prior_execution = self.store.get_execution(prior_handle)
                     unique_live = execution.state != "ended" and (
                         exported is not None
                         and exported.handle == execution.handle
@@ -538,14 +539,20 @@ class ClaudeCodexAdapter:
                                 and self.store.unsettled_stops(current.handle)):
                             ambiguous_claim = True
                         execution = prior_execution
-                        event_id = unscoped
-                    else:
-                        event_id = _event_id(
-                            "tool-start", harness, session_id, agent_id,
-                            native_call_id, execution.run_generation,
-                        )
-                else:
-                    event_id = unscoped
+                # A retained marker proves ownership but does not occupy
+                # the unscoped receipt needed by a later completion.
+                occupied_by = (
+                    prior.get("handle") if prior is not None
+                    else self._unscoped_finish_owner(
+                        harness, session_id, agent_id, native_call_id
+                    )
+                )
+                event_id = unscoped
+                if occupied_by not in {None, execution.handle}:
+                    event_id = _event_id(
+                        "tool-start", harness, session_id, agent_id,
+                        native_call_id, execution.run_generation,
+                    )
             except BridgeError:
                 return AdapterResult(self._tool_allow(harness))
             if ambiguous_claim:
@@ -1216,12 +1223,18 @@ class CursorAdapter(ClaudeCodexAdapter):
                             matches: list[Execution]) -> list[Execution]:
         if not isinstance(transcript_path, str) or not transcript_path:
             return []
-        chain = self._transcript_chain_handles(session_id, transcript_path)
-        return [
-            match for match in matches
-            if (match.handle in chain
-                or self._known_transcript(match) == transcript_path)
-        ]
+        # Current runs store the transcript per handle. Walking the full
+        # succession chain for every hook probes every nonce for every run.
+        # Only legacy or incomplete runs need the start receipts.
+        hits = []
+        for match in matches:
+            known = self._known_transcript(match)
+            if known == transcript_path or (
+                    known is None and self._execution_on_transcript_chain(
+                        session_id, transcript_path, match
+                    )):
+                hits.append(match)
+        return hits
 
     def _transcript_owner(self, session_id: str, transcript_path,
                           matches: list[Execution]) -> Execution | None:
@@ -1640,6 +1653,17 @@ class CursorAdapter(ClaudeCodexAdapter):
                     and recorded_transcript != transcript_path):
                 return False
         return True
+
+    def _is_resume_prompt(self, execution: Execution, generation: str,
+                          transcript_path) -> bool:
+        marker = self.store.native_event(
+            "cursor", self._resume_mint_marker(execution.handle)
+        )
+        result = marker.get("result") if marker else None
+        if not isinstance(result, dict) or result.get("generation_id") != generation:
+            return False
+        recorded = result.get("transcript_path")
+        return not recorded or not transcript_path or recorded == transcript_path
 
     def _fresh_succession_id(self, session_id: str, existing_ids: list[str],
                              current_live: bool) -> tuple[str, int | None]:
@@ -2636,6 +2660,12 @@ class CursorAdapter(ClaudeCodexAdapter):
             self._record("cursor", "activity", execution, submit_id)
         if not replayed_prompt:
             self.ingress.settle_turn(execution.handle)
+        # Delivery may fail even after the submit receipt was committed.
+        # Repeat the original resume output without settling the turn twice.
+        if agent_id is None and not revived:
+            revived = self._is_resume_prompt(
+                execution, generation, payload.get("transcript_path")
+            )
         output = {
             "additional_context": (
                 _context(self.instructions_provider("cursor"), execution.handle)
@@ -2730,7 +2760,8 @@ class CursorAdapter(ClaudeCodexAdapter):
         agent_id = None if payload is None else payload.get("subagent_id")
         if isinstance(agent_id, str) and agent_id:
             found = []
-            for candidate in self.store.executions_for_native("cursor", session_id, None):
+            retained = self.store.executions_for_native("cursor", session_id, None)
+            for candidate in retained:
                 event_id = self._child_start_event_id(
                     "cursor", session_id, agent_id, correlation_id,
                     candidate.run_generation,
@@ -2743,42 +2774,24 @@ class CursorAdapter(ClaudeCodexAdapter):
                         self._cursor_exported_handle(payload, session_id)
                         if payload is not None else None
                     )
-                    owner = self._transcript_owner(
-                        session_id, transcript_path,
-                        self.store.executions_for_native(
-                            "cursor", session_id, None
-                        ),
+                    hits = self._transcript_matches(
+                        session_id, transcript_path, retained
                     )
-                    conflict = (
-                        (exported is not None and exported.state == "ended"
-                         and exported.handle != found[0].handle)
-                        or (owner is not None
-                            and owner.state == "ended"
-                            and owner.handle != found[0].handle)
-                    )
-                    if conflict:
-                        matches = self._generation_matches(
-                            session_id, correlation_id
+                    # Several ended parents can share the same transcript.
+                    # None of their events can belong to this live child.
+                    if hits and all(hit.handle != found[0].handle for hit in hits):
+                        raise BridgeError(
+                            409, "cannot correlate subagentStart to an active parent generation"
                         )
-                        resumed = (
-                            self.store.native_event(
-                                "cursor", self._resume_marker(found[0])
-                            ) is not None
-                        )
-                        old_transcript = (
-                            isinstance(transcript_path, str) and transcript_path
-                            and owner is not None
-                            and owner.state == "ended"
-                            and owner.handle != found[0].handle
-                        )
-                        if not (
-                            resumed
-                            and any(
-                                match.handle == found[0].handle
-                                for match in matches
-                            )
-                            and not old_transcript
-                        ):
+                    if exported is not None and exported.state == "ended":
+                        matches = self._generation_matches(session_id, correlation_id)
+                        # A restart or resume can inherit the previous handle.
+                        # Require independent evidence for the live parent.
+                        resumed = self.store.native_event(
+                            "cursor", self._resume_marker(found[0])
+                        ) is not None
+                        if not (any(m.handle == found[0].handle for m in matches)
+                                and (resumed or len(matches) == 1 or len(hits) == 1)):
                             raise BridgeError(
                                 409, "cannot correlate subagentStart to an active parent generation"
                             )

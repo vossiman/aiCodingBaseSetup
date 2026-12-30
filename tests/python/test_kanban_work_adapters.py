@@ -4250,6 +4250,120 @@ class CursorAdapterTests(unittest.TestCase):
             transcript_path="/tmp/cursor-aged-resume",
         ))
 
+    def _end_cursor_run(self, generation, path, duration=1):
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation=generation, session_id="conv-a",
+            reason="completed", duration_ms=duration, is_background_agent=False,
+            final_status="completed", transcript_path=path,
+        ))
+
+    def _start_cursor_child(self, generation, path):
+        live = self.start(generation=generation, transcript_path=path).lifecycle
+        self.prompt(generation)
+        return self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation=generation, subagent_id="child",
+            subagent_type="generalPurpose", task="y",
+            parent_conversation_id="conv-a", tool_call_id="c2",
+            subagent_model="m", is_parallel_worker=False,
+            transcript_path=path, kanban_work_handle=live["handle"],
+        )).lifecycle["handle"]
+
+    def test_inherited_handle_cannot_hide_a_restarted_child_call(self):
+        old = self.start(generation="g1", transcript_path="/old").lifecycle
+        self._end_cursor_run("g1", "/old")
+        child = self._start_cursor_child("g2", "/new")
+        call = dict(generation="g2", tool_use_id="t", tool_name="Read",
+                    tool_input={}, transcript_path="/new", subagent_id="child",
+                    kanban_work_handle=old["handle"])
+        self.adapter.adapt("preToolUse", self.payload("preToolUse", **call))
+        self.assertTrue(self.store.tool_operation(child, "t")["active"])
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", **call, tool_output="{}", duration=1,
+        ))
+        self.assertFalse(self.store.tool_operation(child, "t")["active"])
+
+    def test_transcript_shared_by_ended_parents_cannot_close_a_live_child_call(self):
+        for duration in (1, 2):
+            self.start(generation="g", transcript_path="/old")
+            self._end_cursor_run("g", "/old", duration)
+        child = self._start_cursor_child("g", "/new")
+        call = dict(generation="g", tool_use_id="t", tool_name="Read",
+                    tool_input={}, subagent_id="child")
+        self.adapter.adapt("preToolUse", self.payload(
+            "preToolUse", **call, transcript_path="/new",
+        ))
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", **call, transcript_path="/old", tool_output="{}", duration=1,
+        ))
+        self.assertTrue(self.store.tool_operation(child, "t")["active"])
+
+    def test_expired_tool_start_replay_cannot_block_stop_or_bypass_claim_gate(self):
+        old = self.start(generation="g", transcript_path="/shared").lifecycle
+        self.prompt("g")
+        calls = [
+            dict(generation="g", transcript_path="/shared", tool_use_id=tool,
+                 tool_name=tool, tool_input={})
+            for tool in ("Read", "MCP:claim_ticket")
+        ]
+        for call in calls:
+            self.adapter.adapt("preToolUse", self.payload("preToolUse", **call))
+            self.adapter.adapt("postToolUse", self.payload(
+                "postToolUse", **call, tool_output="{}", duration=1,
+            ))
+        self.clock.advance(days=6, hours=23)
+        self._end_cursor_run("g", "/shared")
+        self.clock.advance(hours=2)
+        self.store.cleanup(self.clock())
+        live = self.start(generation="g", transcript_path="/shared").lifecycle
+        self.prompt("g")
+        replay = self.adapter.adapt("preToolUse", self.payload("preToolUse", **calls[0]))
+        self.assertEqual(replay.lifecycle["handle"], old["handle"])
+        self.assertIsNone(self.store.tool_operation(live["handle"], "Read"))
+        stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="g", status="completed", loop_count=0,
+            transcript_path="/shared",
+        ))
+        self.assertEqual(stop.lifecycle["handle"], live["handle"])
+        self.assertIn("operation_id", stop.lifecycle)
+        claim = self.adapter.adapt("preToolUse", self.payload("preToolUse", **calls[1]))
+        self.assertEqual(claim.output["permission"], "deny")
+        self.assertTrue(self.store.unsettled_stops(live["handle"]))
+
+    def test_retry_after_resume_mint_restores_the_environment_and_instructions(self):
+        old = self.start(generation="g", transcript_path="/shared").lifecycle
+        self._end_cursor_run("g", "/shared")
+        prompt = self.payload(
+            "beforeSubmitPrompt", generation="p2", prompt="resume",
+            attachments=[], transcript_path="/shared", kanban_work_handle=old["handle"],
+        )
+        resumed = self.adapter._resume_from_prompt("conv-a", "p2", prompt)
+        retry = self.adapter.adapt("beforeSubmitPrompt", prompt)
+        self.assertEqual(retry.output["env"]["KANBAN_WORK_HANDLE"], resumed.handle)
+        self.assertIn("Kanban workflow", retry.output["additional_context"])
+        self.assertEqual(self.adapter.adapt("beforeSubmitPrompt", prompt).output, retry.output)
+        self.assertNotIn("env", self.prompt("p3").output)
+
+    def test_long_conversations_do_not_trigger_quadratic_tool_hook_queries(self):
+        for index in range(40):
+            self.start(generation=f"g{index}", transcript_path="/shared")
+            self._end_cursor_run(f"g{index}", "/shared", index + 1)
+        live = self.start(generation="g40", transcript_path="/shared").lifecycle
+        self.prompt("g40")
+        # Each real hook opens a fresh adapter, without a cached start chain.
+        fresh = CursorAdapter(self.store, self.ingress, now=self.clock)
+        statements = []
+        self.store._connection.set_trace_callback(statements.append)
+        try:
+            result = fresh.adapt("preToolUse", self.payload(
+                "preToolUse", generation="g40", tool_use_id="t",
+                tool_name="Read", tool_input={}, transcript_path="/shared",
+                kanban_work_handle=live["handle"],
+            ))
+        finally:
+            self.store._connection.set_trace_callback(None)
+        self.assertEqual(result.lifecycle["handle"], live["handle"])
+        self.assertLess(len(statements), 500)
+
     def test_child_prompt_keeps_the_child_handle(self):
         parent = self.start().lifecycle
         self.prompt("gen-a")
