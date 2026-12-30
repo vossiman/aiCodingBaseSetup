@@ -1033,6 +1033,88 @@ class CursorAdapterTests(unittest.TestCase):
             tool_output="{}", duration=1,
         ))
         self.assertEqual(delayed.lifecycle["handle"], old["handle"])
+        replay = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        self.assertEqual(replay.lifecycle["status"], "dropped_old_generation")
+        self.assertEqual(replay.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(
+            self.store.get_execution(new.lifecycle["handle"]).state, "ended"
+        )
+
+    def test_delayed_old_generation_events_do_not_bind_to_the_live_restart(self):
+        # Failure: a delayed tool or child start from an ended generation
+        # used to attach to the replacement session and let a later end
+        # kill that live handle.
+        old = self.start(transcript_path="/tmp/cursor-old").lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        new = self.start(
+            generation="gen-b", transcript_path="/tmp/cursor-new"
+        ).lifecycle
+        self.prompt("gen-b")
+        late = self.pre(
+            "Read", {"path": "README.md"}, call="late-old", generation="gen-a"
+        )
+        self.assertEqual(late.lifecycle["handle"], old["handle"])
+        self.assertEqual(late.lifecycle["status"], "dropped_ended_generation")
+        with self.assertRaisesRegex(BridgeError, "active parent generation"):
+            self.adapter.adapt("subagentStart", self.payload(
+                "subagentStart", generation="gen-a", subagent_id="late-child",
+                subagent_type="generalPurpose", task="inspect",
+                parent_conversation_id="conv-a", tool_call_id="task-late",
+                subagent_model="fixture", is_parallel_worker=False,
+            ))
+        unknown = self.pre(
+            "Read", {"path": "README.md"}, call="unknown", generation="gen-never"
+        )
+        self.assertIsNone(unknown.lifecycle)
+        self.assertIsNone(self.store.tool_operation(new["handle"], "unknown"))
+        ended = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-old",
+        ))
+        self.assertEqual(ended.lifecycle["handle"], old["handle"])
+        self.assertNotEqual(self.store.get_execution(new["handle"]).state, "ended")
+
+    def test_child_prompt_keeps_the_child_handle(self):
+        parent = self.start().lifecycle
+        self.prompt("gen-a")
+        child = self.adapter.adapt("subagentStart", self.payload(
+            "subagentStart", generation="gen-a", subagent_id="child-1",
+            subagent_type="generalPurpose", task="inspect",
+            parent_conversation_id="conv-a", tool_call_id="task-1",
+            subagent_model="fixture", is_parallel_worker=False,
+        )).lifecycle
+        prompt = self.adapter.adapt("beforeSubmitPrompt", self.payload(
+            "beforeSubmitPrompt", generation="gen-a", prompt="child",
+            attachments=[], subagent_id="child-1",
+        ))
+        self.assertEqual(prompt.lifecycle["handle"], child["handle"])
+        self.assertEqual(
+            prompt.output["additional_context"],
+            f"Kanban work handle: {child['handle']}",
+        )
+        self.assertNotEqual(child["handle"], parent["handle"])
+
+    def test_prompt_after_session_end_does_not_emit_the_ended_handle(self):
+        started = self.start().lifecycle
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed",
+        ))
+        with self.assertRaisesRegex(BridgeError, "no current Kanban work handle"):
+            self.prompt("gen-a")
+        self.assertEqual(self.store.get_execution(started["handle"]).state, "ended")
 
     def test_live_handle_recovers_when_restart_left_tools_on_the_ended_receipt(self):
         # Failure: a restart that minted the new handle and then failed to
@@ -1058,6 +1140,18 @@ class CursorAdapterTests(unittest.TestCase):
         )
         self.assertEqual(tool.lifecycle["handle"], minted["handle"])
         self.assertNotEqual(minted["handle"], old["handle"])
+
+    def test_pre_upgrade_live_session_still_correlates_unscoped_receipts(self):
+        started = self.start().lifecycle
+        execution = self.store.get_execution(started["handle"])
+        self.adapter._record(
+            "cursor", "activity", execution,
+            self.adapter._legacy_prompt_event_id("conv-a", "gen-legacy"),
+        )
+        tool = self.pre(
+            "Read", {"path": "README.md"}, call="legacy", generation="gen-legacy"
+        )
+        self.assertEqual(tool.lifecycle["handle"], started["handle"])
 
     def test_late_old_session_end_cannot_retarget_new_generation(self):
         old = self.start().lifecycle
