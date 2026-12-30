@@ -1074,6 +1074,30 @@ class CursorAdapterTests(unittest.TestCase):
             self.store.get_execution(new.lifecycle["handle"]).state, "ended"
         )
 
+        same = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-same"
+        )
+        self.prompt("gen-a")
+        self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=1, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        replacement = self.start(
+            generation="gen-a", transcript_path="/tmp/cursor-same"
+        )
+        self.prompt("gen-a")
+        again = self.adapter.adapt("sessionEnd", self.payload(
+            "sessionEnd", generation="gen-a", session_id="conv-a",
+            reason="completed", duration_ms=9, is_background_agent=False,
+            final_status="completed", transcript_path="/tmp/cursor-same",
+        ))
+        self.assertEqual(again.lifecycle["handle"], replacement.lifecycle["handle"])
+        self.assertEqual(
+            self.store.get_execution(replacement.lifecycle["handle"]).state, "ended"
+        )
+        self.assertNotEqual(same.lifecycle["handle"], replacement.lifecycle["handle"])
+
     def test_delayed_old_generation_events_do_not_bind_to_the_live_restart(self):
         # Failure: a delayed tool or child start from an ended generation
         # used to attach to the replacement session and let a later end
@@ -1173,6 +1197,16 @@ class CursorAdapterTests(unittest.TestCase):
             generation="gen-b", transcript_path="/tmp/conversation"
         )
         self.assertEqual(retry.lifecycle["handle"], new.lifecycle["handle"])
+        with self.assertRaisesRegex(BridgeError, "delayed Cursor prompt"):
+            self.start(generation="gen-a", transcript_path="/tmp/conversation")
+        self.assertIsNone(
+            self.store.native_event(
+                "cursor",
+                self.adapter._scoped_prompt_event_id(
+                    "conv-a", "gen-a", new.lifecycle["run_generation"]
+                ),
+            )
+        )
         self.adapter.adapt("sessionEnd", self.payload(
             "sessionEnd", generation="gen-b", session_id="conv-a",
             reason="completed", duration_ms=8, is_background_agent=False,
