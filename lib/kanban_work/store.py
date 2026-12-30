@@ -713,6 +713,28 @@ class Store:
             ).rowcount != 1:
                 raise BridgeError(404, "native event reservation is missing")
 
+    def touch_native_event(self, harness: str, native_event_id: str, handle: str,
+                           completed_at: datetime | None = None) -> bool:
+        _opaque(harness, "harness")
+        _opaque(native_event_id, "native_event_id")
+        validate_local_handle(handle)
+        with self._immediate() as db:
+            row = db.execute(
+                "SELECT result FROM native_events WHERE harness=? AND native_event_id=?",
+                (harness, native_event_id),
+            ).fetchone()
+            if row is None or row[0] is None:
+                return False
+            result = json.loads(row[0])
+            if not isinstance(result, dict) or result.get("handle") != handle:
+                return False
+            db.execute(
+                "UPDATE native_events SET completed_at=? "
+                "WHERE harness=? AND native_event_id=?",
+                (_stamp(completed_at), harness, native_event_id),
+            )
+            return True
+
     def handle_has_activity(self, harness: str, handle: str) -> bool:
         return self.handle_has_event(harness, handle, "activity")
 
