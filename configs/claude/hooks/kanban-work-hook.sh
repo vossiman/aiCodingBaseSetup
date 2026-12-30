@@ -39,4 +39,9 @@ if [ "$1" = codex ] && [ "$2" = PreToolUse ]; then
   printf '%s' "$payload" | "$HOME/.local/bin/kanban-work" hook --harness "$1" --event "$2"
   exit
 fi
+if [ "$1" = cursor ] && [ -n "${KANBAN_WORK_HANDLE:-}" ]; then
+  jq -c --arg handle "$KANBAN_WORK_HANDLE" '. + {kanban_work_handle:$handle}' \
+    | "$HOME/.local/bin/kanban-work" hook --harness "$1" --event "$2"
+  exit
+fi
 exec "$HOME/.local/bin/kanban-work" hook --harness "$1" --event "$2"
