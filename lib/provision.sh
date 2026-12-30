@@ -424,8 +424,27 @@ ensure_http_mcp() {
 # key `claude mcp add -e` copies into ~/.claude.json. The add refuses an
 # existing name, so a rotated key would stay stale forever; compare a sha256
 # of the key (same store as ensure_http_mcp) and re-register when it changes.
+#
+# A registration this setup did not write is left alone, so the key from the
+# secrets file never reaches it. The blocked record is what shows that in
+# aicoding-status; the warning alone only reaches the log.
 ensure_stdio_env_mcp() {
+  local record="mcp-registration-claude-$1" rc=0 _PROVISION_MCP_FOREIGN=""
+  _provision_stdio_env_mcp "$@" || rc=$?
+  _provision_ensure_update_components >/dev/null 2>&1 || true
+  if [ "$rc" -eq 4 ]; then
+    command -v aicoding_result_record >/dev/null 2>&1 \
+      && aicoding_result_record "$record" blocked "" foreign_mcp_registration "" "$_PROVISION_MCP_FOREIGN" || true
+    return 0
+  fi
+  command -v aicoding_result_forget >/dev/null 2>&1 && aicoding_result_forget "$record" || true
+  return "$rc"
+}
+
+# Returns 4 when a registration it does not own holds the name.
+_provision_stdio_env_mcp() {
   local name="$1" var="$2" command="$3"
+  local fix="if its key is rejected: claude mcp remove -s user $name, then aicoding-sync --yes"
   local value="${!var:-}"
   if [[ -z "$value" ]]; then
     warn "Skipping $name MCP — no API key"
@@ -447,15 +466,18 @@ ensure_stdio_env_mcp() {
     case "$cmd" in
       "$command"|"$HOME/.local/bin/$command") ;;
       *) warn "$name MCP: a user registration ($cmd) holds the name; left unchanged"
-         return 0 ;;
+         _PROVISION_MCP_FOREIGN="command $cmd; $fix"
+         return 4 ;;
     esac
     if [[ -n "$args" ]]; then
       warn "$name MCP: the user registration has custom args; left unchanged"
-      return 0
+      _PROVISION_MCP_FOREIGN="custom args; $fix"
+      return 4
     fi
     if [[ -n "$env_names" && "$env_names" != "$var " ]]; then
       warn "$name MCP: the user registration sets extra variables (${env_names% }); left unchanged"
-      return 0
+      _PROVISION_MCP_FOREIGN="extra variables ${env_names% }; $fix"
+      return 4
     fi
     if [[ "$stored" == "$fp" ]]; then
       ok "$name MCP already configured"
@@ -478,6 +500,8 @@ ensure_stdio_env_mcp() {
   elif [[ "${add_err,,}" == *"already exists"* && -n "$scope" && "$scope" != "User config"* ]]; then
     # Only a seen local/project entry explains the duplicate; an unreadable get proves nothing.
     warn "$name MCP: a user entry exists behind a shadowing entry and cannot be inspected; left unchanged"
+    _PROVISION_MCP_FOREIGN="a ${scope%% (*} entry hides the user entry; remove the one you do not need, then aicoding-sync --yes"
+    return 4
   else
     warn "$name MCP may need manual setup"
     return 1

@@ -814,6 +814,24 @@ EOF
     "$AICODING_STATE_DIR/update-results.json"
 }
 
+@test "an engine-strict npm rejection on a host says Node is too old and which version is needed" {
+  _sync_profile() { echo host; }
+  cat > "$TMP/stubs/npm" <<'EOF'
+#!/bin/sh
+if [ "$1" = view ]; then echo '"4.1.0"'; exit 0; fi
+echo 'npm error code EBADENGINE' >&2
+echo 'npm error notsup Required: {"node":">=22.18.0"}' >&2
+exit 1
+EOF
+  chmod +x "$TMP/stubs/npm"
+  run aicoding_update_component mcp-context7
+  [ "$status" -ne 0 ]
+  jq -e '.components["mcp-context7"] | .state == "blocked"
+    and .reason == "node_runtime_incompatible"
+    and (.detail | startswith("needs Node >=22.18.0, found "))' \
+    "$AICODING_STATE_DIR/update-results.json"
+}
+
 @test "Claude uses the documented exact-version installer in an isolated HOME before activation" {
   _tool claude '2.1.49 (Claude Code)'
   cat > "$TMP/stubs/npm" <<'EOF'

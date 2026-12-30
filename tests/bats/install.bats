@@ -916,6 +916,10 @@ EOF
   echo "$output" | grep -q "brave-search MCP: a user registration (/opt/my-brave) holds the name; left unchanged"
   if grep -q "mcp remove -s user brave-search" "$TMPDIR/claude-calls"; then false; fi
   if grep -q "mcp add brave-search" "$TMPDIR/claude-calls"; then false; fi
+  jq -e '.components["mcp-registration-claude-brave-search"]
+    | .state == "blocked" and .reason == "foreign_mcp_registration"
+      and (.detail | test("claude mcp remove -s user brave-search"))' \
+    "$HOME/.local/state/aicoding/update-results.json"
 }
 
 @test "ensure_stdio_env_mcp: leaves a user registration with extra env vars alone" {
@@ -1085,12 +1089,17 @@ EOF
   _brave_registered_stub
   export BRAVE_API_KEY=same-key
   _seed_brave_fingerprint same-key
+  printf '%s\n' '{"schema":1,"components":{"mcp-registration-claude-brave-search":{"state":"blocked","reason":"foreign_mcp_registration"}}}' \
+    > "$HOME/.local/state/aicoding/update-results.json"
 
   _run_install_fn "$(_isolated_path)" install_claude_mcps
   [ "$status" -eq 0 ]
   if grep -q "mcp remove -s user brave-search" "$TMPDIR/claude-calls"; then false; fi
   if grep -q "mcp add brave-search" "$TMPDIR/claude-calls"; then false; fi
   echo "$output" | grep -q "brave-search MCP already configured"
+  # A registration that is ours again must not leave its old blocker in the status.
+  jq -e '.components | has("mcp-registration-claude-brave-search") | not' \
+    "$HOME/.local/state/aicoding/update-results.json"
 }
 
 @test "ensure_stdio_env_mcp: re-registers brave-search when the key rotated" {
