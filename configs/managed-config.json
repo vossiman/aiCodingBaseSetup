@@ -3,7 +3,7 @@
     ".claude/settings.json": {
       "source": "configs/claude/settings.json",
       "owned": ["hooks.*", "statusLine", "env.*", "enabledPlugins.*", "permissions.deny[]", "permissions.allow[]"],
-      "seeded": ["effortLevel", "outputStyle", "autoMemoryEnabled", "crossSessionInbound", "isolatePeerMachines", "skipDangerousModePermissionPrompt"]
+      "seeded": ["effortLevel", "outputStyle", "autoMemoryEnabled", "autoCompactWindow", "idleCompaction", "crossSessionInbound", "isolatePeerMachines", "skipDangerousModePermissionPrompt"]
     },
     ".cursor/mcp.json": {
       "source": "configs/cursor/mcp.json",

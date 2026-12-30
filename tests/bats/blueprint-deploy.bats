@@ -120,6 +120,7 @@ retired_clone() {
          and .hooks.Stop == $b[0].hooks.Stop
          and .enabledPlugins["superpowers@claude-plugins-official"] == false
          and .outputStyle == $b[0].outputStyle
+         and .autoCompactWindow == 1000000 and .idleCompaction == false
          and (.permissions.allow | index("Bash(mine:*)")) != null
          and (.permissions.deny | index("Read(/mine)")) != null
          and ($b[0].permissions.deny - .permissions.deny) == []' "$s"

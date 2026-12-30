@@ -71,10 +71,15 @@ process.stdin.on('end', () => {
     const rateSevenDay = data.rate_limits?.seven_day?.used_percentage;
 
     // --- Context window calculation ---
-    const AUTO_COMPACT_BUFFER_PCT = 16.5;
+    // remaining_percentage counts down to the auto-compact window, and
+    // compaction fires about 33K tokens before that window is full.
+    const AUTO_COMPACT_BUFFER_TOKENS = 33000;
+    const totalInput = data.context_window?.total_input_tokens;
     let ctxUsed = null;
     if (remaining != null) {
-      const usableRemaining = Math.max(0, ((remaining - AUTO_COMPACT_BUFFER_PCT) / (100 - AUTO_COMPACT_BUFFER_PCT)) * 100);
+      const compactWindow = totalInput > 0 && remaining < 100 ? (totalInput * 100) / (100 - remaining) : 200000;
+      const bufferPct = (AUTO_COMPACT_BUFFER_TOKENS / compactWindow) * 100;
+      const usableRemaining = Math.max(0, ((remaining - bufferPct) / (100 - bufferPct)) * 100);
       ctxUsed = Math.max(0, Math.min(100, Math.round(100 - usableRemaining)));
 
       // Write context bridge file for context-monitor hook
