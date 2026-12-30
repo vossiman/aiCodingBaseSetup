@@ -437,11 +437,15 @@ ensure_stdio_env_mcp() {
       && aicoding_result_record "$record" blocked "" foreign_mcp_registration "" "$_PROVISION_MCP_FOREIGN" || true
     return 0
   fi
+  # A user entry hidden behind a local or project one cannot be inspected, so
+  # nothing is known about it: keep whatever the last readable pass recorded.
+  [ "$rc" -ne 5 ] || return 0
   command -v aicoding_result_forget >/dev/null 2>&1 && aicoding_result_forget "$record" || true
   return "$rc"
 }
 
-# Returns 4 when a registration it does not own holds the name.
+# Returns 4 when a user registration it does not own holds the name, and 5
+# when a shadowing entry keeps it from reading the user registration.
 _provision_stdio_env_mcp() {
   local name="$1" var="$2" command="$3"
   local fix="if its key is rejected: claude mcp remove -s user $name, then aicoding-sync --yes"
@@ -500,8 +504,7 @@ _provision_stdio_env_mcp() {
   elif [[ "${add_err,,}" == *"already exists"* && -n "$scope" && "$scope" != "User config"* ]]; then
     # Only a seen local/project entry explains the duplicate; an unreadable get proves nothing.
     warn "$name MCP: a user entry exists behind a shadowing entry and cannot be inspected; left unchanged"
-    _PROVISION_MCP_FOREIGN="a ${scope%% (*} entry hides the user entry; remove the one you do not need, then aicoding-sync --yes"
-    return 4
+    return 5
   else
     warn "$name MCP may need manual setup"
     return 1

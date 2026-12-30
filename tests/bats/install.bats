@@ -1057,6 +1057,9 @@ EOF
   [ "$status" -eq 0 ]
   echo "$output" | grep -q "brave-search MCP: a user entry exists behind a shadowing entry"
   if echo "$output" | grep -q "key=new-key"; then false; fi
+  # The hidden user entry is unread, so nothing may call it foreign.
+  if jq -e '.components["mcp-registration-claude-brave-search"]' \
+    "$HOME/.local/state/aicoding/update-results.json" 2>/dev/null; then false; fi
 }
 
 @test "ensure_stdio_env_mcp: a duplicate refusal with an unreadable mcp get still fails" {

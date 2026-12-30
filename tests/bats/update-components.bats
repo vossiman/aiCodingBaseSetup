@@ -820,7 +820,8 @@ EOF
 #!/bin/sh
 if [ "$1" = view ]; then echo '"4.1.0"'; exit 0; fi
 echo 'npm error code EBADENGINE' >&2
-echo 'npm error notsup Required: {"node":">=22.18.0"}' >&2
+echo 'npm error notsup Required: {"npm":">=10","node":">=22.18.0"}' >&2
+echo 'npm error notsup Actual:   {"npm":"10.9.2","node":"v22.14.0"}' >&2
 exit 1
 EOF
   chmod +x "$TMP/stubs/npm"
