@@ -1008,7 +1008,7 @@ class CursorAdapterTests(unittest.TestCase):
         self.adapter.adapt("sessionEnd", self.payload(
             "sessionEnd", generation="gen-a", session_id="conv-a",
             reason="completed", duration_ms=1, is_background_agent=False,
-            final_status="completed",
+            final_status="completed", transcript_path="/tmp/cursor-old",
         ))
         new = self.start(
             generation="gen-a", transcript_path="/tmp/cursor-new"
@@ -1044,15 +1044,26 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertNotEqual(
             self.store.get_execution(new.lifecycle["handle"]).state, "ended"
         )
-        replay_bare = self.adapter.adapt("sessionEnd", self.payload(
-            "sessionEnd", generation="gen-a", session_id="conv-a",
-            reason="completed", duration_ms=1, is_background_agent=False,
-            final_status="completed",
-        ))
-        self.assertEqual(replay_bare.lifecycle["handle"], old["handle"])
+        with self.assertRaisesRegex(BridgeError, "one Cursor generation"):
+            self.adapter.adapt("sessionEnd", self.payload(
+                "sessionEnd", generation="gen-a", session_id="conv-a",
+                reason="completed", duration_ms=1, is_background_agent=False,
+                final_status="completed",
+            ))
         self.assertNotEqual(
             self.store.get_execution(new.lifecycle["handle"]).state, "ended"
         )
+        self.adapter.adapt("postToolUse", self.payload(
+            "postToolUse", generation="gen-a", tool_use_id="after-restart",
+            tool_name="Read", tool_input={"path": "README.md"},
+            tool_output="{}", duration=1,
+        ))
+        stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-a", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(stop.lifecycle["handle"], new.lifecycle["handle"])
+        self.assertEqual(len(self.store.unsettled_stops(new.lifecycle["handle"])), 1)
         live_end = self.adapter.adapt("sessionEnd", self.payload(
             "sessionEnd", generation="gen-a", session_id="conv-a",
             reason="completed", duration_ms=9, is_background_agent=False,
@@ -1121,6 +1132,17 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertEqual(stop.lifecycle["handle"], old["handle"])
         self.assertEqual(stop.lifecycle["status"], "dropped_old_generation")
         self.assertEqual(self.store.unsettled_stops(new["handle"]), [])
+        live_stop = self.adapter.adapt("stop", self.payload(
+            "stop", generation="gen-b", status="completed", loop_count=0,
+            transcript_path="/tmp/cursor-new",
+        ))
+        self.assertEqual(live_stop.lifecycle["handle"], new["handle"])
+        replay_claim = self.pre(
+            "MCP:claim_ticket", {"ticket": "KANBAN-2"},
+            call="late-old", generation="gen-a",
+        )
+        self.assertEqual(replay_claim.output["permission"], "allow")
+        self.assertEqual(len(self.store.unsettled_stops(new["handle"])), 1)
 
     def test_conversation_transcript_restart_does_not_revive_the_ended_start(self):
         # Failure: Cursor resolves one transcript path per conversation, so a
@@ -1147,6 +1169,10 @@ class CursorAdapterTests(unittest.TestCase):
         self.assertNotEqual(
             self.store.get_execution(new.lifecycle["handle"]).state, "ended"
         )
+        retry = self.start(
+            generation="gen-b", transcript_path="/tmp/conversation"
+        )
+        self.assertEqual(retry.lifecycle["handle"], new.lifecycle["handle"])
         self.adapter.adapt("sessionEnd", self.payload(
             "sessionEnd", generation="gen-b", session_id="conv-a",
             reason="completed", duration_ms=8, is_background_agent=False,
