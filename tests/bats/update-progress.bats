@@ -130,6 +130,44 @@ SCRIPT
   [ -e "$TMP/dropped" ]
 }
 
+@test "a killed ticker does not leave its sleeper holding the caller pipe" {
+  # Failure: SIGKILL of the ticker skips its trap, and the default 30 s
+  # sleeper keeps bats' stdout pipe open after the operation has returned.
+  local start=$SECONDS
+  run bash -c '
+    . "$BLUEPRINT_ROOT/lib/update-progress.sh"
+    AICODING_PROGRESS_INTERVAL=30
+    strand() {
+      local self=$BASHPID parent impl ticker= pid child i
+      parent=$(awk "/^PPid:/{print \$2}" /proc/$self/status)
+      impl=$(awk "/^PPid:/{print \$2}" /proc/$parent/status)
+      for i in $(seq 1 100); do
+        ticker=
+        for pid in $(pgrep -P "$parent" || true) $(pgrep -P "$impl" || true); do
+          if [ "$pid" = "$self" ] || [ "$pid" = "$parent" ]; then continue; fi
+          for child in $(pgrep -P "$pid" || true); do
+            if [ "$(cat /proc/$child/comm 2>/dev/null)" = sleep ]; then
+              ticker=$pid
+              break
+            fi
+          done
+          [ -n "$ticker" ] && break
+        done
+        if [ -n "$ticker" ]; then
+          kill -KILL "$ticker"
+          return 0
+        fi
+        sleep 0.02
+      done
+      echo "ticker sleeper never appeared" >&2
+      return 1
+    }
+    aicoding_progress_run "fixture: strand" strand
+  '
+  [ "$status" -eq 0 ]
+  [ $((SECONDS - start)) -lt 5 ]
+}
+
 @test "cancellation also stops commands supervised by nested timeout" {
   cat > "$TMP/operation.sh" <<'SCRIPT'
 sleep 2

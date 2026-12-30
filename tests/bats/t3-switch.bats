@@ -72,7 +72,7 @@ running() { bash -c '. "$BLUEPRINT_ROOT/lib/t3.sh"; t3_env 2>/dev/null; t3_runni
 @test "update: a target that changes identity is rolled back with identity restored" {
   t3_fake_setup 0.0.42
   "$B/t3-start"
-  export T3_TEST_CHANGE_ENVID=0.0.50
+  export T3_TEST_CHANGE_ENVID=0.0.50 T3_READY_TIMEOUT=2
   run "$B/t3-update"
   [ "$status" -eq 1 ]
   [ "$(cat "$(U)/environment-id")" = env-test-1 ]

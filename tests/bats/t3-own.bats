@@ -98,14 +98,14 @@ S() { printf '%s\n' "$T3_ENVS_ROOT/demo/aicoding"; }
 
 @test "start: a red connect status is not ready" {
   t3_fake_setup
-  export T3_TEST_CONNECT_RED=1
+  export T3_TEST_CONNECT_RED=1 T3_READY_TIMEOUT=2
   run "$B/t3-start"
   [ "$status" -eq 1 ]
 }
 
 @test "start: a missing tunnel is not ready" {
   t3_fake_setup
-  export T3_TEST_NO_TUNNEL=1
+  export T3_TEST_NO_TUNNEL=1 T3_READY_TIMEOUT=2
   run "$B/t3-start"
   [ "$status" -eq 1 ]
 }

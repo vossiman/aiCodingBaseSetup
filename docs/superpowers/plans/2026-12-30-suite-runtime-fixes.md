@@ -1,7 +1,29 @@
 # Plan: cut bats suite wall time without dropping guards
 
 Date: 2026-12-30. Repo: aiCodingBaseSetup, `main` at `836d2c0`.
-Status: proposed. Implementation waits on council review of this plan.
+Status: council round 1 on `38f1d96` accepted; implementation follows this revision.
+
+## What the council changed
+
+Checked against the code before accepting.
+
+- **P1 (both seats):** dropping the first stop signal does not strand
+  `sleep`. The ticker installs its trap at `lib/update-progress.sh:88`
+  before `sleep "$interval" &` at line 90, and
+  `_aicoding_progress_stop_ticker` retries for up to 2 s. The existing
+  lost-stop test passes in about 55 ms on `836d2c0`. A lost first TERM
+  also does not kill the ticker. The leak paths that hold are: TERM
+  between forking `sleep` and assigning `sleeper=$!`, and `SIGKILL` of
+  the ticker after the stop loop, which skips the trap. The regression
+  now waits until that sleeper exists, then `SIGKILL`s the ticker.
+- **P2:** lowering `T3_READY_TIMEOUT` for every T3 test saves nothing on
+  successful starts and can flake under load. `t3_ready` uses integer
+  `SECONDS`. Keep the helpers at 15 s and shorten only the three
+  negative cases whose fake stays alive: red connect, missing tunnel,
+  and identity change on update.
+- **P3:** `blueprint-deploy.bats` is not edited. The claim test fails
+  under inherited local mode because `_managed_claim_shared` returns
+  before writing the marker. Also unset inherited `AICODING_PROFILE`.
 
 ## Context
 
@@ -51,49 +73,61 @@ cluster on a different subset of tests.
 
 ### Mechanism
 
-`_aicoding_progress_run_impl` starts a ticker subshell. The ticker
-immediately backgrounds `sleep "$interval"` (default 30). The ticker
-redirects only stdin (`</dev/null`); stdout and stderr stay the
-caller's. `stop_ticker` sends TERM to the ticker PID. The comment
-above that function already records that a signal arriving before the
-ticker installs its trap is lost. If the ticker dies on that first
-TERM, its `sleep` child keeps the inherited stdout. bats waits for
-that pipe to close, so the TAP line reports ~30 s even though the
-test body finished.
+`_aicoding_progress_run_impl` starts a ticker subshell. After installing
+its trap, the ticker backgrounds `sleep "$interval"` (default 30) and
+then assigns `sleeper=$!`. The ticker redirects only stdin; stdout and
+stderr stay the caller's, so that `sleep` inherits both.
+
+Two paths leave `sleep` holding those pipes after the ticker is gone:
+
+1. TERM delivered between `sleep "$interval" &` and `sleeper=$!` runs
+   the trap with an empty `$sleeper`, so the trap exits without killing
+   `sleep`.
+2. `_aicoding_progress_stop_ticker` escalates to `kill -KILL "$ticker"`
+   if the ticker is still alive after the retry loop. `SIGKILL` skips
+   the trap and strands `sleep`. The same happens if something else
+   `SIGKILL`s the ticker: stop then sees the PID gone and never signals
+   the leftover child.
 
 The existing test `a stop signal the ticker loses does not hang the
 operation` only checks that `aicoding_progress_run` itself returns
-under `timeout 10`. It does not check that the caller's pipe closes.
+under `timeout 10`. Dropping the first stop still lets a later retry
+reach a ticker whose trap can reap `sleep`, so that test passes on
+`836d2c0`.
 
 ### Change
 
 1. Start the ticker in its own process group, the same way the
    operation already uses `set -m`.
-2. Redirect the ticker `sleep` so it does not inherit stdout or
+2. Redirect the ticker subshell stdout to `/dev/null` and keep stderr.
+   `aicoding_progress_log` writes to a recorded path or stderr;
+   `aicoding_ui_spin` writes to `AICODING_UI_FD`.
+3. Redirect the ticker `sleep` so it does not inherit stdout or
    stderr: `sleep "$interval" >/dev/null 2>&1 </dev/null`.
-3. Stop the ticker by signalling that process group, then fall back
-   to the current PID kill/wait. A leftover `sleep` then dies with
-   the group, and even if it does not, it no longer holds the pipe.
-4. Keep the ticker's own stderr for `aicoding_progress_log` when no
-   log path is recorded. Do not send the whole ticker to `/dev/null`.
-5. In `run.sh`, export `AICODING_PROGRESS_INTERVAL=0.1` unless the
-   caller already set it. `update-progress.bats` and `ui.bats` already
-   do this per file. The suite-wide default is a backstop, not the
-   fix: production callers still use 30 s.
+4. Give the ticker an EXIT trap as well as TERM/INT/HUP, so a normal
+   exit also reaps `$sleeper`.
+5. Stop the ticker by signalling that process group with TERM in the
+   retry loop and with KILL on escalation, even if the leader PID is
+   already gone. Fall back to the leader PID if the group signal
+   fails.
+6. In `run.sh`, export `AICODING_PROGRESS_INTERVAL=0.1` unless the
+   caller already set it. The suite-wide default is a backstop, not
+   the fix: production callers still use 30 s.
 
 ### Regression test
 
-Add one test in `update-progress.bats`: a quick `aicoding_progress_run`
-with `AICODING_PROGRESS_INTERVAL=30` must finish in under 5 s as
-measured by the bats test itself. `run` captures stdout through a
-pipe, so a leftover `sleep 30` holding that pipe fails the elapsed
-check. Force the lost-stop race the same way the existing test does
-(drop the first non-`-0` `kill`) so the case does not depend on
-timing luck. Keep the existing lost-stop test.
+Add one test in `update-progress.bats`. With
+`AICODING_PROGRESS_INTERVAL=30`, run `aicoding_progress_run` whose
+operation waits until the ticker has a live `sleep` child, then
+`SIGKILL`s the ticker. `run` captures stdout through a pipe, so a
+leftover `sleep 30` holding that pipe makes the bats test take about
+30 s. The test asserts it finishes in under 5 s. On `836d2c0` that
+assertion fails. After the change it passes. Keep the existing
+lost-stop test.
 
 ## 2. `run.sh` isolates inherited blueprint mode
 
-Files: `tests/bats/run.sh`, `tests/bats/blueprint-deploy.bats`.
+Files: `tests/bats/run.sh`.
 
 ### Failure
 
@@ -105,29 +139,34 @@ from the agent environment. Three `blueprint-deploy.bats` tests failed:
 - `release order: a release without an ordinal yields to any marker`
 
 `_managed_newer_release_owns_shared` returns immediately when
-`AICODING_BLUEPRINT_LOCAL=1`. The same three tests passed with that
-variable unset. CI does not set it, so the PR stayed green.
+`AICODING_BLUEPRINT_LOCAL=1`, so the older-release and no-ordinal
+cases write. `_managed_claim_shared` also returns immediately in that
+mode, so the claim case never updates `.aicoding-release`. The same
+three tests passed with that variable unset. CI does not set it, so
+the PR stayed green.
+
+An inherited `AICODING_PROFILE=host` would likewise change container
+profile checks such as `e2e.bats`.
 
 ### Change
 
 At the top of `run.sh`, after `BLUEPRINT_ROOT` is set, unset inherited
-variables that select a live blueprint or clone and that tests set
-themselves when they need them:
+variables that select a live blueprint, clone, or profile and that
+tests set themselves when they need them:
 
 - `AICODING_BLUEPRINT_LOCAL`
 - `AICODING_BLUEPRINT_CLONE`
 - `AICODING_BLUEPRINT_REMOTE`
+- `AICODING_PROFILE`
 
 Do not unset `HOME`, `PATH`, or secrets. Tests that need local mode
-already export it in `setup()`.
+or a host profile already export it in `setup()`.
 
 ### Regression test
 
 The three existing release-order tests are the guard: they fail when
-`AICODING_BLUEPRINT_LOCAL=1` leaks in. Add one assertion in
-`blueprint-deploy.bats` is unnecessary if `run.sh` unsets the
-variable before bats starts. A `run.sh` comment names the 2026-12-30
-failure.
+`AICODING_BLUEPRINT_LOCAL=1` leaks in. A `run.sh` comment names the
+2026-12-30 failure.
 
 ## 3. One boot restores every missing helper symlink
 
@@ -166,35 +205,45 @@ failures.
 
 Name each deleted test in the PR body.
 
-## 4. T3 tests use a short ready timeout
+## 4. Negative T3 starts use a short ready timeout
 
-Files: `tests/bats/t3-helpers.bash`, `tests/bats/t3-scheduled.bats`.
+Files: `tests/bats/t3-own.bats`, `tests/bats/t3-switch.bats`.
 
 ### Failure
 
 `t3_ready` loops until `T3_READY_TIMEOUT`. Helpers set that to 15 s.
-The negative starts `start: a red connect status is not ready` and
-`start: a missing tunnel is not ready` therefore wait the full 15 s
-after the fake has already failed. On 2026-12-30 they took 16 to 19 s
-each.
+When the fake stays alive but never becomes ready, the test waits the
+full 15 s. On 2026-12-30 those cases were:
+
+- `start: a red connect status is not ready` (19 s local)
+- `start: a missing tunnel is not ready` (19 s local)
+- `update: a target that changes identity is rolled back with identity restored`
+  (29 s local). `T3_TEST_CHANGE_ENVID` keeps the server running while
+  `environment-id` no longer matches, so `t3_ready_once` fails and
+  `t3_running` stays true.
+
+Successful starts return as soon as `t3_ready_once` succeeds, so
+lowering the helper default would save no time there and would leave
+as little as 2 s of wall time because `t3_ready` uses integer
+`SECONDS`.
 
 ### Change
 
-Set `T3_READY_TIMEOUT=3` in `t3_test_setup`. Successful fake starts
-become ready well under 3 s. Tests that need a different value
-already override it (`t3-boot.bats` uses 2). Change the
-`t3-scheduled.bats` override from 15 to 3 as well, unless a case
-there still needs the longer wait; if one does, leave that case's
-override and say why in the test.
+Keep `T3_READY_TIMEOUT=15` in `t3-helpers.bash` and
+`t3-scheduled.bats`. In the three tests above, set
+`T3_READY_TIMEOUT=2` for the start or update that is expected to stay
+unready. For the identity-change case, set it after the initial
+successful `"$B/t3-start"`.
 
 Do not change the production default in `lib/t3.sh` (`T3_READY_TIMEOUT`
 90).
 
 ### Regression test
 
-The two existing negative start tests still assert exit 1. After the
-change they must finish in well under 15 s. No new test: the elapsed
-time is the suite cost, and the assertion is the behaviour.
+The three existing tests still assert the failed start or rollback.
+After the change each must finish in under 10 s on an idle machine.
+No new test: the elapsed time is the suite cost, and the assertion is
+the behaviour.
 
 ## 5. Document the real suite times
 
@@ -212,19 +261,21 @@ run feels slow. No test asserts the old numbers.
 2. `run.sh` environment isolation and the short progress interval
    backstop.
 3. Collapse the four sync symlink tests.
-4. Shorten T3 ready timeouts.
+4. Shorten the three negative T3 ready timeouts.
 5. Update `CLAUDE.md`.
 6. Run `bash tests/bats/run.sh` before push.
 
 ## Acceptance
 
-- The new progress test fails on `836d2c0` under the forced lost-stop
-  race, and passes after the ticker change.
+- The new progress test fails on `836d2c0` after the operation
+  `SIGKILL`s a ticker that already has a live sleeper, and passes
+  after the ticker change.
 - With `AICODING_BLUEPRINT_LOCAL=1` in the caller environment, the
   three release-order tests pass.
 - The four named symlink tests are gone; one replacement test covers
   the same four helpers.
-- The two negative T3 start tests still fail the start, and each
-  finishes in under 10 s on an idle machine.
+- The three negative T3 cases still fail or roll back. The two start
+  cases finish in under 10 s on an idle machine; the identity rollback
+  finishes in under 15 s, because it also starts and restores a server.
 - `CLAUDE.md` no longer claims a ~70 s suite.
 - Full suite via `bash tests/bats/run.sh` is green.

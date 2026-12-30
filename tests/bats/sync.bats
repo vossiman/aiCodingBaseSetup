@@ -416,39 +416,22 @@ EOF
   [ ! -e "$HOME/.local/bin/update-status" ]
 }
 
-@test "sync --boot restores a missing dvw-probe symlink" {
+@test "sync --boot restores missing helper symlinks" {
   # Regression: the dvw catalog service execs `dvw-probe` inside the
   # container through its docker proxy. install.sh only creates the
-  # symlink at container creation; a restart that wipes the tmpfs
-  # blueprint clone (or a dropped ~/.local/bin entry) must not strand it
+  # helper symlinks at container creation; a restart that wipes the tmpfs
+  # blueprint clone (or a dropped ~/.local/bin entry) must not strand them
   # until someone re-runs install.sh by hand.
+  local helper
   bash "$BLUEPRINT_ROOT/install.sh" </dev/null
-  rm -f "$HOME/.local/bin/dvw-probe"
+  rm -f "$HOME/.local/bin/dvw-probe" "$HOME/.local/bin/agent-notify" \
+    "$HOME/.local/bin/aicoding-status" "$HOME/.local/bin/kanban-work"
   AICODING_UPDATE_TTL=0 aicoding_sync --boot
-  [ -L "$HOME/.local/bin/dvw-probe" ]
-  [ -x "$HOME/.local/bin/dvw-probe" ]
-  readlink "$HOME/.local/bin/dvw-probe" | grep -q "bin/dvw-probe"
-}
-
-@test "sync --boot restores a missing agent-notify symlink" {
-  # install.sh creates it once; a container whose ~/.local/bin lost the
-  # entry (or predates the tool) must heal on the next boot sync, not wait
-  # for a full aicoding-install.
-  bash "$BLUEPRINT_ROOT/install.sh" </dev/null
-  rm -f "$HOME/.local/bin/agent-notify"
-  AICODING_UPDATE_TTL=0 aicoding_sync --boot
-  [ -L "$HOME/.local/bin/agent-notify" ]
-  [ -x "$HOME/.local/bin/agent-notify" ]
-  readlink "$HOME/.local/bin/agent-notify" | grep -q "bin/agent-notify"
-}
-
-@test "sync --boot restores a missing aicoding-status symlink" {
-  bash "$BLUEPRINT_ROOT/install.sh" </dev/null
-  rm -f "$HOME/.local/bin/aicoding-status"
-  AICODING_UPDATE_TTL=0 aicoding_sync --boot
-  [ -L "$HOME/.local/bin/aicoding-status" ]
-  [ -x "$HOME/.local/bin/aicoding-status" ]
-  readlink "$HOME/.local/bin/aicoding-status" | grep -q "bin/aicoding-status"
+  for helper in dvw-probe agent-notify aicoding-status kanban-work; do
+    [ -L "$HOME/.local/bin/$helper" ]
+    [ -x "$HOME/.local/bin/$helper" ]
+    readlink "$HOME/.local/bin/$helper" | grep -q "bin/$helper"
+  done
 }
 
 @test "managed aicoding-status wrapper satisfies provision artifact verification" {
@@ -479,15 +462,6 @@ EOF
   [ "$status" -eq 0 ]
   jq -e --arg sha "$sha" '.components.provision.state == "current"
     and .components.provision.successful_version == $sha' "$AICODING_RESULTS_FILE"
-}
-
-@test "sync --boot restores a missing kanban-work symlink" {
-  bash "$BLUEPRINT_ROOT/install.sh" </dev/null
-  rm -f "$HOME/.local/bin/kanban-work"
-  AICODING_UPDATE_TTL=0 aicoding_sync --boot
-  [ -L "$HOME/.local/bin/kanban-work" ]
-  [ -x "$HOME/.local/bin/kanban-work" ]
-  readlink "$HOME/.local/bin/kanban-work" | grep -q "bin/kanban-work"
 }
 
 @test "sync --boot removes a stale kanban-post symlink into a release" {
