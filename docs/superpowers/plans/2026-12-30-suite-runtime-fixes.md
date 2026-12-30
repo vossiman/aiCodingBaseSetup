@@ -1,7 +1,7 @@
 # Plan: cut bats suite wall time without dropping guards
 
 Date: 2026-12-30. Repo: aiCodingBaseSetup, `main` at `836d2c0`.
-Status: council round 1 on `38f1d96` accepted; implementation follows this revision.
+Status: council round 2 on `3ca959f` accepted; this revision records those findings.
 
 ## What the council changed
 
@@ -24,6 +24,23 @@ Checked against the code before accepting.
 - **P3:** `blueprint-deploy.bats` is not edited. The claim test fails
   under inherited local mode because `_managed_claim_shared` returns
   before writing the marker. Also unset inherited `AICODING_PROFILE`.
+
+Round 2 on the implementation:
+
+- **P2 (both seats):** `T3_READY_TIMEOUT=2` on the identity-change
+  test also shortened the healthy rollback start. That test keeps the
+  helper default of 15 s. The two negative start tests use 4 s so the
+  fake can write `server-runtime.json` and reach the connect and
+  tunnel checks.
+- **P2 (Codex):** a ticker in its own process group survived a
+  `SIGKILL` of the supervisor and kept stderr open until the next
+  30 s tick. The ticker stays in the supervisor's group, checks the
+  owner every 0.1 s, and records the sleeper PID so stop can reap it
+  after a `SIGKILL` of the ticker. Stop signals only that ticker PID,
+  not a process group that could have been reused.
+- **P3:** `run.sh` now says the leak is an environment that already
+  exports `AICODING_BLUEPRINT_LOCAL=1`. The progress regression also
+  asserts the sleeper is gone. The plan now names `T3_READY_SETTLE`.
 
 ## Context
 
@@ -97,19 +114,20 @@ reach a ticker whose trap can reap `sleep`, so that test passes on
 
 ### Change
 
-1. Start the ticker in its own process group, the same way the
-   operation already uses `set -m`.
+1. Keep the ticker in the supervisor's process group, so a forced
+   kill of that group also ends the ticker.
 2. Redirect the ticker subshell stdout to `/dev/null` and keep stderr.
    `aicoding_progress_log` writes to a recorded path or stderr;
    `aicoding_ui_spin` writes to `AICODING_UI_FD`.
 3. Redirect the ticker `sleep` so it does not inherit stdout or
-   stderr: `sleep "$interval" >/dev/null 2>&1 </dev/null`.
+   stderr: `sleep 0.1 >/dev/null 2>&1 </dev/null`, and check the
+   owner after every 0.1 s. Log or spin only when the configured
+   interval has elapsed.
 4. Give the ticker an EXIT trap as well as TERM/INT/HUP, so a normal
-   exit also reaps `$sleeper`.
-5. Stop the ticker by signalling that process group with TERM in the
-   retry loop and with KILL on escalation, even if the leader PID is
-   already gone. Fall back to the leader PID if the group signal
-   fails.
+   exit also reaps `$sleeper`. Write the sleeper PID to a stamp file.
+5. Stop the ticker by signalling that ticker PID, then kill the
+   stamped sleeper if it is still alive. Do not signal a process
+   group by a numeric ID that may have been reused.
 6. In `run.sh`, export `AICODING_PROGRESS_INTERVAL=0.1` unless the
    caller already set it. The suite-wide default is a backstop, not
    the fix: production callers still use 30 s.
@@ -222,18 +240,20 @@ full 15 s. On 2026-12-30 those cases were:
   `environment-id` no longer matches, so `t3_ready_once` fails and
   `t3_running` stays true.
 
-Successful starts return as soon as `t3_ready_once` succeeds, so
-lowering the helper default would save no time there and would leave
-as little as 2 s of wall time because `t3_ready` uses integer
-`SECONDS`.
+Successful starts do not return immediately after `t3_ready_once`
+succeeds: `t3_ready` then sleeps `T3_READY_SETTLE` and checks again.
+That settle is 1 s in the test harness and 30 s in production.
+Lowering the helper default would also leave as little as 2 s of
+wall time because `t3_ready` uses integer `SECONDS`.
 
 ### Change
 
 Keep `T3_READY_TIMEOUT=15` in `t3-helpers.bash` and
-`t3-scheduled.bats`. In the three tests above, set
-`T3_READY_TIMEOUT=2` for the start or update that is expected to stay
-unready. For the identity-change case, set it after the initial
-successful `"$B/t3-start"`.
+`t3-scheduled.bats`. In the two negative start tests, set
+`T3_READY_TIMEOUT=4` so the fake can write `server-runtime.json` and
+reach the connect and tunnel checks. Leave the identity-change test
+at the helper default: `t3-update` starts the old version again on
+rollback, and that start must keep the normal readiness budget.
 
 Do not change the production default in `lib/t3.sh` (`T3_READY_TIMEOUT`
 90).
@@ -241,7 +261,8 @@ Do not change the production default in `lib/t3.sh` (`T3_READY_TIMEOUT`
 ### Regression test
 
 The three existing tests still assert the failed start or rollback.
-After the change each must finish in under 10 s on an idle machine.
+After the change the two start cases must finish in under 10 s on an
+idle machine. The identity rollback keeps the 15 s helper timeout.
 No new test: the elapsed time is the suite cost, and the assertion is
 the behaviour.
 
@@ -261,7 +282,7 @@ run feels slow. No test asserts the old numbers.
 2. `run.sh` environment isolation and the short progress interval
    backstop.
 3. Collapse the four sync symlink tests.
-4. Shorten the three negative T3 ready timeouts.
+4. Shorten the two negative T3 start timeouts.
 5. Update `CLAUDE.md`.
 6. Run `bash tests/bats/run.sh` before push.
 
@@ -275,7 +296,7 @@ run feels slow. No test asserts the old numbers.
 - The four named symlink tests are gone; one replacement test covers
   the same four helpers.
 - The three negative T3 cases still fail or roll back. The two start
-  cases finish in under 10 s on an idle machine; the identity rollback
-  finishes in under 15 s, because it also starts and restores a server.
+  cases finish in under 10 s on an idle machine. The identity rollback
+  keeps the 15 s helper timeout so the restored server can become ready.
 - `CLAUDE.md` no longer claims a ~70 s suite.
 - Full suite via `bash tests/bats/run.sh` is green.

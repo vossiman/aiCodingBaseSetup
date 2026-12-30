@@ -60,7 +60,7 @@ aicoding_progress_run() {
 
 _aicoding_progress_run_impl() (
   local label=$1 owner=$BASHPID ticker operation= started=$SECONDS rc=0 interval
-  local ui=plain ui_started display
+  local ui=plain ui_started display sleeper_stamp
   shift
   # On a terminal the outermost task owns one spinner line; nested tasks stay
   # silent so they cannot scribble over it.
@@ -73,16 +73,18 @@ _aicoding_progress_run_impl() (
   interval=${AICODING_PROGRESS_INTERVAL:-30}
   [[ "$interval" =~ ^[0-9]+([.][0-9]+)?$ ]] && [[ ! "$interval" =~ ^0+([.]0+)?$ ]] || interval=30
   [ "$ui" = tty ] && interval=0.1
-  # The ticker is its own process group so stop can reap a leftover sleeper
-  # even after the leader is gone. Stdout is discarded: progress goes to
-  # stderr or the recorded log, and the spinner writes AICODING_UI_FD.
+  # The ticker stays in this process group so a forced kill of the supervisor
+  # also ends it. Stdout is discarded: progress goes to stderr or the recorded
+  # log, and the spinner writes AICODING_UI_FD. The sleeper's stdio is closed
+  # so a leftover sleep cannot pin the caller's pipes. The sleeper PID is
+  # written to a stamp file so stop can reap it after a SIGKILL of the ticker.
+  sleeper_stamp=$(mktemp) || return 1
   if [ "$ui" = nested ]; then ticker=; else
-  set -m
   (
     # A ticker must never retain installer/update locks. Close its copies,
     # without flock -u (which would unlock the parent's open description).
     # The terminal UI descriptor is a tty dup, not a lock, so it stays.
-    local fd target state sleeper= frame=0
+    local fd target state sleeper= frame=0 waited=0
     for target in /proc/$BASHPID/fd/*; do
       fd=${target##*/}
       [[ "$fd" =~ ^[0-9]+$ ]] && [ "$fd" -gt 2 ] || continue
@@ -91,44 +93,49 @@ _aicoding_progress_run_impl() (
     done
     trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; fi; exit 0' EXIT TERM INT HUP
     while kill -0 "$owner" 2>/dev/null; do
-      sleep "$interval" >/dev/null 2>&1 </dev/null & sleeper=$!
+      sleep 0.1 >/dev/null 2>&1 </dev/null & sleeper=$!
+      printf '%s\n' "$sleeper" > "$sleeper_stamp"
       wait "$sleeper" || exit 0
       sleeper=
+      : > "$sleeper_stamp"
       kill -0 "$owner" 2>/dev/null || exit 0
       if { read -r _ _ state _ <"/proc/$owner/stat"; } 2>/dev/null; then
         [ "$state" != Z ] || exit 0
       else
         exit 0
       fi
-      if [ "$ui" = tty ]; then
-        aicoding_ui_spin "$((frame++))" "$display" "${AICODING_UI_VERB:-}" "$ui_started"
-      else
-        aicoding_progress_log "INFO: $display still running ($((SECONDS - started))s)"
-      fi
+      waited=$(awk -v w="$waited" 'BEGIN { printf "%.1f", w + 0.1 }')
+      awk -v w="$waited" -v i="$interval" 'BEGIN { exit !(w + 0 < i) }' || {
+        waited=0
+        if [ "$ui" = tty ]; then
+          aicoding_ui_spin "$((frame++))" "$display" "${AICODING_UI_VERB:-}" "$ui_started"
+        else
+          aicoding_progress_log "INFO: $display still running ($((SECONDS - started))s)"
+        fi
+      }
     done
   ) </dev/null >/dev/null &
   ticker=$!
-  set +m
   fi
   # A signal that reaches the ticker before it has reset its inherited handlers
   # is lost. It runs until this process is gone, so one signal and a wait could
   # block forever. Until the wait its PID cannot be reused.
-  _aicoding_progress_signal_ticker() {
-    local sig=$1
-    [ -n "$ticker" ] || return 0
-    kill "-$sig" -- "-$ticker" 2>/dev/null || kill "-$sig" "$ticker" 2>/dev/null || true
-  }
   _aicoding_progress_stop_ticker() {
-    local i state
-    [ -n "$ticker" ] || return 0
+    local i state sleeper
+    [ -n "$ticker" ] || { rm -f "$sleeper_stamp"; return 0; }
     for ((i = 0; i < 100; i++)); do
-      _aicoding_progress_signal_ticker TERM
+      kill "$ticker" 2>/dev/null || break
       { read -r _ _ state _ <"/proc/$ticker/stat"; } 2>/dev/null || break
       [ "$state" != Z ] || break
       sleep 0.02
     done
-    _aicoding_progress_signal_ticker KILL
+    kill -KILL "$ticker" 2>/dev/null || true
     wait "$ticker" 2>/dev/null || true
+    sleeper=$(cat "$sleeper_stamp" 2>/dev/null) || sleeper=
+    if [[ "$sleeper" =~ ^[0-9]+$ ]]; then
+      kill "$sleeper" 2>/dev/null || true
+    fi
+    rm -f "$sleeper_stamp"
     ticker=
   }
   trap _aicoding_progress_stop_ticker EXIT

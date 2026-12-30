@@ -154,6 +154,7 @@ SCRIPT
           [ -n "$ticker" ] && break
         done
         if [ -n "$ticker" ]; then
+          printf '%s\n' "$child" > "$TMP/sleeper"
           kill -KILL "$ticker"
           return 0
         fi
@@ -166,6 +167,8 @@ SCRIPT
   '
   [ "$status" -eq 0 ]
   [ $((SECONDS - start)) -lt 5 ]
+  [ -s "$TMP/sleeper" ]
+  if kill -0 "$(cat "$TMP/sleeper")" 2>/dev/null; then false; fi
 }
 
 @test "cancellation also stops commands supervised by nested timeout" {
