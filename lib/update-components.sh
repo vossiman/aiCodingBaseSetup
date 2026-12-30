@@ -802,18 +802,30 @@ _aicoding_missing_runtime_reason() {
   fi
 }
 
+# Node is installed but older than a package accepts: a container gets it
+# from its image, a host has to update it.
+_aicoding_old_node_reason() {
+  local reason=node_runtime_incompatible
+  declare -F _sync_profile >/dev/null 2>&1 && [ "$(_sync_profile)" = container ] \
+    && reason=$(_aicoding_missing_runtime_reason node)
+  printf '%s\n' "$reason"
+}
+
+# npm reports a rejected engine as two JSON objects, `Required:` and `Actual:`.
+_aicoding_npm_engine_field() {
+  sed -nE "s/.*$2: +(\{.*\}).*/\1/p" "$1" 2>/dev/null | head -n1 \
+    | jq -r --arg key "$3" '.[$key] // empty' 2>/dev/null
+}
+
 # MCP servers commonly do not support --version. Validate the exact installed
 # package metadata and declared executable instead.
 aicoding_update_npm_entry_component() {
   local component=$1 command_name=$2 package=$3 target stage final package_dir entry
-  local minimum node_version relative_bin install_log failure_state failure_reason
+  local minimum node_version relative_bin install_log failure_state failure_reason failure_detail need_node need_npm
   minimum=$(_aicoding_entry_min_node "$component")
   node_version=$(_aicoding_version_from_command node) || true
   if [ -n "$minimum" ] && ! _aicoding_version_at_least "$node_version" "$minimum"; then
-    local node_reason=node_runtime_incompatible
-    declare -F _sync_profile >/dev/null 2>&1 && [ "$(_sync_profile)" = container ] \
-      && node_reason=$(_aicoding_missing_runtime_reason node)
-    _aicoding_record_deferred "$component" blocked "" "$node_reason"
+    _aicoding_record_deferred "$component" blocked "" "$(_aicoding_old_node_reason)"
     return 1
   fi
   if ! command -v npm >/dev/null 2>&1; then
@@ -869,12 +881,21 @@ aicoding_update_npm_entry_component() {
       _aicoding_progress_capture "$install_log" timeout "$AICODING_VENDOR_TIMEOUT" npm install --prefix "$stage" --ignore-scripts --omit=dev \
       --save-exact --engine-strict --no-audit --no-fund \
       "$package@$target" </dev/null; then
-    failure_state=failed; failure_reason=stage_install_failed
+    failure_state=failed; failure_reason=stage_install_failed; failure_detail=
     if grep -Eq 'EBADENGINE|Unsupported engine' "$install_log" 2>/dev/null; then
-      failure_state=blocked; failure_reason=$(_aicoding_missing_runtime_reason node)
+      need_node=$(_aicoding_npm_engine_field "$install_log" Required node) || need_node=
+      need_npm=$(_aicoding_npm_engine_field "$install_log" Required npm) || need_npm=
+      failure_state=blocked; failure_reason=$(_aicoding_old_node_reason)
+      failure_detail="${need_node:+needs Node $need_node, }found ${node_version:-none}"
+      # npm rejects on either engine. Blame npm only when Node is ruled out.
+      if [ -n "$need_npm" ] && { [ -z "$need_node" ] || { [[ "$need_node" =~ ^\>=([0-9]+(\.[0-9]+){0,2})$ ]] \
+          && _aicoding_version_at_least "$node_version" "${BASH_REMATCH[1]}"; }; }; then
+        failure_reason=npm_engine_incompatible
+        failure_detail="needs npm $need_npm, found $(_aicoding_npm_engine_field "$install_log" Actual npm)"
+      fi
     fi
     rm -rf "$stage"
-    aicoding_result_record "$component" "$failure_state" "$target" "$failure_reason"
+    aicoding_result_record "$component" "$failure_state" "$target" "$failure_reason" "" "$failure_detail"
     return 1
   fi
   rm -f "$install_log" \

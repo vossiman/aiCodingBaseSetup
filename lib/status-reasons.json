@@ -153,6 +153,11 @@
       "meaning": "A release for this version already exists on disk but is damaged.",
       "fix": "Remove the damaged copy under `~/.local/share/aicoding/versions/` only if you know it is unused, then retry with `aicoding-auto-update --once`. If it fails again, read `~/.local/state/aicoding/auto-update/worker.log`."
     },
+    "foreign_mcp_registration": {
+      "kind": "action",
+      "meaning": "A Claude MCP registration that this setup did not create holds the server's name, so the API key from the secrets file never reaches it. If that registration carries an old key, the server rejects every call.",
+      "fix": "Remove it and let sync register its own: `claude mcp remove -s user NAME`, then `aicoding-sync --yes`. Sessions started before that keep the old server until they restart."
+    },
     "frogmouth_install_failed": {
       "kind": "action",
       "meaning": "Installing frogmouth failed.",
@@ -211,6 +216,11 @@
       "kind": "action",
       "meaning": "The installed Node.js is older than the package requires.",
       "fix": "Update Node.js (in a container: rebuild it on the current devbox image), then run `aicoding-auto-update --once`."
+    },
+    "npm_engine_incompatible": {
+      "kind": "action",
+      "meaning": "The installed npm is older than the package requires. Node.js itself is new enough.",
+      "fix": "Update npm for the Node.js the updater runs (`npm install -g npm@latest`; in a container: rebuild it on the current devbox image), then run `aicoding-auto-update --once`."
     },
     "offline_exact_package_not_ready": {
       "kind": "wait",
