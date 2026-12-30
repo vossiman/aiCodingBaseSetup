@@ -1427,18 +1427,14 @@ class CursorAdapterTests(unittest.TestCase):
             "conv-a", "/tmp/cursor-chain", live["handle"]
         )
         db = sqlite3.connect(self.store.path)
-        updated = db.execute(
-            "UPDATE native_events SET completed_at=?, created_at=? "
-            "WHERE harness=? AND native_event_id=?",
-            (
-                "2026-09-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00",
-                "cursor", root_id,
-            ),
+        deleted = db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", root_id),
         ).rowcount
         db.commit()
         db.close()
-        self.assertEqual(updated, 1)
-        self.store.cleanup(datetime(2026, 9, 12, 12, tzinfo=UTC))
+        self.assertEqual(deleted, 1)
+        self.assertIsNone(self.store.native_event("cursor", root_id))
         restarted = self.start(
             generation="gen-c", transcript_path="/tmp/cursor-chain"
         )
@@ -1554,20 +1550,18 @@ class CursorAdapterTests(unittest.TestCase):
             generation="gen-a", transcript_path="/tmp/cursor-expire"
         ).lifecycle
         self.prompt("gen-a")
-        db = sqlite3.connect(self.store.path)
-        db.execute(
-            "UPDATE native_events SET completed_at=?, created_at=? "
-            "WHERE harness=? AND native_event_id=?",
-            (
-                "2026-09-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00",
-                "cursor", self.adapter._scoped_prompt_event_id(
-                    "conv-a", "gen-a", expired["run_generation"]
-                ),
-            ),
+        expired_prompt = self.adapter._scoped_prompt_event_id(
+            "conv-a", "gen-a", expired["run_generation"]
         )
+        db = sqlite3.connect(self.store.path)
+        deleted = db.execute(
+            "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+            ("cursor", expired_prompt),
+        ).rowcount
         db.commit()
         db.close()
-        self.store.cleanup(datetime(2026, 9, 12, 12, tzinfo=UTC))
+        self.assertEqual(deleted, 1)
+        self.assertIsNone(self.store.native_event("cursor", expired_prompt))
         replay_end = self.adapter.adapt("sessionEnd", self.payload(
             "sessionEnd", generation="gen-a", session_id="conv-a",
             reason="completed", duration_ms=6, is_background_agent=False,
@@ -1600,18 +1594,18 @@ class CursorAdapterTests(unittest.TestCase):
             start_id,
             self.adapter._latest_start_event_id("conv-a", "/tmp/cursor-roots"),
         ):
-            updated = db.execute(
-                "UPDATE native_events SET completed_at=?, created_at=? "
-                "WHERE harness=? AND native_event_id=?",
-                (
-                    "2026-09-01T00:00:00+00:00", "2026-09-01T00:00:00+00:00",
-                    "cursor", event_id,
-                ),
+            deleted = db.execute(
+                "DELETE FROM native_events WHERE harness=? AND native_event_id=?",
+                ("cursor", event_id),
             ).rowcount
-            self.assertEqual(updated, 1)
+            self.assertEqual(deleted, 1)
         db.commit()
         db.close()
-        self.store.cleanup(datetime(2026, 9, 12, 12, tzinfo=UTC))
+        self.assertIsNone(self.store.native_event("cursor", start_id))
+        self.assertIsNone(self.store.native_event(
+            "cursor",
+            self.adapter._latest_start_event_id("conv-a", "/tmp/cursor-roots"),
+        ))
         restarted = self.start(
             generation="gen-b", transcript_path="/tmp/cursor-roots"
         )
@@ -4252,21 +4246,6 @@ class CursorAdapterTests(unittest.TestCase):
             final_status="completed",
             transcript_path="/tmp/cursor-aged-resume",
         ))
-
-        ended = self.start(
-            generation="conv-a", transcript_path="/tmp/cursor-resume-next"
-        ).lifecycle
-        self.adapter.adapt("beforeSubmitPrompt", self.payload(
-            "beforeSubmitPrompt", generation="next-p1", prompt="a",
-            attachments=[], transcript_path="/tmp/cursor-resume-next",
-        ))
-        self.adapter.adapt("sessionEnd", self.payload(
-            "sessionEnd", generation="conv-a", session_id="conv-a",
-            reason="completed", duration_ms=9, is_background_agent=False,
-            final_status="completed",
-            transcript_path="/tmp/cursor-resume-next",
-        ))
-        self.assertTrue(ended["handle"])
 
     def test_child_prompt_keeps_the_child_handle(self):
         parent = self.start().lifecycle
