@@ -29,8 +29,10 @@ long as people and agents follow it.
   2026-08-09, #57: removing the build cron without updating the guard test
   in `image.bats` that asserted it).
 - ALWAYS run the suite via `bash tests/bats/run.sh`, never bare `bats`. run.sh
-  locates bats itself (npx fallback), runs parallel (~70s wall), and exports
-  the guard env (`AICODINGSETUP_SKIP_NETWORK=1`, fail-fast git-SSH, LFS stub).
+  locates bats itself (npx fallback), runs parallel (about 4 minutes on a
+  16-core desktop; the GitHub `tests.yml` bats step takes about 13 to 18
+  minutes), and exports the guard env (`AICODINGSETUP_SKIP_NETWORK=1`,
+  fail-fast git-SSH, LFS stub).
 - Tests execute the REAL `install.sh`/`sync.sh` — anything those scripts can
   launch, the tests will launch. Two rules paid for by incidents:
   - Gate every new network call or daemon start behind
@@ -42,7 +44,8 @@ long as people and agents follow it.
   - **Agent CLIs (claude/opencode/codex/…) count as external binaries — stub
     them in every file that runs the real install.sh/sync.sh.** Five
     e2e/regression tests once hit the live `claude` CLI at 146–175 s EACH,
-    dictating the whole suite wall (7–10 min); stubbed, the suite runs ~40 s.
+    dictating the whole suite wall (7–10 min); stubbed, the suite then ran
+    under a minute, and it is the 4 minute / 13–18 minute figures above now.
     The bare `tests.yml` CI runner enforces this: unstubbed binaries don't
     exist there, so such tests fail the PR instead of silently slowing dev.
   - **Never assert with bare `! cmd`** — command-level `!` is errexit-exempt,

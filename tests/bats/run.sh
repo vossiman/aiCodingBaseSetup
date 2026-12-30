@@ -20,6 +20,16 @@ export BLUEPRINT_ROOT="$PWD"
 # ensure_codex_managed_hooks writes to /etc/codex on a real install. Point
 # every test at a scratch dir so the suite can never touch the real one.
 export CODEX_MANAGED_DIR="${TMPDIR:-/tmp}/aicoding-bats-etc-codex"
+# An environment that already exports AICODING_BLUEPRINT_LOCAL=1 makes
+# release-order tests write shared files and skip the marker (2026-12-30).
+# Tests that need local mode or a host profile set those variables in their
+# fixtures or test bodies.
+unset AICODING_BLUEPRINT_LOCAL AICODING_BLUEPRINT_CLONE AICODING_BLUEPRINT_REMOTE \
+  AICODING_PROFILE
+# Production progress ticks every 30 s. A leftover sleeper must not pin the
+# suite for that long if a stop misses; tests that need a longer interval
+# override this.
+export AICODING_PROGRESS_INTERVAL="${AICODING_PROGRESS_INTERVAL:-0.1}"
 
 # --- Keep the suite offline & non-hanging in the devcontainer ----------------
 # Tests run the real install.sh / sync.sh, which otherwise reach the network.
