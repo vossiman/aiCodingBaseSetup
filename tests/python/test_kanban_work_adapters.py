@@ -4266,26 +4266,7 @@ class CursorAdapterTests(unittest.TestCase):
             final_status="completed",
             transcript_path="/tmp/cursor-resume-next",
         ))
-        dummy = self.store.start_execution(
-            "codex", "dummy-resume-next", None, "run-dummy",
-            "11111111-1111-4111-8111-111111111111",
-            str(self.checkout), True,
-        )
-        db = sqlite3.connect(self.store.path)
-        db.execute("DELETE FROM queue")
-        stamp = datetime.now(UTC).isoformat()
-        for index in range(MAX_QUEUE_ROWS):
-            db.execute(
-                "INSERT INTO queue(handle,run_generation,kind,payload,"
-                "operation_id,observed_at,created_at) VALUES(?,?,?,?,?,?,?)",
-                (dummy.handle, "run-dummy", "stop", "{}",
-                 f"resume-next-{index}", stamp, stamp),
-            )
-        db.commit()
-        db.close()
         self.assertTrue(ended["handle"])
-        failed = False
-        self.assertFalse(failed)
 
     def test_child_prompt_keeps_the_child_handle(self):
         parent = self.start().lifecycle

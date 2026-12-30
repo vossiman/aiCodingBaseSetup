@@ -713,6 +713,19 @@ class Store:
             ).rowcount != 1:
                 raise BridgeError(404, "native event reservation is missing")
 
+    def rebind_native_event(self, harness: str, native_event_id: str, handle: str,
+                            run_generation: str) -> None:
+        _opaque(harness, "harness")
+        _opaque(native_event_id, "native_event_id")
+        validate_local_handle(handle)
+        _opaque(run_generation, "run_generation")
+        with self._immediate() as db:
+            db.execute(
+                "UPDATE native_events SET handle=?, run_generation=? "
+                "WHERE harness=? AND native_event_id=?",
+                (handle, run_generation, harness, native_event_id),
+            )
+
     def touch_native_event(self, harness: str, native_event_id: str, handle: str,
                            completed_at: datetime | None = None) -> bool:
         _opaque(harness, "harness")
@@ -858,9 +871,17 @@ class Store:
         with self._immediate() as db:
             db.execute(
                 "DELETE FROM native_events WHERE state='done' AND completed_at<? "
-                "AND (handle IS NULL OR handle NOT IN ("
-                "SELECT handle FROM executions WHERE ended_at IS NULL))",
-                (native_event_cutoff,),
+                "AND NOT ("
+                "harness='cursor' AND ("
+                "(event_name IN ('activity','start-latest','prompt-latest') "
+                "AND handle IN ("
+                "SELECT handle FROM executions "
+                "WHERE ended_at IS NULL OR ended_at>=?)) "
+                "OR (event_name IN ('start','resume') "
+                "AND COALESCE(handle, json_extract(result, '$.handle')) IN ("
+                "SELECT handle FROM executions "
+                "WHERE ended_at IS NULL OR ended_at>=?))))",
+                (native_event_cutoff, cutoff, cutoff),
             )
             # Executions of a client without an end event live on, their calls need not.
             db.execute(
