@@ -873,7 +873,7 @@ class Store:
                 "DELETE FROM native_events WHERE state='done' AND completed_at<? "
                 "AND NOT ("
                 "harness='cursor' AND ("
-                "(event_name IN ('activity','start-latest','prompt-latest') "
+                "(event_name IN ('activity','start-latest','prompt-latest','stop') "
                 "AND handle IN ("
                 "SELECT handle FROM executions "
                 "WHERE ended_at IS NULL OR ended_at>=?)) "
@@ -881,8 +881,18 @@ class Store:
                 "AND COALESCE(handle, json_extract(result, '$.handle')) IN ("
                 "SELECT handle FROM executions "
                 "WHERE ended_at IS NULL OR ended_at>=?)) "
+                "OR (event_name IN ('start','resume') "
+                "AND json_extract(result, '$.handle') IN ("
+                "SELECT child.handle FROM executions child "
+                "WHERE child.subagent_id IS NOT NULL "
+                "AND EXISTS ("
+                "SELECT 1 FROM executions parent "
+                "WHERE parent.harness=child.harness "
+                "AND parent.native_session_id=child.native_session_id "
+                "AND parent.subagent_id IS NULL "
+                "AND (parent.ended_at IS NULL OR parent.ended_at>=?)))) "
                 "OR event_name='succession'))",
-                (native_event_cutoff, cutoff, cutoff),
+                (native_event_cutoff, cutoff, cutoff, cutoff),
             )
             # Executions of a client without an end event live on, their calls need not.
             db.execute(
@@ -894,7 +904,15 @@ class Store:
                 "DELETE FROM executions WHERE ended_at IS NOT NULL AND ended_at<? "
                 "AND NOT EXISTS(SELECT 1 FROM queue WHERE queue.handle=executions.handle) "
                 "AND NOT EXISTS(SELECT 1 FROM stops WHERE stops.handle=executions.handle "
-                "AND stops.state!='settled')", (cutoff,)
+                "AND stops.state!='settled') "
+                "AND NOT ("
+                "subagent_id IS NOT NULL AND EXISTS ("
+                "SELECT 1 FROM executions parent "
+                "WHERE parent.harness=executions.harness "
+                "AND parent.native_session_id=executions.native_session_id "
+                "AND parent.subagent_id IS NULL "
+                "AND (parent.ended_at IS NULL OR parent.ended_at>=?)))",
+                (cutoff, cutoff),
             )
 
     def schema_columns(self) -> list[str]:
