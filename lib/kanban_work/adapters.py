@@ -615,7 +615,10 @@ class ClaudeCodexAdapter:
                     ) is not None
                 )
             )
-            if (exported is None and unscoped_record is not None
+            exported_owns = (
+                exported is not None and exported.handle == execution.handle
+            )
+            if (not exported_owns and unscoped_record is not None
                     and scoped_record is not None
                     and unscoped_record.get("handle") != execution.handle
                     and not unique_live):
@@ -1234,8 +1237,13 @@ class CursorAdapter(ClaudeCodexAdapter):
                     "cursor", session_id, None
                 )
             )
+            learning_transcript = (
+                current is not None and current.state != "ended"
+                and self._started_without_transcript(current)
+            )
             transcript_conflict = (
                 isinstance(transcript_path, str) and transcript_path
+                and not learning_transcript
                 and (
                     self._transcript_excludes_live(
                         session_id, transcript_path, matches
@@ -1260,11 +1268,13 @@ class CursorAdapter(ClaudeCodexAdapter):
                         ) is not None
                         and any(match.handle == current.handle for match in matches)
                         and (transcript_owner is None
-                             or transcript_owner.handle == current.handle)
+                             or transcript_owner.handle == current.handle
+                             or self._started_without_transcript(current))
                         and not (
                             isinstance(transcript_path, str) and transcript_path
                             and transcript_owner is not None
                             and transcript_owner.handle == exported.handle
+                            and not self._started_without_transcript(current)
                         )):
                     self._remember_transcript(current, transcript_path)
                     return current
@@ -1383,6 +1393,14 @@ class CursorAdapter(ClaudeCodexAdapter):
                     and isinstance(transcript, str) and transcript
                     and isinstance(known_current, str)
                     and known_current != transcript):
+                return owner
+            if (exported is not None and exported.handle == owner.handle
+                    and current is not None
+                    and owner.handle != current.handle
+                    and not (
+                        isinstance(transcript, str) and transcript
+                        and known_current == transcript
+                    )):
                 return owner
             if (description == "stop" and current is not None
                     and current.state != "ended"
@@ -1558,7 +1576,8 @@ class CursorAdapter(ClaudeCodexAdapter):
                 "run_generation": latest.run_generation,
             }
             prior = self.store.native_event("cursor", start_id)
-            if prior is not None and isinstance(prior.get("result"), dict):
+            if (prior is not None and isinstance(prior.get("result"), dict)
+                    and prior["result"].get("handle") == latest.handle):
                 lifecycle = prior["result"]
             self._record(
                 "cursor", "activity", latest,
@@ -1884,15 +1903,45 @@ class CursorAdapter(ClaudeCodexAdapter):
                                 session_id, generation, current.run_generation
                             ),
                         )
-                        self._remember_transcript(
-                            current, payload.get("transcript_path")
+                        self._record(
+                            "cursor", "activity", current,
+                            self._scoped_prompt_event_id(
+                                session_id, session_id, current.run_generation
+                            ),
                         )
+                        transcript = payload.get("transcript_path")
+                        start_id = self._start_event_id(session_id, transcript)
+                        predecessor = next(
+                            (
+                                item.handle for item in self.store.executions_for_native(
+                                    "cursor", session_id, None
+                                )
+                                if item.state == "ended"
+                            ),
+                            None,
+                        )
+                        if predecessor is not None:
+                            start_id = self._start_event_id(
+                                session_id, transcript, predecessor
+                            )
+                        self._remember_latest_start(
+                            session_id, transcript, current, start_id
+                        )
+                        if isinstance(transcript, str) and transcript:
+                            self._remember_transcript(current, transcript)
+                        else:
+                            self._mark_missing_start_transcript(current)
+                        self._mark_session_start(current)
             matches = self._generation_matches(session_id, generation)
             retained = self.store.executions_for_native("cursor", session_id, None)
             learning_transcript = (
                 execution.state != "ended"
                 and self._started_without_transcript(execution)
-                and (exported is None or exported.handle == execution.handle)
+                and (
+                    exported is None
+                    or exported.handle == execution.handle
+                    or exported.state == "ended"
+                )
             )
             if (not learning_transcript
                     and not matches
@@ -1925,11 +1974,13 @@ class CursorAdapter(ClaudeCodexAdapter):
             event_id = self._scoped_prompt_event_id(
                 session_id, generation, execution.run_generation
             )
+        replayed_prompt = self.store.native_event("cursor", event_id) is not None
         self._remember_transcript(execution, payload.get("transcript_path"))
-        if agent_id is None:
+        if agent_id is None and not replayed_prompt:
             self._remember_latest_prompt(execution, generation)
         lifecycle = self._record("cursor", "activity", execution, event_id)
-        self.ingress.settle_turn(execution.handle)
+        if not replayed_prompt:
+            self.ingress.settle_turn(execution.handle)
         output = {
             "additional_context": (
                 _context(self.instructions_provider("cursor"), execution.handle)
@@ -2127,26 +2178,9 @@ class CursorAdapter(ClaudeCodexAdapter):
                     return AdapterResult({}, {
                         "status": "dropped_ended_generation",
                     })
-                current_child = self.store.current_execution(
-                    "cursor", session_id, agent_id
-                )
-                parent = self.store.current_execution("cursor", session_id, None)
-                record = None
-                if (current_child is not None and parent is not None
-                        and current_child.state != "ended"):
-                    record = self.store.native_event(
-                        "cursor",
-                        self._child_start_event_id(
-                            "cursor", session_id, agent_id, generation,
-                            parent.run_generation,
-                        ),
-                    )
-                if (record is None or not isinstance(record.get("result"), dict)
-                        or record["result"].get("handle") != current_child.handle):
-                    return AdapterResult({}, {
-                        "status": "dropped_old_generation",
-                    })
-                execution = current_child
+                return AdapterResult({}, {
+                    "status": "dropped_old_generation",
+                })
         lifecycle = self._record(
             "cursor", "activity", execution,
             _event_id("precompact", "cursor", session_id, agent_id, generation,
