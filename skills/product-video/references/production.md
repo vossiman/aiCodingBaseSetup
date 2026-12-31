@@ -40,21 +40,30 @@ render only when it adds something the capture cannot show. Pre-render
 expensive shots independently. Keep each shot replaceable on one timeline.
 
 For a new code-driven film, [HyperFrames](https://github.com/heygen-com/hyperframes)
-can render a local HTML project. Use its skills if present. Otherwise check
-the available CLI, Node, Chrome and FFmpeg. Use the project's package manager
-to pin dependencies within the film directory, away from app dependencies.
-Avoid global installs.
+can render a local HTML project. Set `HYPERFRAMES_NO_TELEMETRY=1` for all
+HyperFrames commands. Skip external feedback and reports unless explicitly
+requested. Use its skills for rendering guidance if present.
+
+Check Node, Chrome and FFmpeg. For a new composition, use a temporary build
+directory outside `out/`. Pin the renderer locally there with the package
+manager. Copy only deliverables and rebuild inputs (including manifest and
+lockfile) back as regular files. Keep caches, `node_modules` and symlinks
+out of the handoff. Symlinks prevent `aicoding-worktree --done` from
+transferring the files. Start rebuild instructions with the install step.
 
 For a Canvas-only composition, set a fixed size, frame rate and duration on
 the root, mark it `data-no-timeline` and draw frame zero. Redraw from absolute
-seconds on [each seek](https://hyperframes.heygen.com/concepts/frame-adapters).
-Seed randomness, preload local assets and avoid wall-clock animation.
+seconds in an [`hf-seek` listener](https://hyperframes.heygen.com/concepts/frame-adapters)
+using `event.detail.time`. Seed randomness and preload local assets. Compare
+two exported frames during intended motion. With `data-no-timeline`, a
+frozen canvas can pass the automated checks.
 
 With the project's HyperFrames CLI, run these from the composition directory.
 Adjust the time range to include the lead-in and landing of the chosen shot.
 Use fresh output names for each pass.
 
 ```sh
+export HYPERFRAMES_NO_TELEMETRY=1
 npx --no-install hyperframes check
 npx --no-install hyperframes render --strict --start 2 --end 6 -o proof-01.mp4
 ```
