@@ -126,6 +126,16 @@ finding and nothing removes one, so a suite grows until CI is slow and flaky.
 
 ## Waiting: watch what you wait for
 
+Start jobs expected to take over five minutes on a runner that can
+outlive the terminal and agent session, such as CI. Before launching,
+check that you have a permitted way to monitor and cancel your own job.
+If the workflow tracks a harness task, have that task wait on the runner
+and return the job's exit status. Leave a margin beyond the estimate
+when setting or checking timeouts. Keep the job ID, live log and final
+exit status available outside the session. After an interruption, check
+the original job and its outputs before retrying. Reattach if it is still
+running and reuse a verified result if it finished.
+
 Before waiting on a job longer than five minutes, say how long it should take
 and which step decides it first, watch that step in the background, and look
 as soon as it runs past its time. A job that reports only at its end is not
