@@ -261,6 +261,14 @@ it does not redirect runtime state that a tool writes to its home directory.
 
 ## Waiting: watch what you wait for
 
+Start jobs expected to take over five minutes where they can outlive
+the terminal and agent session, for example in CI, a named user service
+or a detached tmux session. Leave a margin beyond the estimate when
+setting or checking timeouts. Keep the job ID, live log and final exit
+status available outside the session. After an interruption, check the
+original job and its outputs before retrying. Reattach if it is still
+running and reuse a verified result if it finished.
+
 Before waiting on a job longer than five minutes, say how long it should take
 and which step decides it first, watch that step in the background, and look
 as soon as it runs past its time. A job that reports only at its end is not
